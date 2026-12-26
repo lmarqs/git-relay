@@ -1,0 +1,607 @@
+package gitrepo
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
+)
+
+// server is a git server as the Bash scripts run it, with one mirrored repo that
+// can be switched to git-relay and back. The scripts are the ones in provision.
+type server struct {
+	t                    *testing.T
+	r                    *Repo
+	u                    upstream
+	root, hooks, bashDir string
+	env                  []string
+}
+
+func provision(t *testing.T, script string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "provision", script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func newServer(t *testing.T) *server {
+	t.Helper()
+	r := newRepo(t)
+	s := &server{
+		t:       t,
+		r:       r,
+		u:       newUpstream(t, r),
+		root:    filepath.Dir(filepath.Dir(r.Path())),
+		hooks:   t.TempDir(),
+		bashDir: t.TempDir(),
+	}
+	// git-relay's hook, which these tests only need to be there.
+	relaytest.WriteScript(t, filepath.Join(s.hooks, "pre-receive"), "exit 0")
+	// The checkout's scripts need not be executable; the server installs them so.
+	for _, hook := range []string{"pre-receive", "post-receive"} {
+		relaytest.WriteScript(t, filepath.Join(s.bashDir, hook), "exec bash '"+provision(t, "git-"+hook)+"'")
+	}
+	// The system's core.hooksPath, which a repository's own overrides.
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	relaytest.Git(t, "", "config", "--file", config, "core.hooksPath", s.bashDir)
+	gitleaks := filepath.Join(t.TempDir(), "gitleaks")
+	relaytest.WriteScript(t, gitleaks, "exit 0")
+	s.env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+config, "GIT_ROOT="+s.root, "GITLEAKS="+gitleaks,
+		"GIT_SYNC="+provision(t, "git-sync"), "PUBLISH_STATE="+t.TempDir())
+	return s
+}
+
+// script runs a provision script in dir, with input on standard input.
+func (s *server) script(dir, input, script string, env ...string) (string, error) {
+	s.t.Helper()
+	cmd := exec.Command("bash", provision(s.t, script))
+	cmd.Dir = dir
+	cmd.Env = append(slices.Clip(s.env), env...)
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// sync runs the Bash server's inbound sync.
+func (s *server) sync() {
+	s.t.Helper()
+	if out, err := s.script(s.root, "", "git-sync"); err != nil {
+		s.t.Fatalf("git-sync: %v\n%s", err, out)
+	}
+}
+
+func (s *server) switchOn() {
+	s.t.Helper()
+	if err := s.r.SwitchOn(context.Background(), anonymous, s.hooks); err != nil {
+		s.t.Fatalf("SwitchOn: %v", err)
+	}
+}
+
+func (s *server) switchOff() {
+	s.t.Helper()
+	if err := s.r.SwitchOff(context.Background(), anonymous); err != nil {
+		s.t.Fatalf("SwitchOff: %v", err)
+	}
+}
+
+func (s *server) refresh() {
+	s.t.Helper()
+	if _, err := relay.Refresh(context.Background(), s.r.Mirror(anonymous)); err != nil {
+		s.t.Fatalf("Refresh: %v", err)
+	}
+}
+
+func (s *server) wantRelayed(want bool) {
+	s.t.Helper()
+	relayed, err := s.r.Relayed(context.Background())
+	if err != nil || relayed != want {
+		s.t.Errorf("Relayed = %v, %v; want %v", relayed, err, want)
+	}
+}
+
+// put makes ref hold object in the server's repo, as an accepted push would.
+func (s *server) put(ref, object string) {
+	s.t.Helper()
+	s.u.work.Git(s.t, "push", "--quiet", "--force", s.r.Path(), object+":refs/heads/incoming")
+	relaytest.Git(s.t, s.r.Path(), "update-ref", ref, object)
+	relaytest.Git(s.t, s.r.Path(), "update-ref", "-d", "refs/heads/incoming")
+}
+
+// local returns the settings of the repo's own config called key.
+func (s *server) local(key string) []string {
+	s.t.Helper()
+	out, err := exec.Command("git", "config", "--file", filepath.Join(s.r.Path(), "config"), "--get-all", key).Output()
+	var exit *exec.ExitError
+	if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 1) {
+		s.t.Fatal(err)
+	}
+	return strings.Fields(string(out))
+}
+
+// state is every ref of the repo and its config, to compare whole.
+func (s *server) state() string {
+	s.t.Helper()
+	return relaytest.Git(s.t, s.r.Path(), "for-each-ref", "--format=%(refname) %(objectname)") + "\n" +
+		relaytest.Git(s.t, s.r.Path(), "symbolic-ref", "HEAD") + "\n" +
+		readFile(s.t, filepath.Join(s.r.Path(), "config"))
+}
+
+func (s *server) wantSwitched() {
+	s.t.Helper()
+	s.wantRelayed(true)
+	for key, want := range map[string][]string{
+		"relay.enabled":     {"true"},
+		"core.hooksPath":    {s.hooks},
+		"transfer.hideRefs": {"refs/legacy", "refs/relay", "refs/upstream"},
+	} {
+		if got := s.local(key); !slices.Equal(got, want) {
+			s.t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+// commit returns a new commit on top of parent that holds files.
+func (s *server) commit(parent, name string, files map[string]string) string {
+	s.t.Helper()
+	s.u.work.Git(s.t, "checkout", "--quiet", "--detach", parent)
+	return s.u.work.Commit(s.t, name, files)
+}
+
+// store returns a new root commit shaped like a Dolt store.
+func (s *server) store(name string) string {
+	s.t.Helper()
+	s.u.work.Git(s.t, "checkout", "--quiet", "--orphan", name)
+	return s.u.work.Commit(s.t, name, map[string]string{"manifest": name})
+}
+
+func TestSwitchKeepsUnpublishedWork(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	agent := s.commit(main, "published", map[string]string{"a": "2"})
+	stored := s.store("stored")
+	s.u.work.Git(t, "tag", "v1", main)
+	s.u.work.Git(t, "tag", "-a", "-m", "release", "v2", main)
+	s.u.push(t, main+":refs/heads/main", agent+":refs/heads/agents/done", "refs/tags/v1", "refs/tags/v2",
+		stored+":refs/dolt/data")
+	editPolicy(t, s.r, []string{"refs/dolt/data"}, nil)
+	s.sync()
+
+	unpublished := s.commit(main, "unpublished", map[string]string{"a": "3"})
+	pending := s.store("pending")
+	// A tag the upstream has at another object: the lightweight v2 of its commit.
+	s.put("refs/heads/x", unpublished)
+	s.put("refs/heads/done", agent)
+	s.put("refs/tags/local", unpublished)
+	s.put("refs/tags/v2", main)
+	s.put("refs/dolt/data", pending)
+
+	s.switchOn()
+	s.wantSwitched()
+	kept := map[string]string{
+		"refs/legacy/heads/x":    unpublished,
+		"refs/legacy/tags/local": unpublished,
+		"refs/legacy/tags/v2":    main,
+		"refs/legacy/dolt/data":  pending,
+	}
+	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, kept) {
+		t.Errorf("refs/legacy = %v, want %v", got, kept)
+	}
+	if got := refsIn(t, s.r.Path(), "refs/heads/x"); got["refs/heads/x"] != unpublished {
+		t.Errorf("SwitchOn changed the branches: %v", got)
+	}
+
+	s.refresh()
+	if got := refsIn(t, s.r.Path(), "refs/heads/x", "refs/tags/local", "refs/dolt/data"); !maps.Equal(got,
+		map[string]string{"refs/dolt/data": stored}) {
+		t.Errorf("the first refresh left %v", got)
+	}
+	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, kept) {
+		t.Errorf("after a refresh refs/legacy = %v, want %v", got, kept)
+	}
+	relaytest.Git(t, s.r.Path(), "cat-file", "-e", pending+"^{tree}")
+
+	before := s.state()
+	s.switchOn()
+	if got := s.state(); got != before {
+		t.Errorf("a second SwitchOn changed\n%s\nto\n%s", before, got)
+	}
+}
+
+// Switched on, off and on again, or interrupted, SwitchOn meets names that
+// refs/legacy already holds.
+func TestSwitchNeverOverwritesLegacy(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	first := s.commit(main, "first", map[string]string{"a": "2"})
+	second := s.commit(main, "second", map[string]string{"a": "3"})
+	s.put("refs/heads/same", first)
+	s.put("refs/heads/moved", first)
+	s.put("refs/heads/dir", first)
+	s.put("refs/heads/deep/er", first)
+	s.switchOn()
+	s.switchOff()
+
+	for _, ref := range []string{"refs/heads/dir", "refs/heads/deep/er"} {
+		relaytest.Git(t, s.r.Path(), "update-ref", "-d", ref)
+	}
+	s.put("refs/heads/moved", second)
+	s.put("refs/heads/dir/under", second)
+	s.put("refs/heads/deep", second)
+	s.switchOn()
+
+	want := map[string]string{
+		"refs/legacy/heads/same":                     first,
+		"refs/legacy/heads/moved":                    first,
+		"refs/legacy/heads/dir":                      first,
+		"refs/legacy/heads/deep/er":                  first,
+		"refs/legacy/" + second + "/heads/moved":     second,
+		"refs/legacy/" + second + "/heads/dir/under": second,
+		"refs/legacy/" + second + "/heads/deep":      second,
+	}
+	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, want) {
+		t.Errorf("refs/legacy = %v, want %v", got, want)
+	}
+}
+
+func TestSwitchHidesPrivateRefs(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	s.put("refs/heads/x", s.commit(main, "unpublished", map[string]string{"a": "2"}))
+	relaytest.Git(t, s.r.Path(), "config", "--add", "transfer.hideRefs", "refs/keep")
+	relaytest.Git(t, s.r.Path(), "config", "--add", "transfer.hideRefs", "refs/relay")
+	s.put("refs/keep/one", main)
+
+	s.switchOn()
+	s.switchOn()
+	s.refresh()
+
+	for _, namespace := range []string{"refs/legacy", "refs/relay", "refs/upstream"} {
+		if len(refsIn(t, s.r.Path(), namespace)) == 0 {
+			t.Fatalf("no ref under %s, so hiding it proves nothing", namespace)
+		}
+	}
+	listed := relaytest.Git(t, "", "ls-remote", s.r.Path())
+	for _, hidden := range []string{"refs/legacy", "refs/relay", "refs/upstream", "refs/keep"} {
+		if strings.Contains(listed, hidden) {
+			t.Errorf("ls-remote shows %s:\n%s", hidden, listed)
+		}
+	}
+	if !strings.Contains(listed, "refs/heads/main") {
+		t.Errorf("ls-remote = %q", listed)
+	}
+	want := []string{"refs/keep", "refs/relay", "refs/legacy", "refs/upstream"}
+	if got := s.local("transfer.hideRefs"); !slices.Equal(got, want) {
+		t.Errorf("transfer.hideRefs = %q, want %q", got, want)
+	}
+
+	s.switchOff()
+	if got := s.local("transfer.hideRefs"); !slices.Equal(got, []string{"refs/keep"}) {
+		t.Errorf("after SwitchOff transfer.hideRefs = %q, want refs/keep alone", got)
+	}
+}
+
+func TestSwitchOnNeedsUpstream(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.put("refs/heads/x", s.u.work.Commit(t, "one", nil))
+	setUpstreamURL(t, s.r, filepath.Join(t.TempDir(), "missing.git"))
+	before := s.state()
+
+	err := s.r.SwitchOn(context.Background(), anonymous, s.hooks)
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("SwitchOn = %v, want ErrUnreachable", err)
+	}
+	if got := s.state(); got != before {
+		t.Errorf("a failed SwitchOn changed\n%s\nto\n%s", before, got)
+	}
+}
+
+// Git runs no hook where core.hooksPath holds none, and then accepts every push.
+func TestSwitchOnNeedsTheHook(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.u.push(t, s.u.work.Commit(t, "one", nil)+":refs/heads/main")
+	before := s.state()
+
+	if err := s.r.SwitchOn(context.Background(), anonymous, t.TempDir()); err == nil {
+		t.Error("SwitchOn without a pre-receive hook succeeded")
+	}
+	if got := s.state(); got != before {
+		t.Errorf("a failed SwitchOn changed\n%s\nto\n%s", before, got)
+	}
+}
+
+func TestSwitchWithoutUpstream(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	commit := s.u.work.Commit(t, "one", nil)
+	s.put("refs/heads/x", commit)
+	s.put("refs/upstream/heads/old", commit)
+	relaytest.Git(t, s.r.Path(), "config", "--unset", "remote.github.url")
+	refs := refsIn(t, s.r.Path())
+
+	s.switchOn()
+	s.wantSwitched()
+	s.switchOff()
+
+	s.wantRelayed(false)
+	if got := refsIn(t, s.r.Path()); !maps.Equal(got, refs) {
+		t.Errorf("refs = %v, want them as they were: %v", got, refs)
+	}
+}
+
+func TestSwitchOffHandsOver(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	fix := s.commit(main, "fix", map[string]string{"a": "2"})
+	stored := s.store("stored")
+	s.u.work.Git(t, "tag", "v1", main)
+	s.u.push(t, main+":refs/heads/main", main+":refs/heads/dev", main+":refs/heads/gone",
+		fix+":refs/heads/agents/fix", "refs/tags/v1", stored+":refs/dolt/data")
+	editPolicy(t, s.r, []string{"refs/dolt/data"}, nil)
+	s.sync()
+	s.switchOn()
+	s.refresh()
+	// What the Bash server had queued before the switch.
+	if err := os.MkdirAll(filepath.Join(s.r.Path(), "publish-intents", "stale"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rewritten := s.commit(main, "rewritten", map[string]string{"a": "3"})
+	restored := s.store("restored")
+	s.u.work.Git(t, "tag", "v2", rewritten)
+	s.u.push(t, "+"+rewritten+":refs/heads/dev", ":refs/heads/gone", main+":refs/heads/added",
+		"refs/tags/v2", ":refs/tags/v1", "+"+restored+":refs/dolt/data")
+
+	s.switchOff()
+
+	s.wantRelayed(false)
+	for _, key := range []string{"relay.enabled", "core.hooksPath", "transfer.hideRefs"} {
+		if got := s.local(key); len(got) > 0 {
+			t.Errorf("%s = %q, want it unset", key, got)
+		}
+	}
+	if got := refsIn(t, s.r.Path(), "refs/relay"); len(got) > 0 {
+		t.Errorf("refs/relay is left: %v", got)
+	}
+	for _, name := range []string{"publish-intents", "relay-outage", "relay-refreshed"} {
+		if _, err := os.Stat(filepath.Join(s.r.Path(), name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is left: %v", name, err)
+		}
+	}
+	upstreamHas := map[string]string{
+		"refs/upstream/heads/main":  main,
+		"refs/upstream/heads/dev":   rewritten,
+		"refs/upstream/heads/added": main,
+		"refs/upstream/tags/v2":     rewritten,
+		"refs/upstream/dolt/data":   restored,
+	}
+	if got := refsIn(t, s.r.Path(), "refs/upstream"); !maps.Equal(got, upstreamHas) {
+		t.Errorf("refs/upstream = %v, want %v", got, upstreamHas)
+	}
+	mirrored := map[string]string{"refs/mirrored/dolt/data": restored}
+	if got := refsIn(t, s.r.Path(), "refs/mirrored"); !maps.Equal(got, mirrored) {
+		t.Errorf("refs/mirrored = %v, want %v", got, mirrored)
+	}
+
+	s.sync()
+	s.sync()
+	visible := map[string]string{
+		"refs/heads/main":  main,
+		"refs/heads/dev":   rewritten,
+		"refs/heads/added": main,
+		"refs/heads/fix":   fix,
+		"refs/tags/v2":     rewritten,
+		"refs/dolt/data":   restored,
+	}
+	if got := managedRefs(t, s.r); !maps.Equal(got, visible) {
+		t.Errorf("after two syncs the refs are %v, want %v", got, visible)
+	}
+
+	// A branch the upstream got while switched on is the upstream's still.
+	later := s.store("later")
+	s.u.push(t, ":refs/heads/added", "+"+later+":refs/dolt/data")
+	s.sync()
+	delete(visible, "refs/heads/added")
+	visible["refs/dolt/data"] = later
+	if got := managedRefs(t, s.r); !maps.Equal(got, visible) {
+		t.Errorf("after the upstream changed again the refs are %v, want %v", got, visible)
+	}
+
+	zero := strings.Repeat("0", 40)
+	out, err := s.script(s.r.Path(), zero+" "+main+" refs/heads/dev\n", "git-pre-receive",
+		"GIT_DIR="+s.r.Path(), "GIT_ACTOR=worker-1")
+	if err == nil || !strings.Contains(out, "dev belongs to GitHub; push a new branch") {
+		t.Errorf("git-pre-receive on a branch of the upstream's = %v: %s", err, out)
+	}
+}
+
+func TestSwitchOffNeedsUpstream(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", nil)
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	s.switchOn()
+	s.refresh()
+	if err := os.Rename(s.u.dir, s.u.dir+".away"); err != nil {
+		t.Fatal(err)
+	}
+	before := s.state()
+
+	err := s.r.SwitchOff(context.Background(), anonymous)
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("SwitchOff = %v, want ErrUnreachable", err)
+	}
+	if got := s.state(); got != before {
+		t.Errorf("a failed SwitchOff changed\n%s\nto\n%s", before, got)
+	}
+}
+
+// SwitchOff that stopped after giving the repo back to the Bash server must not
+// refresh again: that would delete what workers have pushed since.
+func TestSwitchOffFinishesAnInterruptedOne(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	s.switchOn()
+	s.refresh()
+	relaytest.Git(t, s.r.Path(), "config", "relay.enabled", "false")
+	s.wantRelayed(false)
+	worker := s.commit(main, "worker", map[string]string{"a": "2"})
+	s.put("refs/heads/x", worker)
+
+	s.switchOff()
+
+	for _, key := range []string{"relay.enabled", "core.hooksPath", "transfer.hideRefs"} {
+		if got := s.local(key); len(got) > 0 {
+			t.Errorf("%s = %q, want it unset", key, got)
+		}
+	}
+	if got := refsIn(t, s.r.Path(), "refs/heads/x"); got["refs/heads/x"] != worker {
+		t.Errorf("the worker's branch is gone: %v", got)
+	}
+}
+
+func TestSwitchOffLeavesAnUnswitchedRepoAlone(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.u.push(t, s.u.work.Commit(t, "one", nil)+":refs/heads/main")
+	s.sync()
+	s.put("refs/legacy/heads/old", s.u.work.Git(t, "rev-parse", "HEAD"))
+	setUpstreamURL(t, s.r, filepath.Join(t.TempDir(), "missing.git"))
+	before := s.state()
+
+	s.switchOff()
+
+	if got := s.state(); got != before {
+		t.Errorf("SwitchOff changed\n%s\nto\n%s", before, got)
+	}
+}
+
+func TestSwitchOffRestoresBash(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	s.switchOn()
+	s.refresh()
+	s.switchOff()
+
+	shim := filepath.Join(t.TempDir(), "ssh")
+	relaytest.WriteScript(t, shim, `cd "$GIT_ROOT" || exit 1
+GIT_ACTOR=worker-1 SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(t, "git-serve")+`'`)
+	push := func(refspec string) (string, error) {
+		cmd := exec.Command("git", "push", "worker-1@server:Medprev/app.git", refspec)
+		cmd.Dir = s.u.work.Dir
+		cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	worker := s.commit(main, "worker", map[string]string{"a": "2"})
+
+	out, err := push(worker + ":refs/heads/x")
+	if err != nil || !strings.Contains(out, "publishing x to GitHub as agents/x") {
+		t.Fatalf("push = %v: %s", err, out)
+	}
+	if got := refsIn(t, s.r.Path(), "refs/vetted"); got["refs/vetted/heads/x"] != worker {
+		t.Errorf("post-receive recorded %v", got)
+	}
+	if out, err := push("+" + worker + ":refs/heads/main"); err == nil || !strings.Contains(out, "main belongs to GitHub") {
+		t.Errorf("push to a branch of the upstream's = %v: %s", err, out)
+	}
+}
+
+func TestInstallRecordsWhenItSucceeded(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	if at, ok := s.r.RefreshedAt(); ok {
+		t.Errorf("RefreshedAt before any refresh = %v", at)
+	}
+	s.u.push(t, s.u.work.Commit(t, "one", nil)+":refs/heads/main")
+	before := time.Now()
+	s.refresh()
+	at, ok := s.r.RefreshedAt()
+	if !ok || at.Before(before.Add(-time.Second)) || at.After(time.Now()) {
+		t.Errorf("RefreshedAt = %v, %v; want about %v", at, ok, before)
+	}
+
+	// A failed Install records nothing.
+	err := s.r.Install(context.Background(), relay.View{Refs: map[string]string{"refs/heads/x": strings.Repeat("1", 40)}})
+	if again, _ := s.r.RefreshedAt(); err == nil || !again.Equal(at) {
+		t.Errorf("after a failed Install: %v, RefreshedAt = %v, want %v", err, again, at)
+	}
+}
+
+func TestCompare(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	other := s.commit(main, "two", map[string]string{"a": "2"})
+	s.put("refs/heads/main", main)
+	s.put("refs/heads/moved", main)
+	s.put("refs/heads/extra", main)
+	s.put("refs/dolt/data", main)
+	s.put("refs/legacy/heads/kept", main)
+	relaytest.Git(t, s.r.Path(), "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+	got, err := s.r.Compare(context.Background(), relay.View{Refs: map[string]string{
+		"refs/heads/main": main, "refs/heads/moved": other, "refs/heads/missing": main, "refs/heads/alias": main,
+		"refs/dolt/data": main,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]bool{
+		"refs/heads/main": true, "refs/heads/moved": false, "refs/heads/missing": false,
+		"refs/heads/extra": false, "refs/heads/alias": false, "refs/dolt/data": true,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("Compare = %v, want %v", got, want)
+	}
+}
+
+func TestRelayed(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]bool{"": false, "true": true, "yes": true, "false": false} {
+		r := newRepo(t)
+		if value != "" {
+			relaytest.Git(t, r.Path(), "config", "relay.enabled", value)
+		}
+		if got, err := r.Relayed(context.Background()); err != nil || got != want {
+			t.Errorf("relay.enabled=%q: Relayed = %v, %v; want %v", value, got, err, want)
+		}
+	}
+	r := newRepo(t)
+	relaytest.Git(t, r.Path(), "config", "relay.enabled", "maybe")
+	if got, err := r.Relayed(context.Background()); err == nil {
+		t.Errorf("relay.enabled=maybe: Relayed = %v, want an error", got)
+	}
+}

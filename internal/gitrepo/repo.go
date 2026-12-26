@@ -46,16 +46,26 @@ func repoAt(dir string) *Repo {
 // Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO with
 // an optional .git, stands for. GitHub's names ignore case, so it does too.
 func Find(root, name string) (*Repo, error) {
-	owner, repo, _ := strings.Cut(strings.TrimSuffix(name, ".git"), "/")
-	if !named(owner, repo) {
-		return nil, ErrNotFound
-	}
-	for _, ownerDir := range subdirectories(root, owner) {
-		if dirs := subdirectories(ownerDir, repo+".git"); len(dirs) > 0 {
-			return repoAt(dirs[0]), nil
-		}
+	if repos := FindAll(root, name); len(repos) > 0 {
+		return repos[0], nil
 	}
 	return nil, ErrNotFound
+}
+
+// FindAll returns every repository that name stands for in any case, the one
+// Find returns first.
+func FindAll(root, name string) []*Repo {
+	owner, repo, _ := strings.Cut(strings.TrimSuffix(name, ".git"), "/")
+	if !named(owner, repo) {
+		return nil
+	}
+	var repos []*Repo
+	for _, ownerDir := range subdirectories(root, owner) {
+		for _, dir := range subdirectories(ownerDir, repo+".git") {
+			repos = append(repos, repoAt(dir))
+		}
+	}
+	return repos
 }
 
 func named(owner, repo string) bool {
@@ -173,30 +183,33 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	return s, nil
 }
 
-// Install makes the refs that relay.Managed accepts equal v.Refs and points HEAD
-// at the branch v.Head when v.Refs has it.
+// Install makes the refs that relay.Managed accepts equal v.Refs, points HEAD at
+// the branch v.Head when v.Refs has it, and records when it did.
 func (r *Repo) Install(ctx context.Context, v relay.View) error {
+	if err := r.install(ctx, v); err != nil {
+		return err
+	}
+	return os.WriteFile(r.refreshedPath(), []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
+}
+
+// RefreshedAt is when Install last succeeded, if it ever did.
+func (r *Repo) RefreshedAt() (time.Time, bool) {
+	content, err := os.ReadFile(r.refreshedPath())
+	if err != nil {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(content))
+	return at, err == nil
+}
+
+func (r *Repo) refreshedPath() string { return filepath.Join(r.dir, "relay-refreshed") }
+
+func (r *Repo) install(ctx context.Context, v relay.View) error {
 	current, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
 	if err != nil {
 		return err
 	}
-	var deletions, updates strings.Builder
-	for ref, held := range current {
-		if _, kept := v.Refs[ref]; !kept && relay.Managed(ref) {
-			fmt.Fprintf(&deletions, "delete %s %s\n", ref, held.object)
-		}
-	}
-	for ref, object := range v.Refs {
-		// A symbolic ref differs from the view whatever it resolves to.
-		if held := current[ref]; held.object != object || held.symbolic {
-			fmt.Fprintf(&updates, "update %s %s\n", ref, object)
-		}
-	}
-	// Apart, because Git cannot delete foo and create foo/bar in one transaction.
-	if err := r.updateRefs(ctx, deletions.String()); err != nil {
-		return err
-	}
-	if err := r.updateRefs(ctx, updates.String()); err != nil {
+	if err := r.makeRefs(ctx, current, v.Refs, relay.Managed); err != nil {
 		return err
 	}
 	// The view may lack the upstream's default branch, as when it shows agents/fix
@@ -206,6 +219,28 @@ func (r *Repo) Install(ctx context.Context, v relay.View) error {
 	}
 	_, err = r.git(ctx, "symbolic-ref", "HEAD", branchPrefix+v.Head)
 	return err
+}
+
+// makeRefs makes the refs of current that owned accepts equal want, deleting
+// those want lacks and leaving the others alone.
+func (r *Repo) makeRefs(ctx context.Context, current map[string]refValue, want map[string]string, owned func(ref string) bool) error {
+	var deletions, updates strings.Builder
+	for ref, held := range current {
+		if _, kept := want[ref]; !kept && owned(ref) {
+			fmt.Fprintf(&deletions, "delete %s %s\n", ref, held.object)
+		}
+	}
+	for ref, object := range want {
+		// A symbolic ref differs from what is wanted whatever it resolves to.
+		if held := current[ref]; held.object != object || held.symbolic {
+			fmt.Fprintf(&updates, "update %s %s\n", ref, object)
+		}
+	}
+	// Apart, because Git cannot delete foo and create foo/bar in one transaction.
+	if err := r.updateRefs(ctx, deletions.String()); err != nil {
+		return err
+	}
+	return r.updateRefs(ctx, updates.String())
 }
 
 // upstreamURL returns "" for a repository that has no upstream.
