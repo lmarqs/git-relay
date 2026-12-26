@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,23 +39,93 @@ type Repo struct {
 	gitPath                string // "" is git from PATH; only tests set it
 }
 
+func repoAt(dir string) *Repo {
+	return &Repo{dir: dir, fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait}
+}
+
 // Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO with
 // an optional .git, stands for. GitHub's names ignore case, so it does too.
 func Find(root, name string) (*Repo, error) {
 	owner, repo, _ := strings.Cut(strings.TrimSuffix(name, ".git"), "/")
-	if !ownerName.MatchString(owner) || !repoName.MatchString(repo) || strings.Contains(name, "..") {
+	if !named(owner, repo) {
 		return nil, ErrNotFound
 	}
 	for _, ownerDir := range subdirectories(root, owner) {
 		if dirs := subdirectories(ownerDir, repo+".git"); len(dirs) > 0 {
-			return &Repo{dir: dirs[0], fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait}, nil
+			return repoAt(dirs[0]), nil
 		}
 	}
 	return nil, ErrNotFound
 }
 
+func named(owner, repo string) bool {
+	return ownerName.MatchString(owner) && repoName.MatchString(repo) && !strings.Contains(owner+"/"+repo, "..")
+}
+
+// Open returns the repository at dir, for a hook that Git started there. Its
+// Path is absolute, with every symbolic link resolved.
+func Open(dir string) (*Repo, error) {
+	if !filepath.IsAbs(dir) {
+		working, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		// Not filepath.Join, which drops "a/.." even when a is a link.
+		dir = working + string(filepath.Separator) + dir
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	r := repoAt(resolved)
+	if _, err := r.git(context.Background(), "rev-parse", "--git-dir"); err != nil {
+		return nil, fmt.Errorf("open %s: %w", resolved, err)
+	}
+	return r, nil
+}
+
+// List returns the repositories <root>/OWNER/REPO.git, each directory once
+// whatever symbolic links reach it.
+func List(root string) ([]*Repo, error) {
+	owners, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var repos []*Repo
+	var listed []os.FileInfo
+	for _, owner := range owners {
+		ownerDir := filepath.Join(root, owner.Name())
+		// An entry that is no readable directory holds no repository, as for Find.
+		entries, _ := os.ReadDir(ownerDir)
+		for _, entry := range entries {
+			name, bare := strings.CutSuffix(entry.Name(), ".git")
+			if !bare || !named(owner.Name(), name) {
+				continue
+			}
+			dir := filepath.Join(ownerDir, entry.Name())
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			if slices.ContainsFunc(listed, func(other os.FileInfo) bool { return os.SameFile(other, info) }) {
+				continue
+			}
+			listed = append(listed, info)
+			repos = append(repos, repoAt(dir))
+		}
+	}
+	return repos, nil
+}
+
 // Path is the bare repository's directory.
 func (r *Repo) Path() string { return r.dir }
+
+// LimitFetch sets how long a fetch may take; 0 keeps 30 s.
+func (r *Repo) LimitFetch(d time.Duration) {
+	if d > 0 {
+		r.fetchTimeout = d
+	}
+}
 
 // Snapshot returns what the last fetch saw, without contacting the upstream. A
 // fetch that failed after listing the upstream may already have dropped the refs

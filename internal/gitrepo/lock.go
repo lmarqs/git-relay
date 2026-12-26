@@ -37,3 +37,6 @@ func Lock(f *os.File, wait time.Duration) error {
 		}
 	}
 }
+
+// Unlock releases the lock on f, which stays open.
+func Unlock(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
