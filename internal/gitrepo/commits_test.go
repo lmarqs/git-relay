@@ -1,0 +1,388 @@
+package gitrepo
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
+)
+
+const (
+	blobLimit    = 5 << 20
+	absentObject = "0123456789012345678901234567890123456789"
+	workerBranch = "refs/heads/feat/a"
+	doltData     = "refs/dolt/data"
+)
+
+var mirrored = relay.Snapshot{Upstream: "https://github.com/o/r"}
+
+// vetting is a repo whose upstream has base on main, and the work tree that
+// pushes to it.
+type vetting struct {
+	repo *Repo
+	work *relaytest.Work
+	base string
+}
+
+func newVetting(t *testing.T) vetting {
+	t.Helper()
+	v := vetting{repo: newRepo(t), work: relaytest.NewWork(t)}
+	v.base = v.commit(t, map[string]string{"readme": "base"})
+	v.ref(t, "refs/upstream/heads/main", v.base)
+	return v
+}
+
+// publish brings object into the repo with no ref, as quarantine holds it.
+func (v vetting) publish(t *testing.T, object string) {
+	t.Helper()
+	v.work.Git(t, "push", "--quiet", v.repo.Path(), object+":refs/tags/in-quarantine")
+	relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/tags/in-quarantine")
+}
+
+// commit commits files on what is checked out and publishes the commit.
+func (v vetting) commit(t *testing.T, files map[string]string) string {
+	t.Helper()
+	id := v.work.Commit(t, "change", files)
+	v.publish(t, id)
+	return id
+}
+
+func (v vetting) ref(t *testing.T, name, object string) {
+	t.Helper()
+	v.publish(t, object)
+	relaytest.Git(t, v.repo.Path(), "update-ref", name, object)
+}
+
+func (v vetting) checkout(t *testing.T, commit string) {
+	t.Helper()
+	v.work.Git(t, "checkout", "--quiet", "--detach", commit)
+}
+
+// orphan starts a history of its own, with an empty tree.
+func (v vetting) orphan(t *testing.T, branch string) {
+	t.Helper()
+	v.work.Git(t, "checkout", "--quiet", "--orphan", branch)
+	v.work.Git(t, "rm", "--quiet", "-r", "-f", "--ignore-unmatch", ".")
+}
+
+func (v vetting) touches(t *testing.T, r relay.Range) bool {
+	t.Helper()
+	touched, err := v.repo.Commits().Touches(context.Background(), r, ".github")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return touched
+}
+
+func (v vetting) blobOver(t *testing.T, r relay.Range) string {
+	t.Helper()
+	path, err := v.repo.Commits().BlobOver(context.Background(), r, blobLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func toVet(s relay.Snapshot, ref, commit string) relay.Range {
+	return relay.ToVet(s, relay.Update{Ref: ref, New: commit})
+}
+
+func zeros(size int) string { return strings.Repeat("\x00", size) }
+
+func TestKind(t *testing.T) {
+	v := newVetting(t)
+	v.work.Git(t, "tag", "-a", "-m", "release", "v1")
+	tag := v.work.Git(t, "rev-parse", "refs/tags/v1")
+	v.publish(t, tag)
+	store := v.commit(t, map[string]string{"manifest": "store"})
+	v.work.Git(t, "rm", "--quiet", "manifest")
+	directory := v.commit(t, map[string]string{"manifest/part": "store"})
+
+	for name, c := range map[string]struct {
+		object string
+		want   relay.Kind
+	}{
+		"a tree":               {v.work.Git(t, "rev-parse", v.base+"^{tree}"), relay.NotCommit},
+		"a blob":               {v.work.Git(t, "rev-parse", v.base+":readme"), relay.NotCommit},
+		"an annotated tag":     {tag, relay.NotCommit},
+		"a commit":             {v.base, relay.PlainCommit},
+		"a manifest file":      {store, relay.DoltStore},
+		"a manifest directory": {directory, relay.PlainCommit},
+	} {
+		got, err := v.repo.Commits().Kind(context.Background(), c.object)
+		if err != nil || got != c.want {
+			t.Errorf("%s: Kind = %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+}
+
+func TestIsAncestor(t *testing.T) {
+	v := newVetting(t)
+	child := v.commit(t, map[string]string{"f": "1"})
+	v.orphan(t, "other")
+	unrelated := v.commit(t, map[string]string{"g": "1"})
+
+	for name, c := range map[string]struct {
+		old, new string
+		want     bool
+	}{
+		"a fast-forward":  {v.base, child, true},
+		"backwards":       {child, v.base, false},
+		"unrelated roots": {child, unrelated, false},
+	} {
+		got, err := v.repo.Commits().IsAncestor(context.Background(), c.old, c.new)
+		if err != nil || got != c.want {
+			t.Errorf("%s: IsAncestor = %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+}
+
+func TestHasOctopus(t *testing.T) {
+	v := newVetting(t)
+	var sides []string
+	for _, side := range []string{"a", "b"} {
+		v.checkout(t, v.base)
+		sides = append(sides, v.commit(t, map[string]string{side: side}))
+	}
+	merge := func(others ...string) string {
+		v.checkout(t, v.base)
+		v.commit(t, map[string]string{"f": "1"})
+		v.work.Git(t, append([]string{"merge", "--quiet", "--no-ff", "-m", "merge"}, others...)...)
+		id := v.work.Git(t, "rev-parse", "HEAD")
+		v.publish(t, id)
+		return id
+	}
+	hasOctopus := func(commit string) bool {
+		found, err := v.repo.Commits().HasOctopus(context.Background(), toVet(mirrored, workerBranch, commit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+
+	if hasOctopus(merge(sides[0])) {
+		t.Error("a merge of two parents is an octopus")
+	}
+	octopus := merge(sides...)
+	if !hasOctopus(octopus) {
+		t.Error("a merge of three parents is not an octopus")
+	}
+	v.ref(t, "refs/upstream/heads/main", octopus)
+	v.checkout(t, octopus)
+	if hasOctopus(v.commit(t, map[string]string{"g": "1"})) {
+		t.Error("an octopus the upstream has is reported")
+	}
+}
+
+func TestTouches(t *testing.T) {
+	change := func(name string) func(*testing.T, vetting) string {
+		return func(t *testing.T, v vetting) string { return v.commit(t, map[string]string{name: "x"}) }
+	}
+	// featureAndMain leaves a feature branch checked out and returns the upstream
+	// main, which changed .github/ since they forked.
+	featureAndMain := func(t *testing.T, v vetting) string {
+		main := v.commit(t, map[string]string{".github/x.yml": "x"})
+		v.ref(t, "refs/upstream/heads/main", main)
+		v.checkout(t, v.base)
+		v.commit(t, map[string]string{"f": "1"})
+		return main
+	}
+	cases := map[string]struct {
+		tip  func(*testing.T, vetting) string
+		want bool
+	}{
+		"a change":             {change(".github/x.yml"), true},
+		"a name Git quotes":    {change(`.github/workflows/a"b.yml`), true},
+		"a newline and accent": {change(".github/workflows/ci\né.yml"), true},
+		"below the tip": {func(t *testing.T, v vetting) string {
+			v.commit(t, map[string]string{".github/x.yml": "x"})
+			return v.commit(t, map[string]string{"f": "1"})
+		}, true},
+		"a rename out": {func(t *testing.T, v vetting) string {
+			v.ref(t, "refs/upstream/heads/main", v.commit(t, map[string]string{".github/x.yml": "x"}))
+			v.work.Git(t, "mv", ".github/x.yml", "y.yml")
+			return v.commit(t, nil)
+		}, true},
+		"a merge of a main that changed it": {func(t *testing.T, v vetting) string {
+			main := featureAndMain(t, v)
+			v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", main)
+			id := v.work.Git(t, "rev-parse", "HEAD")
+			v.publish(t, id)
+			return id
+		}, false},
+		"a merge whose resolution changes it": {func(t *testing.T, v vetting) string {
+			v.work.Git(t, "merge", "--quiet", "--no-ff", "--no-commit", featureAndMain(t, v))
+			return v.commit(t, map[string]string{".github/x.yml": "evil"})
+		}, true},
+		"a root commit": {func(t *testing.T, v vetting) string {
+			relaytest.Git(t, v.repo.Path(), "config", "log.showRoot", "false")
+			v.orphan(t, "other")
+			return v.commit(t, map[string]string{".github/x.yml": "x"})
+		}, true},
+		"a .github below the root":      {change("x/.github/y"), false},
+		"a name that only starts so":    {change(".githubx/y"), false},
+		"a file named as the directory": {change(".github"), false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := newVetting(t)
+
+			tip := c.tip(t, v)
+
+			if got := v.touches(t, toVet(mirrored, workerBranch, tip)); got != c.want {
+				t.Errorf("Touches = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestBlobOver(t *testing.T) {
+	for name, c := range map[string]struct {
+		file string
+		size int
+		want string
+	}{
+		"exactly the limit":   {"big.bin", blobLimit, ""},
+		"one byte over":       {"big.bin", blobLimit + 1, "big.bin"},
+		"a space in the name": {"a b.bin", blobLimit + 1, "a b.bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVetting(t)
+
+			tip := v.commit(t, map[string]string{c.file: zeros(c.size)})
+
+			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != c.want {
+				t.Errorf("BlobOver = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Git cuts a name at a newline, which leaves this one empty.
+func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
+	v := newVetting(t)
+	tip := v.commit(t, map[string]string{"\nbig": zeros(blobLimit + 1)})
+
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tip))
+
+	if want := v.work.Git(t, "rev-parse", "HEAD:\nbig"); got != want {
+		t.Errorf("BlobOver = %q, want the object's id %q", got, want)
+	}
+}
+
+func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
+	v := newVetting(t)
+	v.ref(t, "refs/upstream/heads/main", v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)}))
+
+	tip := v.commit(t, map[string]string{"f": "1"})
+
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "" {
+		t.Errorf("BlobOver = %q, want none", got)
+	}
+}
+
+func TestRanges(t *testing.T) {
+	workflow := map[string]string{".github/x.yml": "x"}
+	clean := map[string]string{"f": "1"}
+
+	t.Run("a commit left on a local branch is vetted", func(t *testing.T) {
+		v := newVetting(t)
+		v.ref(t, workerBranch, v.commit(t, workflow))
+
+		if !v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean))) {
+			t.Error("the commit on the local branch is not vetted")
+		}
+	})
+
+	t.Run("an upstream without refs vets the whole history", func(t *testing.T) {
+		v := newVetting(t)
+		relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/upstream/heads/main")
+		v.ref(t, "refs/heads/main", v.commit(t, workflow))
+
+		if !v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean))) {
+			t.Error("the history is not vetted")
+		}
+	})
+
+	t.Run("without an upstream every ref is excluded", func(t *testing.T) {
+		for _, ref := range []string{"refs/heads/x", "refs/tags/v1", doltData} {
+			v := newVetting(t)
+			v.ref(t, ref, v.commit(t, workflow))
+
+			if v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean))) {
+				t.Errorf("the commit on %s is vetted", ref)
+			}
+		}
+	})
+
+	t.Run("a Dolt ref's upstream content", func(t *testing.T) {
+		v := newVetting(t)
+		v.orphan(t, "store")
+		stored := v.commit(t, map[string]string{"manifest": "one", "table": zeros(blobLimit + 1)})
+		v.ref(t, "refs/upstream/dolt/data", stored)
+		update := v.commit(t, map[string]string{"manifest": "two"})
+		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": stored}}
+
+		for ref, want := range map[string]string{doltData: "", "refs/dolt/other": "table", workerBranch: "table"} {
+			if got := v.blobOver(t, toVet(s, ref, update)); got != want {
+				t.Errorf("a push to %s: BlobOver = %q, want %q", ref, got, want)
+			}
+		}
+
+		v.orphan(t, "compacted")
+		root := v.commit(t, map[string]string{"manifest": "three", "part": zeros(blobLimit + 2)})
+		if got := v.blobOver(t, toVet(s, doltData, root)); got != "part" {
+			t.Errorf("an unrelated root: BlobOver = %q, want part", got)
+		}
+	})
+}
+
+func TestCommitsSeeQuarantinedObjects(t *testing.T) {
+	v := newVetting(t)
+	tip := v.work.Commit(t, "quarantined", map[string]string{"manifest": "x", "big.bin": zeros(blobLimit + 1)})
+	if _, err := v.repo.Commits().Kind(context.Background(), tip); err == nil {
+		t.Fatal("the repo has the commit outside the quarantine")
+	}
+	// The environment of a pre-receive hook.
+	t.Setenv("GIT_DIR", ".")
+	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(v.work.Dir, ".git", "objects"))
+	t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(v.repo.Path(), "objects"))
+
+	kind, err := v.repo.Commits().Kind(context.Background(), tip)
+
+	if err != nil || kind != relay.DoltStore {
+		t.Errorf("Kind = %v, %v; want DoltStore", kind, err)
+	}
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
+		t.Errorf("BlobOver = %q, want big.bin", got)
+	}
+}
+
+func TestCommitsReportGitFailure(t *testing.T) {
+	v := newVetting(t)
+	commits, ctx := v.repo.Commits(), context.Background()
+	absentRange := toVet(mirrored, workerBranch, absentObject)
+
+	calls := map[string]func() error{
+		"Kind":                  func() error { _, err := commits.Kind(ctx, absentObject); return err },
+		"IsAncestor of missing": func() error { _, err := commits.IsAncestor(ctx, absentObject, v.base); return err },
+		"IsAncestor to missing": func() error { _, err := commits.IsAncestor(ctx, v.base, absentObject); return err },
+		"HasOctopus":            func() error { _, err := commits.HasOctopus(ctx, absentRange); return err },
+		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, ".github"); return err },
+		"BlobOver":              func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
+	}
+	for name, call := range calls {
+		if err := call(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+
+	tip := v.commit(t, map[string]string{"f": "1"})
+	fakeGit(t, on("cat-file", "exit 1"))
+	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, tip), blobLimit); err == nil {
+		t.Error("BlobOver: no error when cat-file fails")
+	}
+}
