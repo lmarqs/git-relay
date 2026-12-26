@@ -1,0 +1,277 @@
+package relay
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// Kind is what a pushed object is.
+type Kind int
+
+const (
+	NotCommit   Kind = iota // anything else, an annotated tag included
+	PlainCommit             // a commit that is not a DoltStore
+	DoltStore               // a commit with a blob named manifest at the root of its tree
+)
+
+// Commits answers questions about the objects of a push, which Git may still
+// hold in quarantine. An error means there is no answer: the push is refused and
+// the pusher is shown the error's text.
+type Commits interface {
+	Kind(ctx context.Context, object string) (Kind, error)
+	// IsAncestor reports whether commit new reaches commit old, so that moving a
+	// ref from old to new is a fast-forward.
+	IsAncestor(ctx context.Context, old, new string) (bool, error)
+	// HasOctopus reports whether a commit of r has more than two parents.
+	HasOctopus(ctx context.Context, r Range) (bool, error)
+	// Touches reports whether a commit of r changes a file under the directory
+	// dir. A merge counts only where it differs from a clean merge of its parents,
+	// and renaming a file out of dir changes it.
+	Touches(ctx context.Context, r Range, dir string) (bool, error)
+	// BlobOver returns the path of a blob of r larger than bytes, "" when none is.
+	BlobOver(ctx context.Context, r Range, bytes int64) (path string, err error)
+}
+
+// Findings is what a secret scan found. The pusher is shown the Fingerprints,
+// so they locate each secret without holding it.
+type Findings struct {
+	Found        bool
+	Fingerprints []string
+}
+
+// Scan looks for secrets in what the commits of r add, merge resolutions
+// included, and heeds no allow mark in the pushed content. An error means the
+// scan did not finish, and the pusher is shown its text.
+type Scan func(ctx context.Context, r Range) (Findings, error)
+
+// Result is what became of a publication.
+type Result int
+
+const (
+	Accepted    Result = iota + 1 // the upstream holds every New; 0 is left out so that a zero Outcome does not accept
+	Moved                         // a ref is no longer at its Old
+	Unreachable                   // the upstream did not confirm the push, and may or may not have applied it
+	Refused                       // the upstream rejected the push
+)
+
+// Outcome is the upstream's answer to a push.
+type Outcome struct {
+	Result Result
+	// Detail is why the push was Refused. The pusher is shown it, so it holds no
+	// credential. bd sync retries on "non-fast-forward", so a ref that moved is
+	// Moved rather than Refused with those words.
+	Detail string
+}
+
+// Publish writes every publication to the upstream in one atomic push, each
+// leased on its Old, which is "" for a ref that must not exist yet. An upstream
+// that already holds New has Accepted it. An error means the upstream did not
+// confirm the push.
+type Publish func(ctx context.Context, p []Publication) (Outcome, error)
+
+// PushDeps is what AcceptPush needs from outside.
+type PushDeps struct {
+	Commits Commits
+	Scan    Scan
+	Publish Publish
+}
+
+const (
+	workflowsDir = ".github"
+	maxBlob      = 5 << 20
+	// Dolt compacts its store into parts of 50 MiB; GitHub refuses a file over 100 MiB.
+	maxDoltBlob = 100 << 20
+)
+
+// AcceptPush judges and vets every ref of a push, then publishes them together.
+// An empty refusal accepts the push.
+func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d PushDeps) (refusal string) {
+	// Every ref is judged before any is vetted: vetting is what costs.
+	decisions, refusal := judgeAll(actor, s, us)
+	if refusal != "" {
+		return refusal
+	}
+	if refusal := vetAll(ctx, s, us, decisions, d); refusal != "" {
+		return refusal
+	}
+	return publishTogether(ctx, d.Publish, us, publications(decisions))
+}
+
+func judgeAll(actor string, s Snapshot, us []Update) ([]Decision, string) {
+	decisions := make([]Decision, len(us))
+	for i, u := range us {
+		decisions[i] = Judge(actor, s, u)
+		if decisions[i].Refusal != "" {
+			return nil, decisions[i].Refusal
+		}
+	}
+	return decisions, ""
+}
+
+func vetAll(ctx context.Context, s Snapshot, us []Update, decisions []Decision, d PushDeps) string {
+	for i, u := range us {
+		if !decisions[i].Vet {
+			continue
+		}
+		c := candidate{update: u, toVet: ToVet(s, u), deps: d}
+		if refusal := c.vet(ctx); refusal != "" {
+			return refusal
+		}
+	}
+	return ""
+}
+
+// candidate is one pushed ref under vetting.
+type candidate struct {
+	update Update
+	toVet  Range
+	deps   PushDeps
+}
+
+func (c candidate) vet(ctx context.Context) string {
+	checks := []func(context.Context) string{c.kind, c.fastForward, c.octopus, c.workflows, c.blobSize, c.secrets}
+	for _, check := range checks {
+		if refusal := check(ctx); refusal != "" {
+			return refusal
+		}
+	}
+	return ""
+}
+
+// name is the ref as refusals show it.
+func (c candidate) name() string { return strings.TrimPrefix(c.update.Ref, branchPrefix) }
+
+func (c candidate) dolt() bool { return strings.HasPrefix(c.update.Ref, doltPrefix) }
+
+func (c candidate) kind(ctx context.Context) string {
+	kind, err := c.deps.Commits.Kind(ctx, c.update.New)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case kind == NotCommit:
+		return c.update.Ref + " requires a commit"
+	case c.dolt() && kind != DoltStore:
+		return c.update.Ref + " requires a Dolt manifest"
+	}
+	return ""
+}
+
+// fastForward lets Dolt refs be replaced: only branches keep their history.
+func (c candidate) fastForward(ctx context.Context) string {
+	if c.dolt() || c.update.Old == "" {
+		return ""
+	}
+	ancestor, err := c.deps.Commits.IsAncestor(ctx, c.update.Old, c.update.New)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case !ancestor:
+		return "non-fast-forward push to " + c.name() + " refused"
+	}
+	return ""
+}
+
+func (c candidate) octopus(ctx context.Context) string {
+	found, err := c.deps.Commits.HasOctopus(ctx, c.toVet)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case found:
+		return "push refused: " + c.name() + " has an octopus merge; workers may merge two parents at most"
+	}
+	return ""
+}
+
+func (c candidate) workflows(ctx context.Context) string {
+	touched, err := c.deps.Commits.Touches(ctx, c.toVet, workflowsDir)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case touched:
+		return "push refused: " + c.name() + " changes .github/; workers may not change workflows"
+	}
+	return ""
+}
+
+func (c candidate) blobSize(ctx context.Context) string {
+	limit := int64(maxBlob)
+	if c.dolt() {
+		limit = maxDoltBlob
+	}
+	path, err := c.deps.Commits.BlobOver(ctx, c.toVet, limit)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case path != "":
+		return fmt.Sprintf("push refused: %s adds %s, over %d MiB", c.name(), path, limit>>20)
+	}
+	return ""
+}
+
+func (c candidate) secrets(ctx context.Context) string {
+	findings, err := c.deps.Scan(ctx, c.toVet)
+	switch {
+	case err != nil:
+		lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
+		return "push refused: " + c.name() + " secret scanner unavailable; rerun mise run git-server:up" + indented(lines)
+	case findings.Found:
+		return "push refused: " + c.name() + " carries a secret gitleaks found; remove it from history" + indented(findings.Fingerprints)
+	}
+	return ""
+}
+
+func (c candidate) uncheckable(err error) string {
+	return fmt.Sprintf("push refused: %s: cannot check the commits: %v", c.name(), err)
+}
+
+// indented puts each line on its own, under the refusal it belongs to.
+func indented(lines []string) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString("\n  " + line)
+	}
+	return b.String()
+}
+
+func publications(decisions []Decision) []Publication {
+	var p []Publication
+	for _, decision := range decisions {
+		if decision.Publish != nil {
+			p = append(p, *decision.Publish)
+		}
+	}
+	return p
+}
+
+func publishTogether(ctx context.Context, send Publish, us []Update, p []Publication) string {
+	if len(p) == 0 {
+		return ""
+	}
+	outcome, err := send(ctx, p)
+	if err != nil {
+		outcome = Outcome{}
+	}
+	return outcomeRefusal(outcome, refNames(us))
+}
+
+func outcomeRefusal(o Outcome, refs string) string {
+	prefix := "push refused: " + refs + ": "
+	switch o.Result {
+	case Accepted:
+		return ""
+	case Moved:
+		return prefix + "the upstream changed (non-fast-forward); fetch, merge and push again"
+	case Refused:
+		return prefix + "the upstream refused it: " + o.Detail
+	}
+	return prefix + "the upstream did not confirm the push; push again later"
+}
+
+func refNames(us []Update) string {
+	names := make([]string, len(us))
+	for i, u := range us {
+		names[i] = u.Ref
+	}
+	return strings.Join(names, ", ")
+}

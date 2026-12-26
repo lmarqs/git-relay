@@ -1,0 +1,39 @@
+package relay
+
+import (
+	"context"
+	"errors"
+)
+
+// ErrUnreachable marks a Mirror.Fetch that got no answer from the upstream.
+var ErrUnreachable = errors.New("cannot reach the upstream")
+
+// Mirror is one repo's local copy of its upstream.
+type Mirror interface {
+	// Fetch brings in the upstream's objects and returns what the upstream has
+	// now, without changing any ref that Install manages. A repo without an
+	// upstream contacts nothing and yields a Snapshot whose Upstream is "". When
+	// the upstream cannot be reached the error matches ErrUnreachable, and after
+	// a recent outage it does so at once.
+	Fetch(ctx context.Context) (Snapshot, error)
+	// Install makes the refs that Managed accepts under v.DoltPolicy equal
+	// v.Refs, deleting those v.Refs lacks, leaves every other ref alone and points
+	// HEAD at the branch v.Head. A new ref may need another deleted first, as
+	// foo/bar does foo.
+	Install(ctx context.Context, v View) error
+}
+
+// Refresh makes the repo show what the upstream has. skipped names the worker
+// branches left out because Git cannot store them beside an upstream branch.
+func Refresh(ctx context.Context, m Mirror) (skipped []string, err error) {
+	s, err := m.Fetch(ctx)
+	// Without an upstream the view is empty, and installing it would delete the repo's refs.
+	if err != nil || s.Upstream == "" {
+		return nil, err
+	}
+	v := ViewOf(s)
+	if err := m.Install(ctx, v); err != nil {
+		return nil, err
+	}
+	return v.Skipped, nil
+}
