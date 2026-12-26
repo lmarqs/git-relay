@@ -286,9 +286,16 @@ func TestBlobOver(t *testing.T) {
 		size int
 		want string
 	}{
-		"exactly the limit":   {"big.bin", blobLimit, ""},
-		"one byte over":       {"big.bin", blobLimit + 1, "big.bin"},
-		"a space in the name": {"a b.bin", blobLimit + 1, "a b.bin"},
+		"exactly the limit":                        {"big.bin", blobLimit, ""},
+		"one byte over":                            {"big.bin", blobLimit + 1, "big.bin"},
+		"a space in the name":                      {"a b.bin", blobLimit + 1, "a b.bin"},
+		"a name below a directory, with an accent": {"d/é.bin", blobLimit + 1, "d/é.bin"},
+		"a name that starts as a change does":      {":100644 b", blobLimit + 1, ":100644 b"},
+		"a newline":                                {"quarter\nreport", blobLimit + 1, `"quarter\nreport"`},
+		"a leading newline":                        {"\nbig", blobLimit + 1, `"\nbig"`},
+		"a tab":                                    {"a\tb", blobLimit + 1, `"a\tb"`},
+		"a quote":                                  {`a"b`, blobLimit + 1, `"a\"b"`},
+		"a backslash":                              {`a\b`, blobLimit + 1, `"a\\b"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := newVetting(t)
@@ -329,15 +336,45 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 	}
 }
 
-// Git cuts a name at a newline, which leaves this one empty.
-func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
+func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
 	v := newVetting(t)
-	tip := v.commit(t, map[string]string{"\nbig": zeros(blobLimit + 1)})
+	side := v.commit(t, map[string]string{"side": "s"})
+	v.checkout(t, v.base)
+	v.commit(t, map[string]string{"f": "1"})
+	v.work.Git(t, "merge", "--quiet", "--no-ff", "--no-commit", side)
+	tip := v.commit(t, map[string]string{"in\nmerge": zeros(blobLimit + 1)})
 
 	got := v.blobOver(t, toVet(mirrored, workerBranch, tip))
 
-	if want := v.work.Git(t, "rev-parse", "HEAD:\nbig"); got != want {
-		t.Errorf("BlobOver = %q, want the object's id %q", got, want)
+	if want := `"in\nmerge"`; got != want {
+		t.Errorf("BlobOver = %q, want %q", got, want)
+	}
+}
+
+func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
+	v := newVetting(t)
+	relaytest.Git(t, v.repo.Path(), "config", "log.showRoot", "false")
+	v.orphan(t, "other")
+	tip := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
+
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
+		t.Errorf("BlobOver = %q, want big.bin", got)
+	}
+}
+
+// A tag of a blob has no commit, so no path leads to it.
+func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
+	v := newVetting(t)
+	v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
+	blob := v.work.Git(t, "rev-parse", "HEAD:big.bin")
+	v.work.Git(t, "tag", "-a", "-m", "blob", "large", blob)
+	tag := v.work.Git(t, "rev-parse", "refs/tags/large")
+	v.publish(t, tag)
+
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tag))
+
+	if got != blob {
+		t.Errorf("BlobOver = %q, want the object's id %q", got, blob)
 	}
 }
 
@@ -446,6 +483,12 @@ func TestCommitsReportGitFailure(t *testing.T) {
 		if err := call(); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+
+	big := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
+	fakeGit(t, on("log", "exit 1"))
+	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, big), blobLimit); err == nil {
+		t.Error("BlobOver: no error when log fails")
 	}
 
 	tip := v.commit(t, map[string]string{"f": "1"})

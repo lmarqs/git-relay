@@ -70,41 +70,72 @@ func (c commits) Touches(ctx context.Context, r relay.Range, dir string) (bool, 
 }
 
 func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {
-	objects, err := c.repo.git(ctx, append([]string{"rev-list", "--objects"}, revisions(r)...)...)
+	objects, err := c.repo.git(ctx, append([]string{"rev-list", "--objects", "--no-object-names"}, revisions(r)...)...)
 	if err != nil {
 		return "", err
 	}
-	describe := c.repo.command(ctx, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname) %(rest)")
+	describe := c.repo.command(ctx, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
 	describe.cmd.Stdin = strings.NewReader(objects)
 	sizes, err := describe.run()
 	if err != nil {
 		return "", err
 	}
-	return firstBlobOver(sizes, bytes)
+	blob, err := firstBlobOver(sizes, bytes)
+	if err != nil || blob == "" {
+		return "", err
+	}
+	return c.nameOf(ctx, r, blob)
 }
 
-// firstBlobOver reads "<type> <size> <object> <path>" lines and names the first
-// blob larger than bytes, by its object when Git gave no path, so that a blob
-// found is never "".
+// firstBlobOver reads "<type> <size> <object>" lines and returns the object of
+// the first blob larger than bytes.
 func firstBlobOver(sizes string, bytes int64) (string, error) {
 	for _, line := range strings.Split(sizes, "\n") {
-		fields := strings.SplitN(line, " ", 4)
-		if fields[0] != "blob" {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "blob" {
 			continue
 		}
 		size, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
 			return "", err
 		}
-		if size <= bytes {
-			continue
-		}
-		if fields[3] == "" {
+		if size > bytes {
 			return fields[2], nil
 		}
-		return fields[3], nil
 	}
 	return "", nil
+}
+
+// nameOf names blob by its path in a commit of r, and by its object when no
+// commit shows one, so that a blob found is never "".
+func (c commits) nameOf(ctx context.Context, r relay.Range, blob string) (string, error) {
+	// -z keeps a name whole, which rev-list cuts at a newline. A blob that only a
+	// merge resolution adds is in no diff without --diff-merges.
+	args := []string{
+		"-c", "log.showRoot=true",
+		"log", "-z", "--format=", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=separate",
+	}
+	out, err := c.repo.git(ctx, append(args, revisions(r)...)...)
+	if err != nil {
+		return "", err
+	}
+	// Each change is ":<mode> <mode> <object> <object> <status>", then its path.
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if strings.Fields(fields[i])[3] == blob {
+			return quotedIfUnusual(fields[i+1]), nil
+		}
+	}
+	return blob, nil
+}
+
+// quotedIfUnusual returns path in Go's quoted form when it holds what that form
+// escapes: a character that does not print, a quote or a backslash.
+func quotedIfUnusual(path string) string {
+	if quoted := strconv.Quote(path); quoted != `"`+path+`"` {
+		return quoted
+	}
+	return path
 }
 
 // revisions returns r as the arguments that make Git walk it.
