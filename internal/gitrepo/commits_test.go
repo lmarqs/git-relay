@@ -302,6 +302,33 @@ func TestBlobOver(t *testing.T) {
 	}
 }
 
+// The files are as large as those GitHub takes from a Dolt store, and one byte more.
+func TestBlobOverAtTheDoltLimit(t *testing.T) {
+	const doltLimit = 100 << 20
+	for name, c := range map[string]struct {
+		size int
+		want string
+	}{
+		"exactly the limit": {doltLimit, ""},
+		"one byte over":     {doltLimit + 1, "part"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVetting(t)
+
+			tip := v.commit(t, map[string]string{"manifest": "store", "part": zeros(c.size)})
+
+			r := toVet(mirrored, "refs/dolt/data", tip)
+			got, err := v.repo.Commits().BlobOver(context.Background(), r, doltLimit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("BlobOver = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Git cuts a name at a newline, which leaves this one empty.
 func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 	v := newVetting(t)
