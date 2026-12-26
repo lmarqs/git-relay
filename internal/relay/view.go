@@ -1,0 +1,66 @@
+package relay
+
+import (
+	"slices"
+	"strings"
+)
+
+const (
+	branchPrefix      = "refs/heads/"
+	agentBranchPrefix = "refs/heads/agents/"
+	tagPrefix         = "refs/tags/"
+	doltPrefix        = "refs/dolt/"
+)
+
+// ViewOf maps the upstream's refs to the ones clients see.
+func ViewOf(s Snapshot) View {
+	v := View{Refs: map[string]string{}, Head: s.Head, DoltPolicy: s.DoltPolicy}
+	for name, object := range s.Heads {
+		v.Refs[branchPrefix+name] = object
+	}
+	for name, object := range s.Agents {
+		if _, shadowed := s.Heads[name]; shadowed {
+			continue
+		}
+		if conflictsWithAny(name, s.Heads) {
+			v.Skipped = append(v.Skipped, name)
+			continue
+		}
+		v.Refs[branchPrefix+name] = object
+	}
+	slices.Sort(v.Skipped)
+	for name, object := range s.Tags {
+		v.Refs[tagPrefix+name] = object
+	}
+	for name, object := range s.Dolt {
+		if ref := doltPrefix + name; Managed(ref, s.DoltPolicy) {
+			v.Refs[ref] = object
+		}
+	}
+	return v
+}
+
+// Managed reports whether a refresh may change or delete ref.
+func Managed(ref string, doltPolicy []string) bool {
+	return strings.HasPrefix(ref, branchPrefix) || strings.HasPrefix(ref, tagPrefix) || optedIn(ref, doltPolicy)
+}
+
+func optedIn(ref string, doltPolicy []string) bool {
+	return strings.HasPrefix(ref, doltPrefix) && slices.ContainsFunc(doltPolicy, func(pattern string) bool {
+		return ref == pattern || strings.HasSuffix(pattern, "/") && strings.HasPrefix(ref, pattern)
+	})
+}
+
+// cannotCoexist reports whether Git cannot store both branches, one being a directory of the other.
+func cannotCoexist(a, b string) bool {
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func conflictsWithAny(name string, branches map[string]string) bool {
+	for other := range branches {
+		if cannotCoexist(name, other) {
+			return true
+		}
+	}
+	return false
+}
