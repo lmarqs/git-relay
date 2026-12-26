@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/lmarqs/worker/internal/relay"
 )
@@ -19,9 +21,13 @@ import (
 type Client struct{ Socket string }
 
 // Publish publishes what the session s pushed. An error, with a zero Outcome,
-// means the daemon did not answer; an unreachable upstream is an Outcome.
+// means the daemon did not answer; an unreachable upstream is an Outcome. A push
+// naming something that is not valid UTF-8 is Refused without asking the daemon.
 func (c Client) Publish(s Session) relay.Publish {
 	return func(ctx context.Context, pubs []relay.Publication) (relay.Outcome, error) {
+		if !allUTF8(s, pubs) {
+			return refused("a ref or path that is not valid UTF-8 cannot be published"), nil
+		}
 		var outcome relay.Outcome
 		request := publishRequest{Repo: s.Repo, URL: s.URL, Quarantine: s.Quarantine, Publications: pubs}
 		if err := c.call(ctx, publishPath, request, &outcome); err != nil {
@@ -34,10 +40,22 @@ func (c Client) Publish(s Session) relay.Publish {
 	}
 }
 
+// JSON replaces bytes that are not UTF-8, which would rename what is published.
+func allUTF8(s Session, pubs []relay.Publication) bool {
+	names := []string{s.Repo, s.URL, s.Quarantine}
+	for _, pub := range pubs {
+		names = append(names, pub.Ref, pub.Old, pub.New)
+	}
+	return !slices.ContainsFunc(names, func(name string) bool { return !utf8.ValidString(name) })
+}
+
 // ReadToken returns a token that reads the repository at url, or "" when url
 // gets none. The error matches relay.ErrUnreachable only when the daemon
 // answered that GitHub could not be reached.
 func (c Client) ReadToken(ctx context.Context, url string) (string, error) {
+	if !utf8.ValidString(url) {
+		return "", errors.New("the upstream URL is not valid UTF-8")
+	}
 	var reply tokenReply
 	err := c.call(ctx, readTokenPath, tokenRequest{URL: url}, &reply)
 	if err == nil {
