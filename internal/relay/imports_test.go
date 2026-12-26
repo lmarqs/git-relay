@@ -19,7 +19,7 @@ func goList(t *testing.T, args ...string) []string {
 }
 
 func TestImports(t *testing.T) {
-	allowed := []string{"context", "errors", "fmt", "path", "slices", "sort", "strings", "time"}
+	allowed := []string{"context", "errors", "fmt", "path", "regexp", "slices", "sort", "strings", "time"}
 	for _, imported := range goList(t, "-f", `{{join .Imports "\n"}}`, ".") {
 		if !slices.Contains(allowed, imported) {
 			t.Errorf("internal/relay imports %q, allowed are %q", imported, allowed)
