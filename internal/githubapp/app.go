@@ -167,12 +167,17 @@ func (a *App) jwt() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Not a refusal: GitHub would answer an empty issuer with a 401, which is one.
+	issuer := strings.TrimSpace(string(id))
+	if issuer == "" {
+		return "", errors.New("app-id is empty")
+	}
 	now := a.clock().Unix()
 	claims, err := json.Marshal(struct {
 		Iat int64  `json:"iat"`
 		Exp int64  `json:"exp"`
 		Iss string `json:"iss"`
-	}{now - 60, now + 540, strings.TrimSpace(string(id))})
+	}{now - 60, now + 540, issuer})
 	if err != nil {
 		return "", err
 	}

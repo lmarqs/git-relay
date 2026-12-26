@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 
 	"github.com/lmarqs/worker/internal/relay"
 )
@@ -23,6 +24,9 @@ const (
 	publishPath   = "/publish"
 	readTokenPath = "/read-token"
 	maxBody       = 1 << 20
+	// For a request to arrive, and for each of its logged fields.
+	requestTimeout = 10 * time.Second
+	maxLogged      = 4 << 10
 )
 
 type publishRequest struct {
@@ -47,6 +51,8 @@ type Server struct {
 	PushToken Token
 	ReadToken Token
 	Protocols string // value of GIT_RELAY_PROTOCOLS
+
+	readTimeout time.Duration // for a request to arrive; 0 is 10 s
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
@@ -60,22 +66,37 @@ func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 	if err != nil {
 		return err
 	}
+	return s.serve(ctx, listener, s.handler(gitDir))
+}
+
+// serve serves handler on listener until ctx ends or serving fails, and returns
+// once the requests, cancelled either way, have finished.
+func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
+	timeout := s.readTimeout
+	if timeout == 0 {
+		timeout = requestTimeout
+	}
+	serving, stopServing := context.WithCancel(ctx)
 	server := &http.Server{
-		Handler:     s.handler(gitDir),
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		Handler:     handler,
+		BaseContext: func(net.Listener) context.Context { return serving },
+		// A half-sent request must not hold up a stop. net/http lifts this
+		// deadline once the body is read, so a long push runs on.
+		ReadTimeout: timeout,
 	}
 	shutDown := make(chan struct{})
-	stopWaiting := context.AfterFunc(ctx, func() {
+	context.AfterFunc(serving, func() {
 		defer close(shutDown)
 		server.Shutdown(context.Background())
 	})
-	err = server.Serve(listener)
-	if stopWaiting() {
-		return err
-	}
+	err := server.Serve(listener)
+	stopServing()
 	// Serve returns as soon as Shutdown begins.
 	<-shutDown
-	return nil
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // prepareState makes the daemon's directory, closed to the git group it runs
@@ -159,7 +180,7 @@ var resultNames = map[relay.Result]string{
 	relay.Refused:     "refused",
 }
 
-// What git and the upstream say can name URLs, which stay out of the log.
+// The client, git and the upstream can name URLs, which stay out of the log.
 var anyURL = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s'"]*`)
 
 // report logs an outcome that is not Accepted and returns what the client is
@@ -168,9 +189,18 @@ func report(repo string, outcome relay.Outcome) relay.Outcome {
 	if outcome.Result == relay.Accepted {
 		return outcome
 	}
-	log.Printf("publish %q: %s: %q", repo, resultNames[outcome.Result], anyURL.ReplaceAllString(outcome.Detail, "<url>"))
+	log.Printf("publish %q: %s: %q", loggable(repo), resultNames[outcome.Result], loggable(outcome.Detail))
 	if outcome.Result != relay.Refused {
 		outcome.Detail = ""
 	}
 	return outcome
+}
+
+// loggable is text without URLs and of bounded length.
+func loggable(text string) string {
+	text = anyURL.ReplaceAllString(text, "<url>")
+	if len(text) > maxLogged {
+		return text[:maxLogged] + "..."
+	}
+	return text
 }

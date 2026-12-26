@@ -318,6 +318,43 @@ func TestNoApp(t *testing.T) {
 	mustToken(t, app.ReadToken, repoAB, "")
 }
 
+// GitHub would answer an empty issuer with 401, which reads as a final refusal.
+func TestEmptyAppIDIsTransient(t *testing.T) {
+	for _, content := range []string{"", " \n\t\n"} {
+		f, app := newFake(t)
+		write(t, app.Dir, "app-id", []byte(content))
+		for name, get := range methods(app) {
+			token, err := get(context.Background(), repoAB)
+			if token != "" || err == nil || refused(err) {
+				t.Errorf("%s with app-id %q = %q, %v; want a transient error", name, content, token, err)
+			}
+		}
+		if got := f.seen(); len(got) != 0 {
+			t.Errorf("with app-id %q: asked the API: %q", content, got)
+		}
+	}
+}
+
+// For -race: the daemon asks for tokens from one goroutine per request.
+func TestConcurrentReadTokens(t *testing.T) {
+	_, app := newFake(t)
+	var all sync.WaitGroup
+	for _, url := range []string{repoAB, "https://github.com/A/B.git", "https://github.com/a/c"} {
+		for range 8 {
+			all.Go(func() {
+				// The second call reads the cache while other goroutines write it.
+				for range 2 {
+					token, err := app.ReadToken(context.Background(), url)
+					if err != nil || !strings.HasPrefix(token, "ghs_") {
+						t.Errorf("ReadToken(%s) = %q, %v", url, token, err)
+					}
+				}
+			})
+		}
+	}
+	all.Wait()
+}
+
 func TestRefusalsAndTransientErrors(t *testing.T) {
 	const (
 		get  = "GET /repos/a/b/installation"

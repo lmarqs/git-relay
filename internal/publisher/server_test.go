@@ -1,6 +1,7 @@
 package publisher
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -157,7 +159,7 @@ func TestClientGone(t *testing.T) {
 	cancel()
 
 	wantGone(t, pid)
-	if err := <-returned; err == nil {
+	if got := <-returned; got.err == nil {
 		t.Error("a cancelled call returned no error")
 	}
 	if at := f.ref(branch); at != "" {
@@ -177,9 +179,89 @@ func TestStopKillsRunningPush(t *testing.T) {
 		t.Errorf("ListenAndServe = %v", d.err)
 	}
 	wantGone(t, pid)
-	<-returned
+	if got := <-returned; got.err != nil || got.outcome != (relay.Outcome{Result: relay.Unreachable}) {
+		t.Errorf("outcome = %+v, %v, want %+v", got.outcome, got.err, relay.Outcome{Result: relay.Unreachable})
+	}
 	if at := f.ref(branch); at != "" {
 		t.Errorf("upstream has %q", at)
+	}
+}
+
+// Long enough for a request on a local socket, short enough to wait out.
+const testReadTimeout = 500 * time.Millisecond
+
+func TestStopIsNotHeldUpByAHalfSentRequest(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	s.readTimeout = testReadTimeout
+	d := start(t, s, shortSocket(t))
+	connection, err := net.Dial("unix", d.client.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	io.WriteString(connection, "POST /publish HTTP/1.1\r\nHost: publisher\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n")
+	// The daemon says to continue once it reads the body: the request is under way.
+	if line, err := bufio.NewReader(connection).ReadString('\n'); !strings.Contains(line, "100 Continue") {
+		t.Fatalf("answer = %q, %v", line, err)
+	}
+	io.WriteString(connection, "{")
+
+	d.stop()
+
+	wantStopped(t, d)
+}
+
+func TestPushOutlastsTheReadTimeout(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	s.readTimeout = testReadTimeout
+	d := start(t, s, shortSocket(t))
+	f.hook(f.upstream, "pre-receive", "sleep 1")
+
+	got, err := d.client.Publish(f.session())(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+
+	if err != nil || got != (relay.Outcome{Result: relay.Accepted}) {
+		t.Errorf("outcome = %+v, %v", got, err)
+	}
+}
+
+func TestServeFailureEndsTheRequests(t *testing.T) {
+	socket := shortSocket(t)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered := make(chan struct{})
+	var finished atomic.Bool
+	handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+		finished.Store(true)
+	})
+	served := make(chan error, 1)
+	go func() { served <- new(Server).serve(ctx, listener, handler) }()
+	go func() {
+		if response, err := unixHTTP(socket).Get("http://publisher/"); err == nil {
+			response.Body.Close()
+		}
+	}()
+	<-entered
+
+	listener.Close()
+
+	select {
+	case err := <-served:
+		if err == nil {
+			t.Error("serving failed without an error")
+		}
+		if !finished.Load() {
+			t.Error("serve returned with a request still running")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return")
 	}
 }
 
@@ -290,6 +372,28 @@ func TestDaemonLogsWhatIsNotAccepted(t *testing.T) {
 	}
 }
 
+func TestDaemonLogIsBounded(t *testing.T) {
+	logged := captureLog(t)
+	f := newFixture(t)
+	d := start(t, f.server(), shortSocket(t))
+	session := f.session()
+	// The refusal quotes the path, so both logged fields are as long as it.
+	session.Repo = "https://example.test/why " + strings.Repeat("r", 100<<10)
+
+	got, err := d.client.Publish(session)(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+
+	if err != nil || got.Result != relay.Refused {
+		t.Fatalf("result = %d, %v", got.Result, err)
+	}
+	said := logged.String()
+	if len(said) > 10<<10 {
+		t.Errorf("the log line is %d bytes", len(said))
+	}
+	if strings.Contains(said, "://") || strings.Count(said, "<url>") != 2 {
+		t.Errorf("want a redacted URL in the path and in the detail: %.300s", said)
+	}
+}
+
 // server is a daemon of the fixture's git root that has yet to start.
 func (f *fixture) server() *Server {
 	return &Server{
@@ -301,17 +405,22 @@ func (f *fixture) server() *Server {
 	}
 }
 
+type published struct {
+	outcome relay.Outcome
+	err     error
+}
+
 // publishIntoHang starts a publication and returns once the upstream's hook,
 // whose process is pid, hangs on it.
-func (f *fixture) publishIntoHang(ctx context.Context, d *daemon) (pid int, returned <-chan error) {
+func (f *fixture) publishIntoHang(ctx context.Context, d *daemon) (pid int, returned <-chan published) {
 	f.t.Helper()
 	file := filepath.Join(f.base, "hook.pid")
 	f.hook(f.upstream, "pre-receive", "echo $$ > '"+file+".new' && mv '"+file+".new' '"+file+"'\nsleep 30")
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
-	done := make(chan error, 1)
+	done := make(chan published, 1)
 	go func() {
-		_, err := d.client.Publish(f.session())(ctx, pubs)
-		done <- err
+		outcome, err := d.client.Publish(f.session())(ctx, pubs)
+		done <- published{outcome, err}
 	}()
 	eventually(f.t, 10*time.Second, "the upstream's hook did not run", func() bool {
 		written, err := os.ReadFile(file)
