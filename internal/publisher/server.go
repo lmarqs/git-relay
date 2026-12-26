@@ -31,6 +31,9 @@ const (
 	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
 	// hangs before it gives up.
 	maxTokenWait = 20 * time.Second
+	// Publishes under way at once, and token requests apart from them.
+	maxConcurrent = 4
+	busy          = "the publisher is busy"
 )
 
 type publishRequest struct {
@@ -56,8 +59,9 @@ type Server struct {
 	ReadToken Token
 	Protocols string // value of GIT_RELAY_PROTOCOLS
 
-	readTimeout  time.Duration // for a request to arrive; 0 is 10 s
-	tokenTimeout time.Duration // for ReadToken; 0 is 20 s
+	readTimeout    time.Duration // for a request to arrive; 0 is 10 s
+	tokenTimeout   time.Duration // for ReadToken; 0 is 20 s
+	publishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
@@ -131,6 +135,7 @@ func listen(socket string) (net.Listener, error) {
 
 func (s *Server) handler(gitDir string) http.Handler {
 	p := pusher{root: s.Root, gitDir: gitDir, token: s.PushToken, protocols: s.Protocols}
+	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+publishPath, func(w http.ResponseWriter, r *http.Request) {
 		var request publishRequest
@@ -138,7 +143,16 @@ func (s *Server) handler(gitDir string) http.Handler {
 			return
 		}
 		session := Session{Repo: request.Repo, URL: request.URL, Quarantine: request.Quarantine}
-		reply(w, report(session.Repo, p.publish(r.Context(), session, request.Publications)))
+		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.publishTimeout, pushTimeout))
+		defer cancel()
+		var outcome relay.Outcome
+		if !publishes.run(ctx, func() { outcome = p.publish(ctx, session, request.Publications) }) {
+			// Not an Outcome: nothing is known of the upstream.
+			log.Printf("publish %q: gave up waiting for a free slot", loggable(session.Repo))
+			http.Error(w, busy, http.StatusServiceUnavailable)
+			return
+		}
+		reply(w, report(session.Repo, outcome))
 	})
 	mux.HandleFunc("POST "+readTokenPath, func(w http.ResponseWriter, r *http.Request) {
 		var request tokenRequest
@@ -147,7 +161,13 @@ func (s *Server) handler(gitDir string) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.tokenTimeout, maxTokenWait))
 		defer cancel()
-		token, err := s.ReadToken(ctx, request.URL)
+		var token string
+		var err error
+		if !tokens.run(ctx, func() { token, err = s.ReadToken(ctx, request.URL) }) {
+			log.Print("read-token: gave up waiting for a free slot")
+			http.Error(w, busy, http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil {
 			// The client tells an unreachable upstream by the status.
 			status := http.StatusBadGateway
@@ -160,6 +180,25 @@ func (s *Server) handler(gitDir string) http.Handler {
 		reply(w, tokenReply{Token: token})
 	})
 	return mux
+}
+
+// slots bounds the work of one kind under way.
+type slots chan struct{}
+
+// run runs work once a slot is free, and reports false if ctx ends first.
+func (s slots) run(ctx context.Context, work func()) bool {
+	select {
+	case s <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	defer func() { <-s }()
+	// Both may have been ready at once.
+	if ctx.Err() != nil {
+		return false
+	}
+	work()
+	return true
 }
 
 // decode reads the body to its end before any work starts: only then does the
