@@ -143,23 +143,24 @@ func parseListing(listing string) (listed map[string]bool, defaultBranch string)
 	return listed, defaultBranch
 }
 
-// heldRefs maps each ref kept of the upstream to its object.
-func (r *Repo) heldRefs(ctx context.Context) (map[string]string, error) {
+// heldRefs maps each ref kept of the upstream to what it holds.
+func (r *Repo) heldRefs(ctx context.Context) (map[string]refValue, error) {
 	return r.refs(ctx, relayPrefix+"heads", relayPrefix+"tags", relayPrefix+"dolt")
 }
 
-// dropStale deletes the refs the upstream no longer has, and every Dolt one when
-// none is opted in. The fetch's own pruning comes too late: in one transaction Git
-// cannot delete foo and create foo/bar.
+// dropStale deletes the refs the upstream no longer has, every Dolt one when none
+// is opted in, and every symbolic one, which the fetch would leave as it is. The
+// fetch's own pruning comes too late: in one transaction Git cannot delete foo and
+// create foo/bar.
 func (m mirror) dropStale(ctx context.Context, listed map[string]bool, dolt bool) error {
 	held, err := m.heldRefs(ctx)
 	if err != nil {
 		return err
 	}
 	var deletions strings.Builder
-	for ref := range held {
+	for ref, held := range held {
 		source := "refs/" + strings.TrimPrefix(ref, relayPrefix)
-		if !listed[source] || !dolt && strings.HasPrefix(source, doltPatternPrefix) {
+		if held.symbolic || !listed[source] || !dolt && strings.HasPrefix(source, doltPatternPrefix) {
 			fmt.Fprintf(&deletions, "delete %s\n", ref)
 		}
 	}

@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -235,5 +236,99 @@ func TestFetchForgetsADefaultBranchTheUpstreamNoLongerNames(t *testing.T) {
 
 	if s := fetch(t, r); s.Head != "main" {
 		t.Errorf("Head = %q, want the local one, main", s.Head)
+	}
+}
+
+// symbolicRef makes name a symbolic ref to a ref, kept outside what Install
+// manages, at a commit of its own. It returns that commit.
+func symbolicRef(t *testing.T, r *Repo, u upstream, name string) string {
+	t.Helper()
+	commit := u.work.Commit(t, "kept", map[string]string{"kept": name})
+	u.work.Git(t, "push", "--quiet", "--force", r.Path(), commit+":refs/legacy/heads/keep")
+	relaytest.Git(t, r.Path(), "symbolic-ref", name, "refs/legacy/heads/keep")
+	return commit
+}
+
+func wantTargetKept(t *testing.T, r *Repo, commit string) {
+	t.Helper()
+	if kept := refsIn(t, r.Path(), "refs/legacy"); kept["refs/legacy/heads/keep"] != commit {
+		t.Errorf("the symbolic ref's target = %v, want %s", kept, commit)
+	}
+}
+
+func symbolicRefsIn(t *testing.T, r *Repo) string {
+	t.Helper()
+	return relaytest.Git(t, r.Path(), "for-each-ref", "--format=%(if)%(symref)%(then)%(refname)%(end)",
+		"--omit-empty", "refs/heads", "refs/tags", "refs/dolt", "refs/relay/heads", "refs/relay/tags", "refs/relay/dolt")
+}
+
+func TestInstallRemovesASymbolicRefAndNotItsTarget(t *testing.T) {
+	for _, name := range []string{"refs/heads/alias", "refs/tags/alias", "refs/dolt/alias"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			u := newUpstream(t, r)
+			kept := symbolicRef(t, r, u, name)
+
+			if err := r.Mirror(anonymous).Install(context.Background(), relay.View{}); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := managedRefs(t, r); len(got) > 0 {
+				t.Errorf("refs = %v, want none", got)
+			}
+			wantTargetKept(t, r, kept)
+		})
+	}
+}
+
+func TestInstallReplacesASymbolicRefAndLeavesItsTarget(t *testing.T) {
+	for _, atTheTargetsCommit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("view at the target's commit %v", atTheTargetsCommit), func(t *testing.T) {
+			r := newRepo(t)
+			u := newUpstream(t, r)
+			kept := symbolicRef(t, r, u, "refs/heads/alias")
+			wanted := kept
+			if !atTheTargetsCommit {
+				wanted = u.work.Commit(t, "new", map[string]string{"a": "1"})
+				u.work.Git(t, "push", "--quiet", r.Path(), wanted+":refs/elsewhere/new")
+			}
+			view := relay.View{Refs: map[string]string{"refs/heads/alias": wanted}}
+
+			if err := r.Mirror(anonymous).Install(context.Background(), view); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := managedRefs(t, r); !maps.Equal(got, view.Refs) {
+				t.Errorf("refs = %v, want %v", got, view.Refs)
+			}
+			if symbolic := symbolicRefsIn(t, r); symbolic != "" {
+				t.Errorf("still symbolic: %s", symbolic)
+			}
+			wantTargetKept(t, r, kept)
+		})
+	}
+}
+
+// Git does not update a fetch's destination that is a symbolic ref, so one left
+// in place would keep showing what it pointed at.
+func TestFetchRemovesSymbolicRefsAndNotTheirTargets(t *testing.T) {
+	for name, listed := range map[string]bool{"refs/relay/heads/main": true, "refs/relay/heads/gone": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			u := newUpstream(t, r)
+			main := u.work.Commit(t, "one", nil)
+			u.push(t, main+":refs/heads/main")
+			kept := symbolicRef(t, r, u, name)
+
+			s := fetch(t, r)
+
+			if want := (map[string]string{"main": main}); !maps.Equal(s.Heads, want) {
+				t.Errorf("Heads = %v, want %v (listed upstream: %v)", s.Heads, want, listed)
+			}
+			if symbolic := symbolicRefsIn(t, r); symbolic != "" {
+				t.Errorf("still symbolic: %s", symbolic)
+			}
+			wantTargetKept(t, r, kept)
+		})
 	}
 }

@@ -89,7 +89,8 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	}
 	s.Heads, s.Agents, s.Tags, s.Dolt = map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
 	byNamespace := map[string]map[string]string{"heads": s.Heads, "tags": s.Tags, "dolt": s.Dolt}
-	for ref, object := range held {
+	for ref, held := range held {
+		object := held.object
 		namespace, name, _ := strings.Cut(strings.TrimPrefix(ref, relayPrefix), "/")
 		if agent, worker := strings.CutPrefix(name, agentsDir); namespace == "heads" && worker {
 			s.Agents[agent] = object
@@ -108,13 +109,14 @@ func (r *Repo) Install(ctx context.Context, v relay.View) error {
 		return err
 	}
 	var deletions, updates strings.Builder
-	for ref, object := range current {
+	for ref, held := range current {
 		if _, kept := v.Refs[ref]; !kept && relay.Managed(ref) {
-			fmt.Fprintf(&deletions, "delete %s %s\n", ref, object)
+			fmt.Fprintf(&deletions, "delete %s %s\n", ref, held.object)
 		}
 	}
 	for ref, object := range v.Refs {
-		if current[ref] != object {
+		// A symbolic ref differs from the view whatever it resolves to.
+		if held := current[ref]; held.object != object || held.symbolic {
 			fmt.Fprintf(&updates, "update %s %s\n", ref, object)
 		}
 	}
@@ -160,27 +162,39 @@ func (r *Repo) symrefBranch(ctx context.Context, symref, prefix string) (string,
 	return branch, nil
 }
 
-// refs maps each ref under the prefixes to its object.
-func (r *Repo) refs(ctx context.Context, prefixes ...string) (map[string]string, error) {
-	out, err := r.git(ctx, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, prefixes...)...)
+// refValue is what a ref holds. A symbolic ref names another ref, and object is
+// that one's.
+type refValue struct {
+	object   string
+	symbolic bool
+}
+
+// refs maps each ref under the prefixes to what it holds. Git lists no symbolic
+// ref whose target is gone.
+func (r *Repo) refs(ctx context.Context, prefixes ...string) (map[string]refValue, error) {
+	format := "--format=%(refname) %(objectname) %(symref)"
+	out, err := r.git(ctx, append([]string{"for-each-ref", format}, prefixes...)...)
 	if err != nil {
 		return nil, err
 	}
-	refs := map[string]string{}
+	refs := map[string]refValue{}
 	for _, line := range strings.Split(out, "\n") {
-		if ref, object, found := strings.Cut(line, " "); found {
-			refs[ref] = object
+		// Ref names hold no spaces, and only a symbolic ref has a third field.
+		if fields := strings.Fields(line); len(fields) >= 2 {
+			refs[fields[0]] = refValue{object: fields[1], symbolic: len(fields) > 2}
 		}
 	}
 	return refs, nil
 }
 
-// updateRefs applies update-ref's instructions in one transaction.
+// updateRefs applies update-ref's instructions in one transaction. A symbolic ref
+// is replaced or deleted itself: following it would change its target, which may
+// be a ref that has to be kept.
 func (r *Repo) updateRefs(ctx context.Context, instructions string) error {
 	if instructions == "" {
 		return nil
 	}
-	call := r.command(ctx, "update-ref", "--stdin")
+	call := r.command(ctx, "update-ref", "--no-deref", "--stdin")
 	call.cmd.Stdin = strings.NewReader(instructions)
 	_, err := call.run()
 	return err
