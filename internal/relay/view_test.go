@@ -60,6 +60,23 @@ func TestViewOf(t *testing.T) {
 	}
 }
 
+func TestViewOfDoltPolicyPrefixes(t *testing.T) {
+	s := Snapshot{Dolt: map[string]string{"data": "d", "data/x": "x", "database/x": "y"}}
+	tests := []struct {
+		pattern string
+		want    map[string]string
+	}{
+		{"refs/dolt/data/", map[string]string{"refs/dolt/data/x": "x"}},
+		{"refs/dolt/data", map[string]string{"refs/dolt/data": "d"}},
+	}
+	for _, tt := range tests {
+		s.DoltPolicy = []string{tt.pattern}
+		if got := ViewOf(s).Refs; !maps.Equal(got, tt.want) {
+			t.Errorf("ViewOf with policy %q = %v, want %v", tt.pattern, got, tt.want)
+		}
+	}
+}
+
 func TestManaged(t *testing.T) {
 	tests := []struct {
 		ref  string

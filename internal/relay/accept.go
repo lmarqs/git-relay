@@ -221,7 +221,7 @@ func (c candidate) secrets(ctx context.Context) string {
 	findings, err := c.deps.Scan(ctx, c.toVet)
 	switch {
 	case err != nil:
-		lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
+		lines := strings.Split(strings.TrimSuffix(err.Error(), "\n"), "\n")
 		last := lines[max(len(lines)-scanErrorLines, 0):]
 		return "push refused: " + c.name() + " secret scanner unavailable; rerun mise run git-server:up" + indented(last)
 	case findings.Found:

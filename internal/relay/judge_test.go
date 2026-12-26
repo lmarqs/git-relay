@@ -29,6 +29,26 @@ func describe(d Decision) string {
 	return fmt.Sprintf("{Refusal:%q Vet:%v Publish:%+v}", d.Refusal, d.Vet, *d.Publish)
 }
 
+func TestJudgeDoltPolicyPrefixes(t *testing.T) {
+	update := func(ref string) Update { return Update{Ref: ref, Old: "", New: "new"} }
+	admitted := func(ref string) Decision { return published(ref, "", "new") }
+	notAdmitted := func(ref string) Decision { return refused("workers push only branches: " + ref) }
+	tests := []struct {
+		pattern, ref string
+		want         func(string) Decision
+	}{
+		{"refs/dolt/data/", "refs/dolt/data/x", admitted},
+		{"refs/dolt/data/", "refs/dolt/data", notAdmitted},
+		{"refs/dolt/data/", "refs/dolt/database/x", notAdmitted},
+		{"refs/dolt/data", "refs/dolt/data", admitted},
+		{"refs/dolt/data", "refs/dolt/data/x", notAdmitted},
+	}
+	for _, tt := range tests {
+		s := Snapshot{Upstream: "https://github.com/o/r", DoltPolicy: []string{tt.pattern}}
+		checkDecision(t, "worker-122", s, update(tt.ref), tt.want(tt.ref))
+	}
+}
+
 func TestJudgeWithUpstream(t *testing.T) {
 	s := Snapshot{
 		Upstream:   "https://github.com/o/r",
