@@ -16,6 +16,8 @@ func Isolate(t testing.TB) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	// Git reads ignore and attribute files from there.
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, role := range []string{"AUTHOR", "COMMITTER"} {
 		t.Setenv("GIT_"+role+"_NAME", "Relay Test")
 		t.Setenv("GIT_"+role+"_EMAIL", "relay@example.test")
@@ -23,6 +25,7 @@ func Isolate(t testing.TB) {
 	for _, name := range []string{
 		"GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"GIT_QUARANTINE_PATH", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+		"GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
 	} {
 		// Setenv restores the variable when the test ends; only then may it be unset.
 		t.Setenv(name, "")

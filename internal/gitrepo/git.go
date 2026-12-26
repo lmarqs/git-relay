@@ -15,26 +15,56 @@ import (
 // How long a Git that was told to stop may keep its output open.
 const gitWaitDelay = 10 * time.Second
 
-// git runs Git on the repo and returns what it printed. args start with the
+// gitCommand is a Git call that has not run yet, so that its caller can add to
+// its environment or give it input.
+type gitCommand struct {
+	cmd        *exec.Cmd
+	ctx        context.Context
+	subcommand string
+}
+
+// command prepares a Git call on the repo. args are any -c settings, then the
 // subcommand, the only argument an error names.
-func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
+func (r *Repo) command(ctx context.Context, args ...string) *gitCommand {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + r.dir, "--no-replace-objects"}, args...)...)
 	cmd.Env = gitEnvironment()
 	// Git starts helpers of its own: stopping only Git would leave them running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = gitWaitDelay
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return &gitCommand{cmd: cmd, ctx: ctx, subcommand: args[0]}
+}
 
-	err := cmd.Run()
+// run returns what Git printed, also when it failed.
+func (c *gitCommand) run() (string, error) {
+	var stdout, stderr strings.Builder
+	c.cmd.Stdout, c.cmd.Stderr = &stdout, &stderr
+
+	err := c.cmd.Run()
 	if err == nil {
 		return stdout.String(), nil
 	}
-	if ended := ctx.Err(); ended != nil && !errors.Is(err, ended) {
+	// A helper may outlive a Git that exited by itself. ESRCH, the usual answer,
+	// means none did.
+	if c.cmd.Process != nil {
+		_ = killGroup(c.cmd)
+	}
+	if ended := c.ctx.Err(); ended != nil && !errors.Is(err, ended) {
 		err = fmt.Errorf("%w: %w", ended, err)
 	}
-	return stdout.String(), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	return stdout.String(), fmt.Errorf("git %s: %w: %s", c.subcommand, err, strings.TrimSpace(stderr.String()))
+}
+
+// git runs a Git call that needs no environment or input of its own.
+func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
+	return r.command(ctx, args...).run()
+}
+
+func killGroup(cmd *exec.Cmd) error {
+	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }
 
 // gitEnvironment keeps the object and quarantine variables: a pre-receive hook's

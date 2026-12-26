@@ -3,6 +3,9 @@ package gitrepo
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -86,5 +89,58 @@ func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
 	// A surviving grandchild would hold the output pipe until the wait delay passes.
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("returned after %v", elapsed)
+	}
+}
+
+func TestGitErrorNamesTheSubcommandAfterItsSettings(t *testing.T) {
+	r := newRepo(t)
+
+	_, err := r.git(context.Background(), "-c", "a.b=c", "-c", "d.e=f", "rev-parse", "--verify", "refs/heads/absent")
+
+	if err == nil || !strings.HasPrefix(err.Error(), "git rev-parse: ") {
+		t.Errorf("error = %v, want it to name rev-parse", err)
+	}
+}
+
+func TestGitKillsWhatKeepsItsOutputOpen(t *testing.T) {
+	for name, exit := range map[string]int{"after success": 0, "after failure": 3} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			survived := filepath.Join(t.TempDir(), "survived")
+			alias := fmt.Sprintf("!(sleep 1; : > '%s') & exit %d", survived, exit)
+			relaytest.Git(t, r.Path(), "config", "alias.orphan", alias)
+			call := r.command(context.Background(), "orphan")
+			call.cmd.WaitDelay = 100 * time.Millisecond
+
+			if _, err := call.run(); err == nil {
+				t.Error("no error")
+			}
+
+			// Long enough for a surviving grandchild to leave its file.
+			time.Sleep(1500 * time.Millisecond)
+			if _, err := os.Stat(survived); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the grandchild outlived Git: %v", err)
+			}
+		})
+	}
+}
+
+func TestIsolateHidesGitFromTheUsersSettings(t *testing.T) {
+	inherited := []string{"GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
+	for _, name := range inherited {
+		t.Setenv(name, "inherited")
+	}
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	relaytest.Isolate(t)
+
+	for _, name := range inherited {
+		if value, set := os.LookupEnv(name); set {
+			t.Errorf("%s = %q, want it unset", name, value)
+		}
+	}
+	if home := os.Getenv("XDG_CONFIG_HOME"); home == "" || home == xdg {
+		t.Errorf("XDG_CONFIG_HOME = %q, want a directory of the test's own", home)
 	}
 }
