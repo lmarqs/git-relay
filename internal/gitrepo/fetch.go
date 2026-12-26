@@ -82,22 +82,42 @@ func (m mirror) bringIn(caller context.Context, upstream string) error {
 	if err != nil {
 		return err
 	}
-	dolt := len(policy) > 0
-	ctx, cancel := context.WithTimeout(caller, m.fetchTimeout)
+	limit, cancel := context.WithTimeout(caller, m.fetchTimeout)
 	defer cancel()
 
+	unreached, err := m.download(limit, upstream, len(policy) > 0)
+	switch {
+	case err == nil:
+		return nil
+	case cancelled(caller):
+		return context.Canceled
+	case limit.Err() != nil:
+		// The upstream was not brought in in time, whatever step the time ran out in.
+		if !errors.Is(err, relay.ErrUnreachable) {
+			err = fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
+		}
+	case !unreached:
+		return err
+	}
+	return errors.Join(err, m.MarkOutage(time.Now()))
+}
+
+// download brings the upstream into refs/relay. unreached reports a failure that
+// says the upstream could not be reached.
+func (m mirror) download(ctx context.Context, upstream string, dolt bool) (unreached bool, err error) {
 	token, err := m.tokenFor(ctx, upstream)
 	if err != nil {
-		return m.noToken(caller, ctx, err)
+		// Without a token the upstream is out of reach, but only its source knows
+		// whether that is an outage.
+		return errors.Is(err, relay.ErrUnreachable), fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
 	}
-
 	listing, err := m.authenticated(ctx, token, "ls-remote", "--symref", upstream).run()
 	if err != nil {
-		return m.unreachable(caller, token, err)
+		return true, unreachable(token, err)
 	}
 	listed, defaultBranch := parseListing(listing)
 	if err := m.dropStale(ctx, listed, dolt); err != nil {
-		return err
+		return false, err
 	}
 	args := []string{
 		"fetch", "--quiet", "--atomic", "--prune", "--no-tags", "--no-write-fetch-head", upstream,
@@ -107,9 +127,9 @@ func (m mirror) bringIn(caller context.Context, upstream string) error {
 		args = append(args, refspec("dolt"))
 	}
 	if _, err := m.authenticated(ctx, token, args...).run(); err != nil {
-		return m.unreachable(caller, token, err)
+		return true, unreachable(token, err)
 	}
-	return m.keepDefaultBranch(ctx, defaultBranch)
+	return false, m.keepDefaultBranch(ctx, defaultBranch)
 }
 
 // keepDefaultBranch records the branch the upstream names as its default, and
@@ -182,35 +202,18 @@ func (r *Repo) authenticated(ctx context.Context, token string, args ...string) 
 	return call
 }
 
-// noToken reports a fetch that got no token. It stands for an outage only when the
-// token's source says it could not reach the upstream, or the time ran out.
-func (m mirror) noToken(caller, limit context.Context, failure error) error {
-	if cancelled(caller) {
-		return context.Canceled
-	}
-	err := fmt.Errorf("%w: %w", relay.ErrUnreachable, failure)
-	if errors.Is(failure, relay.ErrUnreachable) || limit.Err() != nil {
-		return errors.Join(err, m.MarkOutage(time.Now()))
-	}
-	return err
-}
-
 // cancelled reports that the caller gave up. A deadline of the caller's that ran
 // out is a limit on the fetch, like its own.
 func cancelled(caller context.Context) bool { return errors.Is(caller.Err(), context.Canceled) }
 
-// unreachable reports a failure to talk to the upstream and remembers the outage,
-// unless it was the caller who gave up.
-func (m mirror) unreachable(caller context.Context, token string, failure error) error {
-	if cancelled(caller) {
-		return context.Canceled
-	}
+// unreachable reports a failure to talk to the upstream.
+func unreachable(token string, failure error) error {
 	message := failure.Error()
 	if token != "" {
 		message = strings.ReplaceAll(message, token, "***")
 	}
 	// The failure is not wrapped: it holds the message as Git printed it.
-	return errors.Join(fmt.Errorf("%w: %s", relay.ErrUnreachable, message), m.MarkOutage(time.Now()))
+	return fmt.Errorf("%w: %s", relay.ErrUnreachable, message)
 }
 
 // MarkOutage records that the upstream could not be reached at now, so that Fetch

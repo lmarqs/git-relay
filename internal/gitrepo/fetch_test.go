@@ -208,6 +208,38 @@ func TestFetchTimesOut(t *testing.T) {
 	}
 }
 
+// The time may run out after the upstream has answered: for-each-ref is the step
+// that drops stale refs, symbolic-ref the one that keeps the default branch.
+func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
+	for _, subcommand := range []string{"for-each-ref", "symbolic-ref"} {
+		t.Run(subcommand, func(t *testing.T) {
+			r := newRepo(t)
+			u := newUpstream(t, r)
+			u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
+			r.fetchTimeout = time.Second
+			started := filepath.Join(t.TempDir(), "started")
+			fakeGit(t, on(subcommand, ": > '"+started+"'; sleep 60; exit 1"))
+
+			_, err := r.Mirror(anonymous).Fetch(context.Background())
+
+			if !errors.Is(err, relay.ErrUnreachable) {
+				t.Errorf("error = %v, want ErrUnreachable", err)
+			}
+			if _, err := os.Stat(started); err != nil {
+				t.Fatalf("the time ran out before %s: %v", subcommand, err)
+			}
+			calls := filepath.Join(t.TempDir(), "calls")
+			fakeGit(t, "printf '%s\\n' \"$*\" >> '"+calls+"'")
+			if _, err := r.Mirror(anonymous).Fetch(context.Background()); !errors.Is(err, relay.ErrUnreachable) {
+				t.Errorf("next fetch: error = %v, want ErrUnreachable", err)
+			}
+			if _, err := os.Stat(calls); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the next fetch ran Git: %v", err)
+			}
+		})
+	}
+}
+
 func TestFetchCancelledRecordsNoOutage(t *testing.T) {
 	r := newRepo(t)
 	newUpstream(t, r)
