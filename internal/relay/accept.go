@@ -100,8 +100,9 @@ func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d Pu
 
 func judgeAll(actor string, s Snapshot, us []Update) ([]Decision, string) {
 	decisions := make([]Decision, len(us))
+	branches := branchNames(ViewOf(s))
 	for i, u := range us {
-		decisions[i] = Judge(actor, s, u)
+		decisions[i] = judge(actor, s, u, branches)
 		if decisions[i].Refusal != "" {
 			return nil, decisions[i].Refusal
 		}

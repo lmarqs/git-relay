@@ -8,6 +8,12 @@ import (
 
 // Judge applies the name and ownership rules to one ref of a push.
 func Judge(actor string, s Snapshot, u Update) Decision {
+	return judge(actor, s, u, branchNames(ViewOf(s)))
+}
+
+// judge is Judge with the branches a new one must coexist with already listed, so
+// that a push of many refs lists them once.
+func judge(actor string, s Snapshot, u Update, branches []string) Decision {
 	user := strings.HasPrefix(actor, "user-")
 	if !user && !strings.HasPrefix(actor, "worker-") {
 		return refuse("push refused: unknown git actor '" + actor + "'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)")
@@ -37,7 +43,7 @@ func Judge(actor string, s Snapshot, u Update) Decision {
 	if _, owned := s.Heads[name]; owned {
 		return refuse(name + " belongs to GitHub; push a new branch")
 	}
-	if other := firstConflict(name, ViewOf(s)); other != "" {
+	if other := firstConflict(name, branches); other != "" {
 		return refuse("push refused: " + name + " cannot exist beside " + other)
 	}
 	return publish(agentBranchPrefix+name, u)
@@ -49,10 +55,20 @@ func publish(upstreamRef string, u Update) Decision {
 	return Decision{Vet: true, Publish: &Publication{Ref: upstreamRef, Old: u.Old, New: u.New}}
 }
 
-func firstConflict(name string, v View) string {
-	var conflicts []string
+func branchNames(v View) []string {
+	var names []string
 	for ref := range v.Refs {
-		if other, branch := strings.CutPrefix(ref, branchPrefix); branch && cannotCoexist(name, other) {
+		if name, branch := strings.CutPrefix(ref, branchPrefix); branch {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func firstConflict(name string, branches []string) string {
+	var conflicts []string
+	for _, other := range branches {
+		if cannotCoexist(name, other) {
 			conflicts = append(conflicts, other)
 		}
 	}
