@@ -60,10 +60,15 @@ func TestLockDoesNotTakeALockThatComesFreeAfterTheLimit(t *testing.T) {
 	if err := Lock(holder, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	released := time.AfterFunc(85*time.Millisecond, func() { holder.Close() })
+	// A poll that would pass the limit, with room for a slow machine around the
+	// release.
+	poll := lockPoll
+	lockPoll = 2 * time.Second
+	t.Cleanup(func() { lockPoll = poll })
+	released := time.AfterFunc(500*time.Millisecond, func() { holder.Close() })
 	t.Cleanup(func() { released.Stop() })
 
-	if err := Lock(waiter, 75*time.Millisecond); !errors.Is(err, ErrLocked) {
+	if err := Lock(waiter, 100*time.Millisecond); !errors.Is(err, ErrLocked) {
 		t.Errorf("Lock = %v, want ErrLocked", err)
 	}
 }

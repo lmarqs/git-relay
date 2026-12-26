@@ -25,7 +25,7 @@ func sendHeaders(t *testing.T, d *daemon, path, extra string) (net.Conn, *bufio.
 	// Registered after the daemon's, so it runs first.
 	t.Cleanup(func() { connection.Close() })
 	fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: publisher\r\nContent-Length: 100\r\n%s\r\n", path, extra)
-	connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	connection.SetReadDeadline(time.Now().Add(hangGuard))
 	return connection, bufio.NewReader(connection)
 }
 
@@ -72,7 +72,7 @@ func wantBusy(t *testing.T, d *daemon, path string) {
 func wantRoomAgain(t *testing.T, d *daemon, path string, held net.Conn) {
 	t.Helper()
 	held.Close()
-	eventually(t, 5*time.Second, "no room for another request", func() bool {
+	eventually(t, hangGuard, "no room for another request", func() bool {
 		connection, ok := admitted(t, d, path)
 		if !ok {
 			connection.Close()
@@ -170,7 +170,7 @@ func TestTooManyPublicationsDoNotWait(t *testing.T) {
 	for n := range maxPublications + 1 {
 		pubs = append(pubs, relay.Publication{Ref: fmt.Sprintf("%s-%d", branch, n), New: tip})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
 	defer cancel()
 
 	got, err := d.client.Publish(f.session())(ctx, pubs)

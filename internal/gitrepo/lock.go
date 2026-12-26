@@ -12,7 +12,7 @@ import (
 // ErrLocked says that a lock did not come free in time.
 var ErrLocked = errors.New("locked by another operation")
 
-const lockPoll = 50 * time.Millisecond
+var lockPoll = 50 * time.Millisecond
 
 // OpenLock opens the file that stands for the repository's lock, the one the
 // Bash scripts lock. Closing it releases the lock.

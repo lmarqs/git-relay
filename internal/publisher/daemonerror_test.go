@@ -64,7 +64,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			s := f.server()
 			if hung != "" {
 				s.PublishTimeout = time.Second
-				s.limit = relaytest.ClockFrom(relaytest.Appears(t, hung))
+				s.Limit = relaytest.ClockFrom(relaytest.Appears(t, hung))
 			}
 			var asked atomic.Int32
 			s.PushToken = func(context.Context, string) (string, error) {

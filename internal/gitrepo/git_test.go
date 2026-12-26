@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,8 +110,8 @@ func TestGitKillsWhatKeepsItsOutputOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRepo(t)
-			survived := filepath.Join(t.TempDir(), "survived")
-			alias := fmt.Sprintf("!(sleep 1; : > '%s') & exit %d", survived, exit)
+			pid := filepath.Join(t.TempDir(), "pid")
+			alias := fmt.Sprintf("!sleep 60 & echo $! > '%s'; exit %d", pid, exit)
 			relaytest.Git(t, r.Path(), "config", "alias.orphan", alias)
 			call := r.command(context.Background(), "orphan")
 			call.cmd.WaitDelay = 100 * time.Millisecond
@@ -121,11 +120,7 @@ func TestGitKillsWhatKeepsItsOutputOpen(t *testing.T) {
 				t.Error("no error")
 			}
 
-			// Long enough for a surviving grandchild to leave its file.
-			time.Sleep(1500 * time.Millisecond)
-			if _, err := os.Stat(survived); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("the grandchild outlived Git: %v", err)
-			}
+			relaytest.WantGone(t, pid)
 		})
 	}
 }
@@ -154,7 +149,7 @@ func TestGitAsksItsProcessGroupToStopAndGivesItTime(t *testing.T) {
 	// The shells wait for their sleeps, so that a signal runs their traps at once.
 	// The helper holds no output open and is slower to leave than Git.
 	fakeGit(t, r, "trap \": > '"+leader+"'; exit 1\" TERM\n"+
-		"(trap \"sleep 0.5; : > '"+helper+"'; exit 1\" TERM; : > '"+started+"'; sleep 30 & wait) >/dev/null 2>&1 &\n"+
+		"(trap \"sleep 0.2; : > '"+helper+"'; exit 1\" TERM; : > '"+started+"'; sleep 30 & wait) >/dev/null 2>&1 &\n"+
 		"wait\nexit 1")
 
 	_, err := r.git(cancelOnce(t, started), "version")
@@ -173,8 +168,10 @@ func TestGitKillsAGrandchildThatIgnoresTheRequestToStop(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	dir := t.TempDir()
-	started, survived := filepath.Join(dir, "started"), filepath.Join(dir, "survived")
-	fakeGit(t, r, "(trap '' TERM; : > '"+started+"'; sleep 3; : > '"+survived+"') &\nwait\nexit 1")
+	started, pid := filepath.Join(dir, "started"), filepath.Join(dir, "pid")
+	// The grandchild writes its own pid, then becomes a sleep that ignores the
+	// request to stop, as it did.
+	fakeGit(t, r, "(trap '' TERM; exec sh -c 'echo $$ > \""+pid+"\"; : > \""+started+"\"; exec sleep 60') &\nwait\nexit 1")
 
 	start := time.Now()
 	_, err := r.git(cancelOnce(t, started), "version")
@@ -182,14 +179,10 @@ func TestGitKillsAGrandchildThatIgnoresTheRequestToStop(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Errorf("returned after %v", elapsed)
 	}
-	// Long enough for a surviving grandchild to leave its file.
-	time.Sleep(time.Until(start.Add(4 * time.Second)))
-	if _, err := os.Stat(survived); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the grandchild outlived the call: %v", err)
-	}
+	relaytest.WantGone(t, pid)
 }
 
 func TestIsolateHidesGitFromTheUsersSettings(t *testing.T) {

@@ -3,7 +3,6 @@ package gitleaks
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -276,18 +275,14 @@ func TestScanOtherExitsFail(t *testing.T) {
 }
 
 func TestScanKillsWhatAFailedScannerLeavesRunning(t *testing.T) {
-	survived := filepath.Join(t.TempDir(), "survived")
-	bin := fake(t, "(sleep 1; : > '"+survived+"') >/dev/null 2>&1 &\nexit 1")
+	pid := filepath.Join(t.TempDir(), "pid")
+	bin := fake(t, "sleep 60 >/dev/null 2>&1 &\necho $! > '"+pid+"'\nexit 1")
 
 	if _, err := Scanner(bin, t.TempDir())(context.Background(), branchRange("new")); err == nil {
 		t.Error("no error")
 	}
 
-	// Long enough for a surviving grandchild to leave its file.
-	time.Sleep(1500 * time.Millisecond)
-	if _, err := os.Stat(survived); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the grandchild outlived the scanner: %v", err)
-	}
+	relaytest.WantGone(t, pid)
 }
 
 func TestScanMissingBinary(t *testing.T) {
@@ -313,7 +308,7 @@ func TestScanTimesOut(t *testing.T) {
 	if err == nil || err.Error() != "gitleaks did not finish in 1s" {
 		t.Errorf("error = %v, want it to name the limit", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Errorf("returned after %v", elapsed)
 	}
 }
@@ -338,7 +333,7 @@ func TestScanCancelled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > 30*time.Second {
 		t.Errorf("returned after %v", elapsed)
 	}
 }

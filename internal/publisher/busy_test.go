@@ -48,7 +48,7 @@ func startGated(t *testing.T, s *Server, gates ...*gate) *daemon {
 
 func (g *gate) wantEntered(t *testing.T, count int32) {
 	t.Helper()
-	eventually(t, 10*time.Second, fmt.Sprintf("%d calls did not get in", count), func() bool {
+	eventually(t, hangGuard, fmt.Sprintf("%d calls did not get in", count), func() bool {
 		return g.entered.Load() >= count
 	})
 }
@@ -69,7 +69,7 @@ func wantPublished(t *testing.T, done <-chan published) published {
 	select {
 	case got := <-done:
 		return got
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the publish did not return")
 		return published{}
 	}
@@ -137,9 +137,20 @@ func TestWaitingTooLongIsNoOutcome(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	s.PublishTimeout = time.Second
+	// Only the publish that finds no slot is on the clock: the others take as long
+	// as the machine needs.
+	var onTheClock atomic.Bool
+	s.Limit = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if onTheClock.Load() {
+			return context.WithTimeout(ctx, d)
+		}
+		return context.WithCancel(ctx)
+	}
 	d, g, tip, held := busyDaemon(t, f, s)
 
+	onTheClock.Store(true)
 	got := wantPublished(t, f.publishNew(context.Background(), d, tip, 4))
+	onTheClock.Store(false)
 
 	if got.outcome != (relay.Outcome{}) || got.err == nil || !strings.Contains(got.err.Error(), "busy") {
 		t.Errorf("Publish = %+v, %v, want no outcome and an error", got.outcome, got.err)
@@ -157,19 +168,26 @@ func TestWaitingTooLongIsNoOutcome(t *testing.T) {
 func TestCancelledWhileWaiting(t *testing.T) {
 	logged := captureLog(t)
 	f := newFixture(t)
-	d, g, tip, held := busyDaemon(t, f, f.server())
+	s := f.server()
+	// The daemon starts a publish's clock as the last thing before it waits.
+	var clocks atomic.Int32
+	s.Limit = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		defer clocks.Add(1)
+		return context.WithTimeout(ctx, d)
+	}
+	d, g, tip, held := busyDaemon(t, f, s)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	before := clocks.Load()
 	fifth := f.publishNew(ctx, d, tip, 4)
-	// Nothing shows that it waits: give it time to arrive.
-	time.Sleep(300 * time.Millisecond)
+	eventually(t, hangGuard, "the fifth publish did not arrive", func() bool { return clocks.Load() > before })
 
 	cancel()
 
 	if got := wantPublished(t, fifth); got.outcome != (relay.Outcome{}) || !errors.Is(got.err, context.Canceled) {
 		t.Errorf("Publish = %+v, %v", got.outcome, got.err)
 	}
-	eventually(t, 5*time.Second, "the daemon kept the request waiting", func() bool {
+	eventually(t, hangGuard, "the daemon kept the request waiting", func() bool {
 		return strings.Contains(logged.String(), "gave up waiting")
 	})
 	g.release(4)
@@ -205,7 +223,7 @@ func TestReadsFourTokensAtOnce(t *testing.T) {
 
 	// Tokens being bounded apart, a publish still runs.
 	wantAccepted(t, f.publishNew(context.Background(), d, f.quarantined("tip"), 0))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
 	defer cancel()
 	_, err := d.client.ReadToken(ctx, url)
 

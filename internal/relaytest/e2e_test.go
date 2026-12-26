@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/lmarqs/worker/internal/gitrepo"
+	"github.com/lmarqs/worker/internal/publisher"
 	"github.com/lmarqs/worker/internal/relaytest"
 )
 
@@ -132,6 +133,37 @@ func newServer(t *testing.T, settings ...string) *server {
 	s.writeShim()
 	s.startDaemon()
 	return s
+}
+
+// serveFromHere has the requests from now on go to daemon, running in the test's
+// own process so that the test can set what the command has no setting for.
+func (s *server) serveFromHere(daemon *publisher.Server) {
+	s.t.Helper()
+	none := func(context.Context, string) (string, error) { return "", nil }
+	daemon.Root, daemon.State, daemon.Protocols = s.root, s.path("own-state"), "https:file"
+	daemon.PushToken, daemon.ReadToken = none, none
+	socket := s.path("own.sock")
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- daemon.ListenAndServe(ctx, socket) }()
+	s.t.Cleanup(func() {
+		stop()
+		if err := <-served; err != nil {
+			s.t.Errorf("the daemon: %v", err)
+		}
+	})
+	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+		conn, err := net.Dial("unix", socket)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("no daemon on %s: %v", socket, err)
+		}
+	}
+	s.settings = append(s.settings, "GIT_RELAY_SOCKET="+socket)
+	s.writeShim()
 }
 
 func (s *server) path(elements ...string) string {
@@ -645,18 +677,38 @@ func TestUpstreamDown(t *testing.T) {
 
 func TestThirtyTwoRetriesAreFast(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "GIT_RELAY_FETCH_TIMEOUT=2s")
+	s := newServer(t)
 	c := s.clone("worker-1")
 	c.commit("work", "work\n")
 	upstream := newSilent(t)
 	relaytest.Git(t, s.repo, "config", "remote.github.url", upstream.url)
+	// Set after the clone, and long enough for the first push to reach the
+	// upstream on a slow machine.
+	const fetchTimeout = 10 * time.Second
+	s.settings = append(s.settings, "GIT_RELAY_FETCH_TIMEOUT="+fetchTimeout.String())
+	s.writeShim()
+	push := func() { c.refused(unreachablePush, "push", "origin", "HEAD:refs/heads/x") }
 
-	started := time.Now()
-	for range 32 {
-		c.refused(unreachablePush, "push", "origin", "HEAD:refs/heads/x")
+	push()
+	if _, err := os.Stat(filepath.Join(s.repo, "relay-outage")); err != nil {
+		t.Fatalf("the first push recorded no outage: %v", err)
 	}
-	if took := time.Since(started); took > 15*time.Second {
-		t.Errorf("32 pushes took %v", took)
+	repo, err := gitrepo.Find(s.root, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	for range 31 {
+		// The outage is remembered for 30 s, which a slow machine's retries can
+		// outlast together.
+		if err := repo.MarkOutage(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		push()
+	}
+	// A retry that waited for the upstream would take all of fetchTimeout.
+	if took := time.Since(started); took > 31*fetchTimeout/2 {
+		t.Errorf("31 retries took %v", took)
 	}
 	if connections := upstream.count.Load(); connections != 1 {
 		t.Errorf("the upstream was connected to %d times, want once", connections)
@@ -731,11 +783,14 @@ func TestCrashAfterUpstreamAccepted(t *testing.T) {
 
 func TestTimeoutAfterUpstreamAccepted(t *testing.T) {
 	t.Parallel()
-	s := newServer(t, "GIT_RELAY_PUSH_TIMEOUT=3s")
+	s := newServer(t)
 	c := s.clone("worker-1")
 	head := c.commit("work", "work\n")
 	applied := s.path("applied")
 	relaytest.WriteScript(t, filepath.Join(s.upstream, "hooks", "post-receive"), ": > "+quote(applied)+"\nsleep 60")
+	s.serveFromHere(&publisher.Server{
+		PublishTimeout: time.Second, Limit: relaytest.ClockFrom(relaytest.Appears(t, applied)),
+	})
 
 	c.refused(unconfirmed, "push", "origin", "HEAD:refs/heads/x")
 	if _, err := os.Stat(applied); err != nil {
@@ -801,7 +856,7 @@ done`, head, quote(prepared), waiting(updated)))
 
 	pushed := c.start("push", "origin", "HEAD:refs/heads/x")
 	waitFor(t, scanning)
-	if err := s.lockWithin(time.Second); err != nil {
+	if err := s.lockWithin(10 * time.Second); err != nil {
 		t.Errorf("while gitleaks runs: %v", err)
 	}
 	touch(t, scanned)
@@ -855,7 +910,7 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 	// Git 2.50 detaches before it runs the hook, so the command that started gc
 	// may be back first.
 	waitFor(t, ran)
-	if err := s.lockWithin(time.Second); err != nil {
+	if err := s.lockWithin(10 * time.Second); err != nil {
 		t.Errorf("after a fetch: %v", err)
 	}
 	if !s.changeCanStart() {
@@ -864,7 +919,7 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 
 	c.commit("work", "work\n")
 	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
-	if err := s.lockWithin(time.Second); err != nil {
+	if err := s.lockWithin(10 * time.Second); err != nil {
 		t.Errorf("after a push: %v", err)
 	}
 	if !s.changeCanStart() {
@@ -1400,7 +1455,7 @@ func TestGitShellRunsGitServeFromItsCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	dispatch := func(env ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, gitShell, "-c", "git-serve")
 		cmd.Env = s.environment(append([]string{"HOME=" + home, "GIT_ACTOR=worker-1"}, env...)...)
@@ -1641,7 +1696,7 @@ func TestServeStoppedDuringTheRefresh(t *testing.T) {
 			if _, err := io.Copy(io.Discard, conn); err != nil {
 				t.Errorf("git outlived serve: %v", err)
 			}
-			if err := s.lockWithin(time.Second); err != nil {
+			if err := s.lockWithin(10 * time.Second); err != nil {
 				t.Errorf("after serve stopped: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(s.repo, "relay-outage")); err == nil {

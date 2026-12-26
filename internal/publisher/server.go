@@ -70,13 +70,15 @@ type Server struct {
 	ReadToken      Token
 	Protocols      string        // value of GIT_RELAY_PROTOCOLS
 	PublishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
+	// Limit is context.WithTimeout when nil; only tests set it, to start the clock
+	// of a publish later.
+	Limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
 	readTimeout     time.Duration // for a request to arrive; 0 is 10 s
 	tokenTimeout    time.Duration // for ReadToken; 0 is 20 s
 	writeTimeout    time.Duration // for a response to leave; 0 is 10 s
 	shutdownTimeout time.Duration // for requests to end on a stop; 0 is 10 s
 	gitPath         string        // "" is git from PATH; only tests set it
-	limit           timeLimit     // of a publish
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
@@ -188,7 +190,7 @@ func listen(socket string) (*net.UnixListener, error) {
 
 func (s *Server) handler(scratch string) http.Handler {
 	p := pusher{
-		root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath, limit: s.limit,
+		root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath, limit: s.Limit,
 	}
 	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
@@ -206,7 +208,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			reply(w, report(session.Repo, refused(err.Error())))
 			return
 		}
-		ctx, cancel := s.limit.of(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
+		ctx, cancel := timeLimit(s.Limit).of(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
 		var failed error
