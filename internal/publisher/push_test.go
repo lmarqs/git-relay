@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -327,13 +328,13 @@ func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
 			return f.quarantinedObject("commit", commitHead+commitSigners+"\n"+strings.Repeat("x", maxCommit))
 		},
 	}
-	for name, make := range cases {
+	for name, newTip := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
 			old := f.shared("old")
 			f.setRef(branch, old)
 
-			got := f.publish(relay.Publication{Ref: branch, Old: old, New: make(f)})
+			got := f.publish(relay.Publication{Ref: branch, Old: old, New: newTip(f)})
 
 			wantResult(t, got, relay.Refused)
 			if want := "cannot check " + branch; got.Detail != want {
@@ -417,23 +418,208 @@ func TestFastForwardsHashesSHA256Commits(t *testing.T) {
 	}
 }
 
-func TestPublishKillsTheWalkWhenCancelled(t *testing.T) {
+// hang makes the git subcommand never answer, and returns the file that shows
+// it was run.
+func hang(f *fixture, subcommand string) (ran string) {
+	f.t.Helper()
+	ran = filepath.Join(f.base, "hung")
+	shadowGit(f, `case "$*" in *`+subcommand+`*) : > '`+ran+`'; sleep 30; exit 1 ;; esac`)
+	return ran
+}
+
+func TestPublishTimesOutInTheWalk(t *testing.T) {
+	cases := map[string]struct{ push, caller time.Duration }{
+		"the push timeout":      {push: time.Second, caller: time.Minute},
+		"the caller's deadline": {push: time.Minute, caller: time.Second},
+	}
+	for name, limit := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			old := f.shared("old")
+			f.setRef(branch, old)
+			pubs := []relay.Publication{{Ref: branch, Old: old, New: f.quarantined("tip", old)}}
+			ran := hang(f, "cat-file")
+			p := f.pusher()
+			p.timeout = limit.push
+			ctx, cancel := context.WithTimeout(context.Background(), limit.caller)
+			defer cancel()
+			started := time.Now()
+
+			got := p.publish(ctx, f.session(), pubs)
+
+			wantResult(t, got, relay.Unreachable)
+			if took := time.Since(started); took >= pipeWait {
+				t.Errorf("took %s", took)
+			}
+			if _, err := os.Stat(ran); err != nil {
+				t.Errorf("the walk never ran: %v", err)
+			}
+		})
+	}
+}
+
+func TestPublishTimesOutListingRefs(t *testing.T) {
 	f := newFixture(t)
-	old := f.shared("old")
-	pubs := []relay.Publication{{Ref: branch, Old: old, New: f.quarantined("tip", old)}}
-	shadowGit(f, `case "$*" in *cat-file*) sleep 30; exit 1 ;; esac`)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	f.hook(f.upstream, "pre-receive", "exit 1")
+	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
+	ran := hang(f, "ls-remote")
+	p := f.pusher()
+	p.timeout = 3 * time.Second
 	started := time.Now()
 
-	got := f.pusher().publish(ctx, f.session(), pubs)
+	got := p.publish(context.Background(), f.session(), pubs)
+
+	wantResult(t, got, relay.Unreachable)
+	if took := time.Since(started); took >= p.timeout+pipeWait {
+		t.Errorf("took %s", took)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Errorf("the refs were never listed: %v", err)
+	}
+}
+
+func TestPublishRefusesARefListedTwice(t *testing.T) {
+	f := newFixture(t)
+	pub := relay.Publication{Ref: branch, New: f.quarantined("tip")}
+	p := f.pusher()
+	minted := false
+	p.token = func(context.Context, string) (string, error) {
+		minted = true
+		return "", nil
+	}
+
+	got := p.publish(context.Background(), f.session(), []relay.Publication{pub, pub})
 
 	wantResult(t, got, relay.Refused)
-	if want := "cannot check " + branch; got.Detail != want {
+	if want := branch + " is listed twice"; got.Detail != want {
 		t.Errorf("detail = %q, want %q", got.Detail, want)
 	}
-	if took := time.Since(started); took >= pipeWait {
-		t.Errorf("took %s", took)
+	if minted {
+		t.Error("a token was asked for")
+	}
+}
+
+// fakeSecret stands for a file that the daemon can read and the git user cannot.
+var fakeSecret = []string{"-----BEGIN FAKE SECRET-----", "fakesecret0001", "fakesecret0002", "-----END FAKE SECRET-----"}
+
+// linkToSecret makes path, which the git user could, a link to fakeSecret.
+func (f *fixture) linkToSecret(path string) {
+	f.t.Helper()
+	secret := filepath.Join(f.base, "secret")
+	if err := os.WriteFile(secret, []byte(strings.Join(fakeSecret, "\n")+"\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.mkdir(filepath.Dir(path))
+	if err := os.Symlink(secret, path); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestPublishEchoesNoFileTheGitUserLinksTo(t *testing.T) {
+	alternates := filepath.Join("info", "alternates")
+	chain := filepath.Join("pack", "multi-pack-index.d", "multi-pack-index-chain")
+	links := map[string]func(*fixture) string{
+		"the quarantine's alternates":  func(f *fixture) string { return filepath.Join(f.quarantine, alternates) },
+		"the repo's alternates":        func(f *fixture) string { return filepath.Join(f.relayRepo, "objects", alternates) },
+		"the quarantine's index chain": func(f *fixture) string { return filepath.Join(f.quarantine, chain) },
+		"the repo's index chain":       func(f *fixture) string { return filepath.Join(f.relayRepo, "objects", chain) },
+	}
+	// A refusal is filtered, so only the other results show all that git printed.
+	outcomes := map[string]struct {
+		prepare func(f *fixture, base string)
+		want    relay.Result
+	}{
+		"accepted": {func(f *fixture, base string) { f.setRef(branch, base) }, relay.Accepted},
+		"refused": {func(f *fixture, base string) {
+			f.setRef(branch, base)
+			f.hook(f.upstream, "pre-receive", "exit 1")
+		}, relay.Refused},
+		"moved": {func(f *fixture, base string) { f.setRef(branch, f.shared("elsewhere", base)) }, relay.Moved},
+	}
+	for linkName, link := range links {
+		for outcomeName, outcome := range outcomes {
+			t.Run(linkName+", "+outcomeName, func(t *testing.T) {
+				f := newFixture(t)
+				base := f.shared("base")
+				tip := f.quarantined("tip", base)
+				outcome.prepare(f, base)
+				f.linkToSecret(link(f))
+
+				got := f.publish(relay.Publication{Ref: branch, Old: base, New: tip})
+
+				wantResult(t, got, outcome.want)
+				for _, line := range fakeSecret {
+					if strings.Contains(got.Detail, line) {
+						t.Errorf("detail holds %q: %s", line, got.Detail)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPublishRemovesItsViews(t *testing.T) {
+	f := newFixture(t)
+	base := f.shared("base")
+	tip := f.quarantined("tip", base)
+	entries := func() (names []string) {
+		found, err := os.ReadDir(f.gitDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range found {
+			names = append(names, entry.Name())
+		}
+		return names
+	}
+	before := entries()
+
+	wantResult(t, f.publish(relay.Publication{Ref: branch, New: tip}), relay.Accepted)
+
+	if after := entries(); !slices.Equal(before, after) {
+		t.Errorf("the daemon's directory holds %v, was %v", after, before)
+	}
+	f.run(f.quarantineEnv(), "", "--git-dir="+f.relayRepo, "cat-file", "-e", tip)
+}
+
+func TestRefusedDetailKeepsOnlyWhatTheUpstreamSaid(t *testing.T) {
+	f := newFixture(t)
+	f.hook(f.upstream, "pre-receive", "echo no thanks >&2; exit 1")
+
+	got := f.publish(relay.Publication{Ref: branch, New: f.quarantined("tip")})
+
+	wantResult(t, got, relay.Refused)
+	if !strings.Contains(got.Detail, "remote: no thanks") {
+		t.Errorf("detail lacks what the upstream said: %s", got.Detail)
+	}
+	for _, line := range strings.Split(got.Detail, "; ") {
+		if !strings.HasPrefix(line, "remote:") && !strings.HasPrefix(line, "! ") {
+			t.Errorf("detail holds %q", line)
+		}
+	}
+
+	f.setRef(branch, f.shared("elsewhere"))
+	moved := f.publish(relay.Publication{Ref: branch, New: f.quarantined("tip")})
+
+	wantResult(t, moved, relay.Moved)
+	if !strings.Contains(moved.Detail, "error: failed to push") {
+		t.Errorf("detail of a moved ref lacks what git said: %s", moved.Detail)
+	}
+}
+
+func TestPublishBoundsWhatItKeepsOfGit(t *testing.T) {
+	f := newFixture(t)
+	f.hook(f.upstream, "pre-receive",
+		`awk 'BEGIN { for (i = 0; i < 5000; i++) print "0123456789012345678901234567890123456789" }' >&2; exit 1`)
+
+	got := f.publish(relay.Publication{Ref: branch, New: f.quarantined("tip")})
+
+	wantResult(t, got, relay.Refused)
+	if len(got.Detail) > 80<<10 {
+		t.Errorf("detail is %d bytes", len(got.Detail))
+	}
+	if !strings.Contains(got.Detail, "[remote rejected] (pre-receive hook declined)") {
+		t.Error("detail lost the per-ref line")
 	}
 }
 
@@ -741,6 +927,20 @@ func TestTokenGoesToGitHubOnly(t *testing.T) {
 	}
 	if strings.Contains(string(argv), token) {
 		t.Errorf("the token is in an argument list:\n%s", argv)
+	}
+}
+
+// Part of a token would slip past the scrubbing, so a line cut short is dropped.
+func TestCappedOutputEndsAtAWholeLine(t *testing.T) {
+	out := &capped{max: 20}
+	for _, part := range []string{"first line\n", "fake-push-", "token\n", "more\n"} {
+		if n, err := io.WriteString(out, part); n != len(part) || err != nil {
+			t.Fatalf("Write(%q) = %d, %v", part, n, err)
+		}
+	}
+
+	if got, want := out.String(), "first line\n"; got != want {
+		t.Errorf("kept %q, want %q", got, want)
 	}
 }
 

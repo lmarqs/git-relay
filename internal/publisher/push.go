@@ -31,6 +31,10 @@ const (
 	pushTimeout     = 120 * time.Second
 	// How long a killed git may hold its pipes open before they are closed.
 	pipeWait = 5 * time.Second
+	// The upstream writes to stderr as much as it likes; stdout has room for a
+	// line about each of the publications, however long their names.
+	maxStderr = 64 << 10
+	maxStdout = 1 << 20
 )
 
 // The shell reads the token from the environment when git runs the helper, so
@@ -61,11 +65,33 @@ func initRepo(ctx context.Context, dir string) error {
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
 // Detail of every result but Accepted says why, and never holds the token.
 func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication) relay.Outcome {
-	env, err := p.vet(s, pubs)
+	quarantine, objects, err := p.vet(s, pubs)
 	if err != nil {
 		return refused(err.Error())
 	}
+	env := append(cleanEnv(p.gitDir), "GIT_DIR="+p.gitDir)
+	for _, borrowed := range []struct{ variable, dir string }{
+		{"GIT_OBJECT_DIRECTORY", quarantine},
+		{"GIT_ALTERNATE_OBJECT_DIRECTORIES", objects},
+	} {
+		view, err := viewObjects(p.gitDir, borrowed.dir)
+		if err != nil {
+			return relay.Outcome{Result: relay.Unreachable, Detail: err.Error()}
+		}
+		defer os.RemoveAll(view)
+		env = append(env, borrowed.variable+"="+view)
+	}
+
+	timeout := p.timeout
+	if timeout == 0 {
+		timeout = pushTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if err := fastForwards(ctx, env, pubs); err != nil {
+		if ctx.Err() != nil {
+			return unfinished(ctx, "")
+		}
 		return refused(err.Error())
 	}
 	token, err := p.token(ctx, s.URL)
@@ -78,53 +104,45 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
 	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs}
-
-	timeout := p.timeout
-	if timeout == 0 {
-		timeout = pushTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	return u.push(ctx)
 }
 
-// vet refuses what must not reach the upstream, and returns the environment in
-// which git reads the session's objects. It trusts nothing of s and pubs.
-func (p pusher) vet(s Session, pubs []relay.Publication) ([]string, error) {
+// vet refuses what must not reach the upstream, and returns the two object
+// directories the session lends. It trusts nothing of s and pubs.
+func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects string, err error) {
 	if len(pubs) == 0 || len(pubs) > maxPublications {
-		return nil, fmt.Errorf("a push publishes 1 to %d refs, not %d", maxPublications, len(pubs))
+		return "", "", fmt.Errorf("a push publishes 1 to %d refs, not %d", maxPublications, len(pubs))
 	}
+	listed := map[string]bool{}
 	for _, pub := range pubs {
 		switch {
 		case !relay.Publishable(pub.Ref):
-			return nil, fmt.Errorf("%q cannot be published", pub.Ref)
+			return "", "", fmt.Errorf("%q cannot be published", pub.Ref)
+		case listed[pub.Ref]:
+			return "", "", fmt.Errorf("%s is listed twice", pub.Ref)
 		case pub.New == "":
-			return nil, fmt.Errorf("%s cannot be deleted", pub.Ref)
+			return "", "", fmt.Errorf("%s cannot be deleted", pub.Ref)
 		case !isObjectID(pub.New) || pub.Old != "" && !isObjectID(pub.Old):
-			return nil, fmt.Errorf("%s: malformed object ID", pub.Ref)
+			return "", "", fmt.Errorf("%s: malformed object ID", pub.Ref)
 		}
+		listed[pub.Ref] = true
 	}
 	repo, err := p.confine(s.Repo)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	objects, err := p.confine(filepath.Join(repo, "objects"))
+	objects, err = p.confine(filepath.Join(repo, "objects"))
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	quarantine, err := p.confine(s.Quarantine)
+	quarantine, err = p.confine(s.Quarantine)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	if err := p.checkURL(s.URL); err != nil {
-		return nil, err
+		return "", "", err
 	}
-	env := append(cleanEnv(p.gitDir),
-		"GIT_DIR="+p.gitDir,
-		"GIT_OBJECT_DIRECTORY="+quarantine,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES="+objects,
-	)
-	return env, nil
+	return quarantine, objects, nil
 }
 
 var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -147,7 +165,7 @@ func (p pusher) confine(path string) (string, error) {
 		return "", outside
 	}
 	relative, err := filepath.Rel(root, resolved)
-	// Git splits GIT_ALTERNATE_OBJECT_DIRECTORIES at colons.
+	// A colon or a line feed would split a list of object directories.
 	if err != nil || relative == "." || !filepath.IsLocal(relative) || strings.ContainsAny(resolved, ":\n") {
 		return "", outside
 	}
@@ -196,6 +214,13 @@ func refused(detail string) relay.Outcome {
 	return relay.Outcome{Result: relay.Refused, Detail: detail}
 }
 
+// unfinished is the outcome of a push that ctx ended: the upstream did not
+// confirm it.
+func unfinished(ctx context.Context, said string) relay.Outcome {
+	detail := strings.TrimSuffix("the push did not finish: "+ctx.Err().Error()+"; "+said, "; ")
+	return relay.Outcome{Result: relay.Unreachable, Detail: detail}
+}
+
 func tokenFailure(err error) relay.Outcome {
 	var final interface{ Refused() bool }
 	if errors.As(err, &final) && final.Refused() {
@@ -234,14 +259,21 @@ func (u upload) push(ctx context.Context) relay.Outcome {
 	if err == nil {
 		return relay.Outcome{Result: relay.Accepted}
 	}
-	why := u.detail(stderr, stdout)
+	why := u.detail(stderr, stdout, false)
 	if ctx.Err() != nil {
-		why = strings.TrimSuffix("the push did not finish: "+ctx.Err().Error()+"; "+why, "; ")
-		return relay.Outcome{Result: relay.Unreachable, Detail: why}
+		return unfinished(ctx, why)
 	}
 	result, settled := classify(stdout, u.pubs)
 	if !settled {
 		result = u.compare(ctx)
+		// A listing cut short says nothing about the upstream.
+		if ctx.Err() != nil {
+			return unfinished(ctx, why)
+		}
+	}
+	// The pusher is shown a refusal, so it holds only what the upstream said.
+	if result == relay.Refused {
+		why = u.detail(stderr, stdout, true)
 	}
 	if why == "" {
 		why = err.Error()
@@ -249,25 +281,34 @@ func (u upload) push(ctx context.Context) relay.Outcome {
 	return relay.Outcome{Result: result, Detail: why}
 }
 
+// refReport reads a line of git push --porcelain about one of pubs.
+func refReport(line string, pubs []relay.Publication) (flag, summary string, ok bool) {
+	fields := strings.Split(line, "\t")
+	if len(fields) != 3 {
+		return "", "", false
+	}
+	_, ref, _ := strings.Cut(fields[1], ":")
+	if !slices.ContainsFunc(pubs, func(p relay.Publication) bool { return p.Ref == ref }) {
+		return "", "", false
+	}
+	return fields[0], fields[2], true
+}
+
 // classify reads what a failed push reported for each ref. settled is false when
 // only the upstream's refs can tell what happened.
 func classify(report string, pubs []relay.Publication) (result relay.Result, settled bool) {
 	reported, stale := false, false
 	for _, line := range strings.Split(report, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			continue
-		}
-		_, ref, _ := strings.Cut(fields[1], ":")
-		if !slices.ContainsFunc(pubs, func(p relay.Publication) bool { return p.Ref == ref }) {
+		flag, summary, ok := refReport(line, pubs)
+		if !ok {
 			continue
 		}
 		reported = true
 		// The upstream may have applied a push whose reply was lost.
-		if strings.HasPrefix(fields[2], "[remote failure]") {
+		if strings.HasPrefix(summary, "[remote failure]") {
 			return relay.Unreachable, true
 		}
-		stale = stale || fields[0] == "!" && fields[2] == "[rejected] (stale info)"
+		stale = stale || flag == "!" && summary == "[rejected] (stale info)"
 	}
 	switch {
 	case !reported:
@@ -309,16 +350,28 @@ func (u upload) compare(ctx context.Context) relay.Result {
 	return result
 }
 
-// detail is what git said, on one line and without the token.
-func (u upload) detail(stderr, stdout string) string {
+// detail is what git said, on one line and without the token. With
+// upstreamOnly it keeps what the upstream said and drops git's own messages,
+// which can quote files.
+func (u upload) detail(stderr, stdout string, upstreamOnly bool) string {
 	var kept []string
-	for _, line := range strings.Split(stderr+"\n"+stdout, "\n") {
-		line = strings.TrimSpace(strings.ReplaceAll(line, "\t", " "))
-		if line == "" || line == "Done" || strings.HasPrefix(line, "To ") || strings.HasPrefix(line, "hint:") {
-			continue
+	keep := func(output string, fromUpstream func(string) bool) {
+		for _, line := range strings.Split(output, "\n") {
+			if upstreamOnly && !fromUpstream(line) {
+				continue
+			}
+			line = strings.TrimSpace(strings.ReplaceAll(line, "\t", " "))
+			if line == "" || line == "Done" || strings.HasPrefix(line, "To ") || strings.HasPrefix(line, "hint:") {
+				continue
+			}
+			kept = append(kept, line)
 		}
-		kept = append(kept, line)
 	}
+	keep(stderr, func(line string) bool { return strings.HasPrefix(line, "remote:") })
+	keep(stdout, func(line string) bool {
+		_, _, ok := refReport(line, u.pubs)
+		return ok
+	})
 	text := strings.Join(kept, "; ")
 	if u.token != "" {
 		text = strings.ReplaceAll(text, u.token, "***")
@@ -342,7 +395,10 @@ func cleanEnv(home string) []string {
 // gitCommand is git in its own process group, so that cancelling ctx also kills
 // the helpers git started.
 func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	// Git echoes a line it cannot parse in the chain file of either index, which
+	// the git user could link to any file the daemon reads.
+	unindexed := []string{"-c", "core.multiPackIndex=false", "-c", "core.commitGraph=false"}
+	cmd := exec.CommandContext(ctx, "git", append(unindexed, args...)...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -353,12 +409,35 @@ func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
 // runGit runs git to its end.
 func runGit(ctx context.Context, env []string, args ...string) (stdout, stderr string, err error) {
 	cmd := gitCommand(ctx, env, args...)
-	var out, errs bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errs
+	out, errs := &capped{max: maxStdout}, &capped{max: maxStderr}
+	cmd.Stdout, cmd.Stderr = out, errs
 	err = cmd.Run()
 	// Git itself succeeded; only something it left behind kept a pipe open.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
 	return out.String(), errs.String(), err
+}
+
+// capped keeps the first max bytes written to it.
+type capped struct {
+	max  int
+	kept []byte
+	cut  bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := min(len(p), c.max-len(c.kept))
+	c.kept = append(c.kept, p[:n]...)
+	c.cut = c.cut || n < len(p)
+	return len(p), nil
+}
+
+// String leaves out a last line that was cut short: it could hold part of the
+// token, which would not be recognised.
+func (c *capped) String() string {
+	if c.cut {
+		return string(c.kept[:bytes.LastIndexByte(c.kept, '\n')+1])
+	}
+	return string(c.kept)
 }
