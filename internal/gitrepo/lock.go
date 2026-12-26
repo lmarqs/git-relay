@@ -30,9 +30,10 @@ func Lock(f *os.File, wait time.Duration) error {
 			return nil
 		case !errors.Is(err, syscall.EWOULDBLOCK):
 			return fmt.Errorf("lock %s: %w", f.Name(), err)
-		case !time.Now().Before(deadline):
+		}
+		time.Sleep(min(lockPoll, time.Until(deadline)))
+		if !time.Now().Before(deadline) {
 			return ErrLocked
 		}
-		time.Sleep(lockPoll)
 	}
 }

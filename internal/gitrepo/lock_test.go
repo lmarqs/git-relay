@@ -53,3 +53,29 @@ func TestLock(t *testing.T) {
 		t.Errorf("waiter: %v", err)
 	}
 }
+
+func TestLockDoesNotTakeALockThatComesFreeAfterTheLimit(t *testing.T) {
+	r := newRepo(t)
+	holder, waiter := openLock(t, r), openLock(t, r)
+	if err := Lock(holder, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	released := time.AfterFunc(85*time.Millisecond, func() { holder.Close() })
+	t.Cleanup(func() { released.Stop() })
+
+	if err := Lock(waiter, 75*time.Millisecond); !errors.Is(err, ErrLocked) {
+		t.Errorf("Lock = %v, want ErrLocked", err)
+	}
+}
+
+func TestLockWithoutAWaitStillTries(t *testing.T) {
+	r := newRepo(t)
+	first, second := openLock(t, r), openLock(t, r)
+
+	if err := Lock(first, 0); err != nil {
+		t.Errorf("free lock: %v", err)
+	}
+	if err := Lock(second, 0); !errors.Is(err, ErrLocked) {
+		t.Errorf("held lock: %v, want ErrLocked", err)
+	}
+}
