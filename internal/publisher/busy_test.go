@@ -149,8 +149,12 @@ func TestWaitingTooLongIsNoOutcome(t *testing.T) {
 	d, g, tip, held := busyDaemon(t, f, s)
 
 	onTheClock.Store(true)
+	sent := time.Now()
 	got := wantPublished(t, f.publishNew(context.Background(), d, tip, 4))
 	onTheClock.Store(false)
+	if took := time.Since(sent); took > 10*time.Second {
+		t.Errorf("gave up after %s", took)
+	}
 
 	if got.outcome != (relay.Outcome{}) || got.err == nil || !strings.Contains(got.err.Error(), "busy") {
 		t.Errorf("Publish = %+v, %v, want no outcome and an error", got.outcome, got.err)
@@ -182,12 +186,16 @@ func TestCancelledWhileWaiting(t *testing.T) {
 	fifth := f.publishNew(ctx, d, tip, 4)
 	eventually(t, hangGuard, "the fifth publish did not arrive", func() bool { return clocks.Load() > before })
 
+	cancelled := time.Now()
 	cancel()
 
 	if got := wantPublished(t, fifth); got.outcome != (relay.Outcome{}) || !errors.Is(got.err, context.Canceled) {
 		t.Errorf("Publish = %+v, %v", got.outcome, got.err)
 	}
-	eventually(t, hangGuard, "the daemon kept the request waiting", func() bool {
+	if took := time.Since(cancelled); took > 5*time.Second {
+		t.Errorf("returned %s after it was cancelled", took)
+	}
+	eventually(t, 5*time.Second, "the daemon kept the request waiting", func() bool {
 		return strings.Contains(logged.String(), "gave up waiting")
 	})
 	g.release(4)
@@ -223,7 +231,7 @@ func TestReadsFourTokensAtOnce(t *testing.T) {
 
 	// Tokens being bounded apart, a publish still runs.
 	wantAccepted(t, f.publishNew(context.Background(), d, f.quarantined("tip"), 0))
-	ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := d.client.ReadToken(ctx, url)
 

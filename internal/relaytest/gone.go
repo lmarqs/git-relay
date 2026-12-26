@@ -10,9 +10,9 @@ import (
 	"time"
 )
 
-// WantGone fails the test unless the process whose number is in file ends. It
-// waits far longer than a kill takes, and the process must be one that would run
-// longer still.
+// WantGone fails the test unless the process whose number is in file, which the
+// code under test has killed by now, is gone. The process must be one that would
+// otherwise run for far longer.
 func WantGone(t testing.TB, file string) {
 	t.Helper()
 	written, err := os.ReadFile(file)
@@ -23,7 +23,7 @@ func WantGone(t testing.TB, file string) {
 	if err != nil {
 		t.Fatalf("%s: %v", file, err)
 	}
-	for deadline := time.Now().Add(30 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); {
+	for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); {
 		if time.Now().After(deadline) {
 			syscall.Kill(pid, syscall.SIGKILL)
 			t.Errorf("process %d is still running", pid)

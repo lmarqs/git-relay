@@ -22,7 +22,7 @@ func TestRejectsAnOversizedHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	connection.SetDeadline(time.Now().Add(hangGuard))
+	connection.SetDeadline(time.Now().Add(5 * time.Second))
 	fmt.Fprintf(connection, "POST /read-token HTTP/1.1\r\nHost: publisher\r\nX-Padding: %s\r\nContent-Length: 2\r\n\r\n{}",
 		strings.Repeat("x", 16<<10))
 

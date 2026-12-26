@@ -27,9 +27,13 @@ const (
 )
 
 // Scanner returns a relay.Scan that runs bin in the bare repository at repoPath.
-func Scanner(bin, repoPath string) relay.Scan { return scanner(bin, repoPath, scanLimit) }
+func Scanner(bin, repoPath string) relay.Scan {
+	return scanner(bin, repoPath, scanLimit, context.WithTimeout)
+}
 
-func scanner(bin, repoPath string, limit time.Duration) relay.Scan {
+// withTimeout is context.WithTimeout but in a test, which starts the clock later.
+func scanner(bin, repoPath string, limit time.Duration,
+	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)) relay.Scan {
 	return func(caller context.Context, r relay.Range) (relay.Findings, error) {
 		if _, err := exec.LookPath(bin); err != nil {
 			return relay.Findings{}, fmt.Errorf("%s is missing", bin)
@@ -40,7 +44,7 @@ func scanner(bin, repoPath string, limit time.Duration) relay.Scan {
 		if err != nil {
 			return relay.Findings{}, err
 		}
-		ctx, cancel := context.WithTimeout(caller, limit)
+		ctx, cancel := withTimeout(caller, limit)
 		defer cancel()
 
 		cmd := command(ctx, bin, dir, r)

@@ -165,6 +165,17 @@ func hangingToken(ended chan<- error) Token {
 	}
 }
 
+// observed is token, closing asked and setting at when the daemon calls it, once.
+func observed(token Token) (wrapped Token, asked <-chan struct{}, at *time.Time) {
+	called := make(chan struct{})
+	at = new(time.Time)
+	return func(ctx context.Context, url string) (string, error) {
+		*at = time.Now()
+		close(called)
+		return token(ctx, url)
+	}, called, at
+}
+
 func wantEnded(t *testing.T, ended <-chan error, want error) {
 	t.Helper()
 	select {
@@ -172,7 +183,7 @@ func wantEnded(t *testing.T, ended <-chan error, want error) {
 		if !errors.Is(got, want) {
 			t.Errorf("the token function's context ended with %v, want %v", got, want)
 		}
-	case <-time.After(hangGuard):
+	case <-time.After(5 * time.Second):
 		t.Error("the token function's context did not end")
 	}
 }
@@ -181,12 +192,9 @@ func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
-	ended, asked := make(chan error, 1), make(chan struct{})
-	hanging := hangingToken(ended)
-	s.ReadToken = func(ctx context.Context, url string) (string, error) {
-		close(asked)
-		return hanging(ctx, url)
-	}
+	ended := make(chan error, 1)
+	token, asked, askedAt := observed(hangingToken(ended))
+	s.ReadToken = token
 	d := start(t, s, shortSocket(t))
 	// The caller's clock starts once the daemon has the request.
 	ctx, cancel := relaytest.ClockFrom(asked)(context.Background(), 500*time.Millisecond)
@@ -197,6 +205,9 @@ func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("ReadToken = %v", err)
 	}
+	if took := time.Since(*askedAt); took > 5*time.Second {
+		t.Errorf("returned %s after the daemon was asked", took)
+	}
 	// The daemon sees the connection close, which cancels the request.
 	wantEnded(t, ended, context.Canceled)
 }
@@ -206,16 +217,21 @@ func TestReadTokenBoundsTheTokenFunction(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	ended := make(chan error, 1)
-	s.ReadToken = hangingToken(ended)
+	token, _, askedAt := observed(hangingToken(ended))
+	s.ReadToken = token
 	s.tokenTimeout = 200 * time.Millisecond
 	d := start(t, s, shortSocket(t))
-	ctx, cancel := context.WithTimeout(context.Background(), hangGuard)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	_, err := d.client.ReadToken(ctx, "https://github.com/o/r.git")
 
 	if !errors.Is(err, relay.ErrUnreachable) || ctx.Err() != nil {
 		t.Errorf("ReadToken = %v, the caller's context: %v", err, ctx.Err())
+	}
+	// Well under the 20 s the daemon has without a limit of its own.
+	if took := time.Since(*askedAt); took > 5*time.Second {
+		t.Errorf("returned %s after the daemon asked for the token", took)
 	}
 	wantEnded(t, ended, context.DeadlineExceeded)
 }
@@ -307,8 +323,9 @@ func TestStopKillsRunningPush(t *testing.T) {
 // Long enough for a request on a local socket, short enough to wait out.
 const testReadTimeout = 2 * time.Second
 
-// How long a test waits for what should happen at once, or after a few git
-// commands: far longer than a slow machine needs, so only a hang reaches it.
+// How long a test waits for a publish to reach the step it stalls, or to finish,
+// which takes git commands: only a hang reaches it. What a test bounds, it bounds
+// more tightly, from the stall or the cancellation.
 const hangGuard = time.Minute
 
 func TestStopIsNotHeldUpByAHalfSentRequest(t *testing.T) {
@@ -388,7 +405,7 @@ func TestServeFailureEndsTheRequests(t *testing.T) {
 		if !finished.Load() {
 			t.Error("serve returned with a request still running")
 		}
-	case <-time.After(hangGuard):
+	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not return")
 	}
 }
@@ -594,7 +611,8 @@ func eventually(t *testing.T, within time.Duration, failure string, done func() 
 
 func wantGone(t *testing.T, pid int) {
 	t.Helper()
-	eventually(t, hangGuard, "the upstream's hook still runs", func() bool {
+	// The kill is done or under way, and the hook would sleep for far longer.
+	eventually(t, 5*time.Second, "the upstream's hook still runs", func() bool {
 		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 	})
 }
@@ -639,7 +657,7 @@ func wantStopped(t *testing.T, d *daemon) {
 	t.Helper()
 	select {
 	case <-d.done:
-	case <-time.After(hangGuard):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the daemon did not stop")
 	}
 }

@@ -299,17 +299,19 @@ func TestScanTimesOut(t *testing.T) {
 	if scanLimit != 300*time.Second {
 		t.Fatalf("scanLimit = %v, want 300s", scanLimit)
 	}
+	started := filepath.Join(t.TempDir(), "started")
 	// The trailing command keeps the shell from replacing itself with sleep.
-	bin := fake(t, "sleep 60; exit 1")
+	bin := fake(t, ": > '"+started+"'; sleep 60; exit 1")
+	clock := relaytest.ClockFrom(relaytest.Appears(t, started))
 
-	start := time.Now()
-	_, err := scanner(bin, t.TempDir(), time.Second)(context.Background(), branchRange("new"))
+	_, err := scanner(bin, t.TempDir(), time.Second, clock)(context.Background(), branchRange("new"))
 
 	if err == nil || err.Error() != "gitleaks did not finish in 1s" {
 		t.Errorf("error = %v, want it to name the limit", err)
 	}
-	if elapsed := time.Since(start); elapsed > 30*time.Second {
-		t.Errorf("returned after %v", elapsed)
+	// A child left running would hold the output until waitDelay.
+	if late := relaytest.Since(t, started) - time.Second; late >= waitDelay/2 {
+		t.Errorf("returned %v after the time ran out", late)
 	}
 }
 
@@ -327,13 +329,12 @@ func TestScanCancelled(t *testing.T) {
 		}
 	}()
 
-	start := time.Now()
 	_, err := Scanner(bin, t.TempDir())(ctx, branchRange("new"))
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed > 30*time.Second {
-		t.Errorf("returned after %v", elapsed)
+	if late := relaytest.Since(t, started); late >= waitDelay/2 {
+		t.Errorf("returned %v after it was cancelled", late)
 	}
 }

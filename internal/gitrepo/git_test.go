@@ -173,14 +173,14 @@ func TestGitKillsAGrandchildThatIgnoresTheRequestToStop(t *testing.T) {
 	// request to stop, as it did.
 	fakeGit(t, r, "(trap '' TERM; exec sh -c 'echo $$ > \""+pid+"\"; : > \""+started+"\"; exec sleep 60') &\nwait\nexit 1")
 
-	start := time.Now()
 	_, err := r.git(cancelOnce(t, started), "version")
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
-	if elapsed := time.Since(start); elapsed > 30*time.Second {
-		t.Errorf("returned after %v", elapsed)
+	// Left alive, the grandchild would hold the output until the wait delay.
+	if late := relaytest.Since(t, started); late >= gitStopGrace+gitWaitDelay/2 {
+		t.Errorf("returned %v after it was cancelled", late)
 	}
 	relaytest.WantGone(t, pid)
 }

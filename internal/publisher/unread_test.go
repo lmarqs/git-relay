@@ -27,7 +27,7 @@ func askAndStopReading(t *testing.T, s *Server) (*daemon, net.Conn) {
 	// Registered after the daemon's, so it runs first and frees a stuck write.
 	t.Cleanup(func() { connection.Close() })
 	io.WriteString(connection, "POST /read-token HTTP/1.1\r\nHost: publisher\r\nContent-Length: 2\r\n\r\n{}")
-	connection.SetReadDeadline(time.Now().Add(hangGuard))
+	connection.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if _, err := io.ReadFull(connection, make([]byte, len("HTTP/1.1 200"))); err != nil {
 		t.Fatal(err)
 	}
