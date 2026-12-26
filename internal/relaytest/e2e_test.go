@@ -1427,6 +1427,26 @@ func TestGitShellRunsGitServeFromItsCommands(t *testing.T) {
 
 // Clients of a switched repository see branches, tags and Dolt refs alone,
 // whatever else it holds and whatever its own config says.
+// Without an upstream there is nothing to show the same as: a user keeps every
+// namespace, as with the Bash server.
+func TestSwitchedLocalRepoHidesNothing(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	repo := s.newRelayRepo("o/local")
+	c := s.clone("user-1")
+	head := c.commit("work", "work\n")
+	address := "user-1@relay:o/local.git"
+
+	c.git("push", "-q", address, "HEAD:refs/notes/test")
+
+	if got := objectAt(t, repo, "refs/notes/test"); got != head {
+		t.Errorf("refs/notes/test = %q, want %q", got, head)
+	}
+	if got, want := c.git("ls-remote", address), head+"\trefs/notes/test"; got != want {
+		t.Errorf("ls-remote = %q, want %q", got, want)
+	}
+}
+
 func TestSwitchedRepoShowsNoPrivateRefs(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)

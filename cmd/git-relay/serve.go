@@ -178,11 +178,10 @@ func setRequestConfig(ctx context.Context, s settings, service string, repo *git
 
 // requestConfig is the environment that gives Git, after the count settings the
 // environment already has and over the repository's own, what a switched
-// repository stores nowhere: git-relay's hook, and no ref shown but branches,
-// tags and Dolt refs. On a repository with an upstream it also keeps
-// receive-pack from starting auto gc, which, detached, would inherit the lock's
-// descriptor and keep the lock after the push. The fetch of each refresh still
-// runs it.
+// repository stores nowhere: git-relay's hook. A repository with an upstream also
+// shows no ref but branches, tags and Dolt refs, and its receive-pack starts no
+// auto gc, which, detached, would inherit the lock's descriptor and keep the lock
+// after the push. The fetch of each refresh still runs it.
 func requestConfig(service, hooks, upstream, count string) (map[string]string, error) {
 	var next uint64
 	if count != "" {
@@ -191,16 +190,17 @@ func requestConfig(service, hooks, upstream, count string) (map[string]string, e
 			return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count", count)
 		}
 	}
-	settings := [][2]string{
-		{"core.hooksPath", hooks},
-		// The last pattern that matches a ref decides.
-		{"transfer.hideRefs", "refs/"},
-		{"transfer.hideRefs", "!refs/heads/"},
-		{"transfer.hideRefs", "!refs/tags/"},
-		{"transfer.hideRefs", "!refs/dolt/"},
-	}
-	if strings.HasSuffix(service, "receive-pack") && upstream != "" {
-		settings = append(settings, [2]string{"receive.autogc", "false"})
+	settings := [][2]string{{"core.hooksPath", hooks}}
+	if upstream != "" {
+		settings = append(settings,
+			// The last pattern that matches a ref decides.
+			[2]string{"transfer.hideRefs", "refs/"},
+			[2]string{"transfer.hideRefs", "!refs/heads/"},
+			[2]string{"transfer.hideRefs", "!refs/tags/"},
+			[2]string{"transfer.hideRefs", "!refs/dolt/"})
+		if strings.HasSuffix(service, "receive-pack") {
+			settings = append(settings, [2]string{"receive.autogc", "false"})
+		}
 	}
 	variables := map[string]string{}
 	for _, setting := range settings {
