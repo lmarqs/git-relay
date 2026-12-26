@@ -10,9 +10,9 @@ type Snapshot struct {
 }
 
 type View struct {
-	Refs                map[string]string
-	Head                string
-	DoltPolicy, Skipped []string
+	Refs    map[string]string
+	Head    string
+	Skipped []string
 }
 
 type Update struct{ Ref, Old, New string } // "" means the ref does not exist

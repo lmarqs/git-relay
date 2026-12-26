@@ -16,10 +16,9 @@ type Mirror interface {
 	// the upstream cannot be reached the error matches ErrUnreachable, and after
 	// a recent outage it does so at once.
 	Fetch(ctx context.Context) (Snapshot, error)
-	// Install makes the refs that Managed accepts under v.DoltPolicy equal
-	// v.Refs, deleting those v.Refs lacks, leaves every other ref alone and points
-	// HEAD at the branch v.Head. A new ref may need another deleted first, as
-	// foo/bar does foo.
+	// Install makes the refs that Managed accepts equal v.Refs, deleting those
+	// v.Refs lacks, leaves every other ref alone and points HEAD at the branch
+	// v.Head. A new ref may need another deleted first, as foo/bar does foo.
 	Install(ctx context.Context, v View) error
 }
 

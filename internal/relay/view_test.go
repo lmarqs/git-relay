@@ -7,7 +7,6 @@ import (
 )
 
 func TestViewOf(t *testing.T) {
-	policy := []string{"refs/dolt/data"}
 	tests := []struct {
 		name string
 		in   Snapshot
@@ -22,7 +21,7 @@ func TestViewOf(t *testing.T) {
 				Agents:     map[string]string{"fix/x": "a1", "x": "agx", "foo/bar": "fb", "a": "aa", "foobar": "fx"},
 				Tags:       map[string]string{"v1": "t"},
 				Dolt:       map[string]string{"data": "d", "other": "o"},
-				DoltPolicy: policy,
+				DoltPolicy: []string{"refs/dolt/data"},
 			},
 			want: View{
 				Refs: map[string]string{
@@ -35,9 +34,8 @@ func TestViewOf(t *testing.T) {
 					"refs/tags/v1":      "t",
 					"refs/dolt/data":    "d",
 				},
-				Head:       "main",
-				DoltPolicy: policy,
-				Skipped:    []string{"a", "foo/bar"},
+				Head:    "main",
+				Skipped: []string{"a", "foo/bar"},
 			},
 		},
 		{
@@ -55,9 +53,6 @@ func TestViewOf(t *testing.T) {
 			if got.Head != tt.want.Head {
 				t.Errorf("Head = %q, want %q", got.Head, tt.want.Head)
 			}
-			if !slices.Equal(got.DoltPolicy, tt.want.DoltPolicy) {
-				t.Errorf("DoltPolicy = %q, want %q", got.DoltPolicy, tt.want.DoltPolicy)
-			}
 			if !slices.Equal(got.Skipped, tt.want.Skipped) {
 				t.Errorf("Skipped = %q, want %q", got.Skipped, tt.want.Skipped)
 			}
@@ -66,27 +61,25 @@ func TestViewOf(t *testing.T) {
 }
 
 func TestManaged(t *testing.T) {
-	data := []string{"refs/dolt/data"}
 	tests := []struct {
-		ref    string
-		policy []string
-		want   bool
+		ref  string
+		want bool
 	}{
-		{"refs/heads/x", data, true},
-		{"refs/heads/agents/x", data, true},
-		{"refs/tags/v1", data, true},
-		{"refs/dolt/data", data, true},
-		{"refs/dolt/a/b", []string{"refs/dolt/"}, true},
-		{"refs/dolt/data2", data, false},
-		{"refs/dolt/data", nil, false},
-		{"refs/legacy/heads/x", data, false},
-		{"refs/upstream/heads/x", data, false},
-		{"refs/upstream/heads/x", []string{"refs/"}, false},
-		{"HEAD", data, false},
+		{"refs/heads/x", true},
+		{"refs/heads/agents/x", true},
+		{"refs/tags/v1", true},
+		{"refs/dolt/data", true},
+		{"refs/dolt/a/b", true},
+		{"refs/legacy/heads/x", false},
+		{"refs/legacy/dolt/data", false},
+		{"refs/upstream/heads/x", false},
+		{"refs/upstream/dolt/data", false},
+		{"refs/notes/commits", false},
+		{"HEAD", false},
 	}
 	for _, tt := range tests {
-		if got := Managed(tt.ref, tt.policy); got != tt.want {
-			t.Errorf("Managed(%q, %q) = %v, want %v", tt.ref, tt.policy, got, tt.want)
+		if got := Managed(tt.ref); got != tt.want {
+			t.Errorf("Managed(%q) = %v, want %v", tt.ref, got, tt.want)
 		}
 	}
 }
