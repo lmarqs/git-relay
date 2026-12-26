@@ -114,7 +114,6 @@ func TestHoldsSixteenPublishes(t *testing.T) {
 // A client that asks to close may still be sending when it is turned away. The
 // daemon reads on, or the client would see a broken pipe in place of the answer.
 func TestReadsOnAfterTurningARequestAway(t *testing.T) {
-	t.Parallel()
 	s := newFixture(t).server()
 	s.readTimeout = time.Minute
 	d := start(t, s, shortSocket(t))

@@ -27,7 +27,8 @@ type fixture struct {
 // newFixture makes repositories of the test's own. Start a test or subtest that
 // uses it with t.Parallel(), unless it changes state the whole process shares,
 // as t.Setenv and captureLog do, or pauses while the code under test has work to
-// do and then checks that something did not happen.
+// do and then checks that something did not happen. A test with a time limit
+// checks that what the limit was meant to stop had started.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	base := t.TempDir()

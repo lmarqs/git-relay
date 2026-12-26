@@ -75,10 +75,10 @@ func TestGitErrorNamesTheSubcommandAndStderr(t *testing.T) {
 }
 
 func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
-	t.Parallel()
 	r := newRepo(t)
+	hanging := filepath.Join(t.TempDir(), "hanging")
 	// The trailing command keeps the shell from replacing itself with sleep.
-	relaytest.Git(t, r.Path(), "config", "alias.hang", "!sleep 30; :")
+	relaytest.Git(t, r.Path(), "config", "alias.hang", "!: > '"+hanging+"'; sleep 30; :")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
@@ -91,6 +91,9 @@ func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
 	// A surviving grandchild would hold the output pipe until the wait delay passes.
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("returned after %v", elapsed)
+	}
+	if _, err := os.Stat(hanging); err != nil {
+		t.Errorf("the time ran out before the alias ran: %v", err)
 	}
 }
 

@@ -13,7 +13,9 @@ func TestMain(m *testing.M) { relaytest.Main(m) }
 
 // newRepo makes a repository of the test's own. Start a test or subtest that
 // uses it with t.Parallel(), unless it changes state the whole process shares,
-// as t.Setenv does, or proves something by a time limit under 100 ms.
+// as t.Setenv does, or has work that must be done in less than half a second to
+// prove anything. A test with a time limit checks that what the limit was meant
+// to stop had started.
 func newRepo(t *testing.T) *Repo {
 	t.Helper()
 	root := t.TempDir()

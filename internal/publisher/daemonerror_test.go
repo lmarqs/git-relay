@@ -56,8 +56,9 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)
 			f := newFixture(t)
+			var hung string
 			if c.hangs != "" {
-				hang(f, c.hangs)
+				hung = hang(f, c.hangs)
 			}
 			s := f.server()
 			s.publishTimeout = time.Second
@@ -76,6 +77,11 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 
 			if got != (relay.Outcome{}) || err == nil || !strings.Contains(err.Error(), "could not start the push") {
 				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
+			}
+			if hung != "" {
+				if _, err := os.Stat(hung); err != nil {
+					t.Errorf("git %s never ran: %v", c.hangs, err)
+				}
 			}
 			if asked.Load() != c.asked {
 				t.Errorf("the token function ran %d times, want %d", asked.Load(), c.asked)

@@ -197,8 +197,9 @@ func TestFetchTimesOut(t *testing.T) {
 	}
 	newUpstream(t, r)
 	r.fetchTimeout = time.Second
+	listing := filepath.Join(t.TempDir(), "listing")
 	// The trailing command keeps the shell from replacing itself with sleep.
-	fakeGit(t, r, on("ls-remote", "sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
 
 	start := time.Now()
 	_, err := r.Mirror(anonymous).Fetch(context.Background())
@@ -208,6 +209,9 @@ func TestFetchTimesOut(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("returned after %v", elapsed)
+	}
+	if _, err := os.Stat(listing); err != nil {
+		t.Errorf("the time ran out before ls-remote: %v", err)
 	}
 }
 
@@ -479,12 +483,18 @@ func untilEnded(ctx context.Context, _ string) (string, error) {
 }
 
 func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
-	t.Parallel()
 	r := newRepo(t)
 	r.fetchTimeout = 100 * time.Millisecond
+	asked := false
 
-	err := fetchWithToken(t, context.Background(), r, untilEnded)
+	err := fetchWithToken(t, context.Background(), r, func(limit context.Context, url string) (string, error) {
+		asked = true
+		return untilEnded(limit, url)
+	})
 
+	if !asked {
+		t.Error("the time ran out before the token was asked for")
+	}
 	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want ErrUnreachable and the deadline's", err)
 	}
@@ -528,7 +538,8 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	newUpstream(t, r)
-	fakeGit(t, r, on("ls-remote", "sleep 60; exit 1"))
+	listing := filepath.Join(t.TempDir(), "listing")
+	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -539,6 +550,9 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
 		t.Errorf("no outage is marked: %v", err)
+	}
+	if _, err := os.Stat(listing); err != nil {
+		t.Errorf("the time ran out before ls-remote: %v", err)
 	}
 }
 

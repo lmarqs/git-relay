@@ -737,7 +737,8 @@ func TestPublishRunsNoRepoHookOrConfig(t *testing.T) {
 func TestPublishTimesOut(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.hook(f.upstream, "pre-receive", "sleep 30")
+	ran := filepath.Join(f.base, "hung")
+	f.hook(f.upstream, "pre-receive", ": > '"+ran+"'; sleep 30")
 	p := f.pusher()
 	p.timeout = time.Second
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
@@ -752,6 +753,9 @@ func TestPublishTimesOut(t *testing.T) {
 	}
 	if at := f.ref(branch); at != "" {
 		t.Errorf("upstream has %q", at)
+	}
+	if _, err := os.Stat(ran); err != nil {
+		t.Errorf("the upstream's hook never ran: %v", err)
 	}
 }
 
