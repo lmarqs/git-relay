@@ -11,6 +11,9 @@ import (
 
 type settings struct {
 	root, gitleaks, socket, protocols, state string
+	// What serves a repository that is not switched to git-relay, and the
+	// directory of the hook of one that is.
+	serveBash, gitSync, hooks string
 	// 0 leaves the limit to what is timed.
 	fetchTimeout, pushTimeout time.Duration
 }
@@ -24,7 +27,10 @@ func loadSettings() (settings, error) {
 		socket:    cmp.Or(os.Getenv("GIT_RELAY_SOCKET"), publisher.DefaultSocket),
 		protocols: os.Getenv("GIT_RELAY_PROTOCOLS"),
 		// systemd sets it for the daemon.
-		state: cmp.Or(os.Getenv("STATE_DIRECTORY"), "/var/lib/git-relay"),
+		state:     cmp.Or(os.Getenv("STATE_DIRECTORY"), "/var/lib/git-relay"),
+		serveBash: cmp.Or(os.Getenv("GIT_SERVE_BASH"), "/usr/local/bin/git-serve-bash"),
+		gitSync:   cmp.Or(os.Getenv("GIT_SYNC"), "/usr/local/bin/git-sync"),
+		hooks:     cmp.Or(os.Getenv("GIT_RELAY_HOOKS"), "/usr/local/share/git-relay-hooks"),
 	}
 	var err error
 	if s.fetchTimeout, err = limit("GIT_RELAY_FETCH_TIMEOUT"); err != nil {

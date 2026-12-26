@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +124,10 @@ func newServer(t *testing.T, settings ...string) *server {
 		"GITLEAKS=" + s.path("gitleaks"),
 		"GIT_RELAY_SOCKET=" + s.socket,
 		"GIT_SHELL=" + gitShell,
+		// What the server installs for the repositories git-relay does not serve.
+		"GIT_SERVE_BASH=" + provision(t, "git-serve"),
+		"GIT_SYNC=" + provision(t, "git-sync"),
+		"GIT_RELAY_HOOKS=" + filepath.Join(dir, "hooks"),
 	}, settings...)
 	s.writeShim()
 	s.startDaemon()
@@ -131,6 +136,25 @@ func newServer(t *testing.T, settings ...string) *server {
 
 func (s *server) path(elements ...string) string {
 	return filepath.Join(append([]string{s.dir}, elements...)...)
+}
+
+// provision is the path of a script of the Bash server's.
+func provision(t *testing.T, script string) string {
+	t.Helper()
+	path, err := filepath.Abs(filepath.Join("..", "..", "provision", script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// newBashRepo makes <root>/name.git, which mirrors the upstream and has not been
+// switched to git-relay.
+func (s *server) newBashRepo(name string) string {
+	s.t.Helper()
+	repo := relaytest.NewBare(s.t, filepath.Join(s.root, name+".git"))
+	relaytest.Git(s.t, repo, "config", "remote.github.url", "file://"+s.upstream)
+	return repo
 }
 
 // newRelayRepo makes <root>/name.git, hooked as a repo switched to git-relay is.
@@ -990,9 +1014,15 @@ func TestSyncRefreshes(t *testing.T) {
 func TestUsage(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	for _, args := range [][]string{{}, {"status"}, {"serve", "x"}, {"sync", "o/r", "o/r"}, {"publisher", "x"}} {
+	for _, args := range [][]string{
+		{}, {"status"}, {"serve", "x"}, {"sync", "o/r", "o/r"}, {"publisher", "x"}, {"status", "o/r", "x"},
+		{"switch", "o/r"}, {"switch", "o/r", "maybe"}, {"policy"}, {"policy", "o/r"}, {"policy", "o/r", "--add"},
+		{"policy", "o/r", "refs/dolt/data"}, {"policy", "o/r", "--drop", "refs/dolt/data"},
+	} {
 		got := s.relay(args...)
-		if want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher\n"; got.exit != 2 || got.stderr != want {
+		want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|switch OWNER/REPO on|off|" +
+			"status OWNER/REPO|policy OWNER/REPO [--add P]... [--remove P]...\n"
+		if got.exit != 2 || got.stderr != want {
 			t.Errorf("git-relay %q = %+v, want exit 2 and %q", args, got, want)
 		}
 	}
@@ -1212,9 +1242,10 @@ func TestServeRefusesOtherCommands(t *testing.T) {
 			t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
 		}
 	}
+	// The Bash server answers, in its own words.
 	got := s.serve("echo fetch first", shell)
-	if got.exit != 1 || retryPhrases.MatchString(got.stderr) {
-		t.Errorf("a command holding a phrase bd retries on = %+v", got)
+	if want := "git-serve: command not allowed: echo fetch first\n"; got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("a command holding a phrase bd retries on = %+v, want %q", got, want)
 	}
 }
 
@@ -1342,8 +1373,11 @@ func TestServeSaysHowToAddAMissingRepo(t *testing.T) {
 	if got.exit != 1 || got.stdout != "" || got.stderr != want {
 		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
-	if got := s.serve("git-upload-pack 'other/behind.git'", shell); got.exit != 1 || retryPhrases.MatchString(got.stderr) {
-		t.Errorf("a missing repo named by a phrase bd retries on = %+v", got)
+	// git-relay words its own answer for a switched repo, here one without an
+	// owner, whose name holds a phrase bd retries on.
+	s.newRelayRepo("behind")
+	if got := s.serve("git-upload-pack 'behind.git'", shell); got.exit != 1 || retryPhrases.MatchString(got.stderr) {
+		t.Errorf("a repo without an owner named by a phrase bd retries on = %+v", got)
 	}
 }
 
@@ -1492,5 +1526,363 @@ func TestServeStoppedDuringTheRefresh(t *testing.T) {
 				t.Error("a stopped serve recorded an outage")
 			}
 		})
+	}
+}
+
+// What follows is how a server takes to git-relay one repo at a time.
+
+// reportingBash returns the setting that replaces git-serve-bash with a report
+// of where and with what environment it was run.
+func (s *server) reportingBash() string {
+	s.t.Helper()
+	path := s.path("bash-serve")
+	relaytest.WriteScript(s.t, path, `echo "args=$#"
+pwd -P
+env`)
+	return "GIT_SERVE_BASH=" + path
+}
+
+// variables is an environment without what a shell sets for itself, sorted.
+func variables(environment []string) []string {
+	last := map[string]string{}
+	for _, variable := range environment {
+		name, value, _ := strings.Cut(variable, "=")
+		switch name {
+		case "PWD", "OLDPWD", "SHLVL", "_":
+		default:
+			last[name] = value
+		}
+	}
+	var all []string
+	for name, value := range last {
+		all = append(all, name+"="+value)
+	}
+	slices.Sort(all)
+	return all
+}
+
+// delegated runs serve for command from dir, and checks that git-serve-bash got
+// it there with the environment as it was.
+func (s *server) delegated(dir, command string, env ...string) {
+	s.t.Helper()
+	cmd, stdout, stderr := s.serveCommand(command, append([]string{s.reportingBash()}, env...)...)
+	cmd.Dir = dir
+	if err := cmd.Run(); err != nil {
+		s.t.Errorf("serve %q: %v: %s", command, err, stderr)
+		return
+	}
+	lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if stderr.String() != "" || len(lines) < 2 || lines[0] != "args=0" || lines[1] != physical {
+		s.t.Errorf("serve %q said %q and %q, want git-serve-bash run in %s", command, stdout, stderr, physical)
+		return
+	}
+	if got, want := variables(lines[2:]), variables(cmd.Env); !slices.Equal(got, want) {
+		s.t.Errorf("serve %q gave git-serve-bash\n%q\nwant\n%q", command, got, want)
+	}
+}
+
+func TestServeDelegates(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	bash := s.newBashRepo("o/bash")
+	// A directory with a HEAD that is no repository.
+	if err := os.MkdirAll(filepath.Join(bash, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(bash, "logs", "HEAD"))
+	off := s.newBashRepo("o/off")
+	relaytest.Git(t, off, "config", "relay.enabled", "false")
+	commands := []string{
+		"", "ls -la", "git-serve", "echo fetch first",
+		"git-upload-pack o/r.git", "git-upload-pack 'o/r.git' x",
+		"git-upload-pack 'o/off.git'", "git-upload-pack 'other/tool.git'", "git-upload-pack 'r.git'",
+	}
+	for _, path := range []string{
+		"o/bash.git", "O/BASH", s.root + "/o/bash.git", "/o/bash.git", "./o/bash.git", "o//bash.git",
+		"~/o/bash.git", "o/bash.git/logs", "../etc.git", "o/a..b.git", "-x.git", "o/bash.git/../bash.git",
+	} {
+		for _, service := range []string{"git-upload-pack", "git receive-pack", "git-upload-archive"} {
+			commands = append(commands, service+" "+gitQuote(path))
+		}
+	}
+	for _, command := range commands {
+		s.delegated(s.root, command)
+	}
+	// From elsewhere too: what git-shell opens depends on where it runs.
+	s.delegated(s.dir, "git-upload-pack 'o/bash.git'")
+	for _, repo := range []string{bash, off} {
+		if got := allRefs(t, repo); got != "" {
+			t.Errorf("serve refreshed %s, which it does not serve:\n%s", repo, got)
+		}
+	}
+}
+
+// git-serve-bash takes the first name that matches in any case, whatever git-relay
+// would take, and would refresh a switched repo as it does its own.
+func TestServeRefusesANameThatAlsoMeansASwitchedRepo(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	if _, err := os.Stat(filepath.Join(s.root, "O")); err == nil {
+		t.Skip("the filesystem folds case, so no two repositories differ only in case")
+	}
+	s.newBashRepo("O/R")
+	for _, name := range []string{"O/R.git", "O/r.git"} {
+		got := s.serve("git-upload-pack '"+name+"'", s.reportingBash(), s.fakeShell())
+		want := "git-serve: " + name + ": name the repository as on GitHub, OWNER/REPO\n"
+		if got.exit != 1 || got.stdout != "" || got.stderr != want {
+			t.Errorf("%s = %+v, want exit 1 and %q", name, got, want)
+		}
+	}
+	command := "git-upload-pack 'o/r.git'"
+	if got := s.serve(command, s.reportingBash(), s.fakeShell()); got.exit != 0 || got.shell() != ran(command) {
+		t.Errorf("%s = %+v", command, got)
+	}
+}
+
+func TestServeDelegatesAnUnknownHomeWhereNothingIsSwitched(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
+	s.delegated(s.root, "git-upload-pack '~nobody-here/o/r.git'")
+}
+
+func TestServeStopsWhenItCannotHandOver(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(s *server) []string{
+		"the setting cannot be read": func(s *server) []string {
+			relaytest.Git(s.t, s.repo, "config", "relay.enabled", "maybe")
+			return []string{s.reportingBash()}
+		},
+		"there is no git-serve-bash": func(s *server) []string {
+			relaytest.Git(s.t, s.repo, "config", "--unset", "relay.enabled")
+			return []string{"GIT_SERVE_BASH=" + s.path("missing")}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			env := append(spoil(s), s.fakeShell())
+			got := s.serve("git-upload-pack 'o/r.git'", env...)
+			if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "git-serve: ") {
+				t.Errorf("serve = %+v, want exit 1 and a reason", got)
+			}
+			if main := objectAt(t, s.repo, "refs/heads/main"); main != "" {
+				t.Errorf("serve refreshed the repo: main is %q", main)
+			}
+		})
+	}
+}
+
+func TestServeDelegatesARepoSwitchedOffWhileItWaited(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	held := s.openLock()
+	defer held.Close()
+	if err := gitrepo.Lock(held, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := s.path("read")
+	relaytest.WriteScript(t, s.path("bin", "git"), `case "$*" in *relay.enabled*) echo >> `+quote(read)+` ;; esac
+exec `+quote(git)+` "$@"`)
+	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell(),
+		"PATH="+s.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Once serve has twice found the repo switched, it can only wait for the lock.
+	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+		if reads, _ := os.ReadFile(read); len(reads) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not read relay.enabled: %s", stderr)
+		}
+	}
+	if stdout.String() != "" {
+		t.Errorf("serve went ahead while the repo was locked: %q", stdout)
+	}
+	relaytest.Git(t, s.repo, "config", "relay.enabled", "false")
+	if err := gitrepo.Unlock(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("serve: %v: %s", err, stderr)
+	}
+	if !strings.HasPrefix(stdout.String(), "args=0\n") || stderr.String() != "" {
+		t.Errorf("serve said %q and %q, want git-serve-bash run", stdout, stderr)
+	}
+	if main := objectAt(t, s.repo, "refs/heads/main"); main != "" {
+		t.Errorf("serve refreshed a repo switched off: main is %q", main)
+	}
+}
+
+func TestPushRefusedWhenSwitchedOffMeanwhile(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	s.gitleaks("git config --file " + quote(filepath.Join(s.repo, "config")) + " relay.enabled false")
+
+	_, stderr := c.refused(unconfirmed, "push", "origin", "HEAD:refs/heads/x")
+
+	if !strings.Contains(stderr, "no longer switched to git-relay") {
+		t.Errorf("the push does not say why it failed:\n%s", stderr)
+	}
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
+		t.Errorf("the upstream has %q", got)
+	}
+}
+
+func TestSwitchHandsARepoOverAndBack(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
+	relaytest.Git(t, s.repo, "config", "--unset", "core.hooksPath")
+
+	if got := s.relay("switch", "O/R", "on"); got.exit != 0 || got.stdout != "o/r is switched to git-relay\n" || got.stderr != "" {
+		t.Fatalf("switch on = %+v", got)
+	}
+	c := s.clone("worker-1")
+	head := c.commit("work", "work\n")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != head {
+		t.Errorf("after switch on a push left the upstream at %q, want %q", got, head)
+	}
+
+	if got := s.relay("switch", "o/r", "off"); got.exit != 0 || got.stdout != "o/r is served by the Bash server\n" || got.stderr != "" {
+		t.Fatalf("switch off = %+v", got)
+	}
+	s.delegated(s.root, "git-upload-pack 'o/r.git'")
+	if got := s.relay("switch", "o/none", "on"); got.exit != 1 || !strings.Contains(got.stderr, "o/none") {
+		t.Errorf("switch of a missing repo = %+v", got)
+	}
+}
+
+func TestSyncDelegates(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	bash := s.newBashRepo("o/bash")
+	log := s.path("synced")
+	sync := s.path("sync")
+	relaytest.WriteScript(t, sync, `echo "$*" >> `+quote(log)+`
+case "$*" in o/bash) exit ${SYNC_STATUS:-0} ;; esac
+exit 9`)
+	s.settings = append(s.settings, "GIT_SYNC="+sync)
+	synced := func() string {
+		t.Helper()
+		content, err := os.ReadFile(log)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		os.Remove(log)
+		return string(content)
+	}
+
+	for _, args := range [][]string{{"sync"}, {"sync", "O/BASH"}} {
+		if got := s.relay(args...); got.exit != 0 || got.stdout != "" || got.stderr != "" {
+			t.Errorf("git-relay %q = %+v", args, got)
+		}
+		if got := synced(); got != "o/bash\n" {
+			t.Errorf("git-relay %q ran git-sync for %q, want o/bash alone", args, got)
+		}
+	}
+	if got := objectAt(t, s.repo, "refs/heads/main"); got == "" {
+		t.Error("sync did not refresh the switched repo")
+	}
+	if got := s.relay("sync", "o/r"); got.exit != 0 || synced() != "" {
+		t.Errorf("sync of a switched repo = %+v, want no git-sync", got)
+	}
+	if got := allRefs(t, bash); got != "" {
+		t.Errorf("sync refreshed a repo it does not serve:\n%s", got)
+	}
+
+	s.settings = append(s.settings, "SYNC_STATUS=1")
+	for _, args := range [][]string{{"sync"}, {"sync", "o/bash"}} {
+		if got := s.relay(args...); got.exit != 1 || !strings.Contains(got.stderr, "o/bash") {
+			t.Errorf("git-relay %q with a failing git-sync = %+v", args, got)
+		}
+	}
+}
+
+var refreshLine = regexp.MustCompile(`last refresh: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n`)
+
+func TestStatus(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.optIn("refs/dolt/data")
+	s.optIn("refs/dolt/beads/")
+	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
+	const policy = "allow refs/dolt/data\nallow refs/dolt/beads/\n"
+	status := func(want string) served {
+		t.Helper()
+		got := s.relay("status", "O/R")
+		if out := refreshLine.ReplaceAllString(got.stdout, "last refresh: then\n"); got.exit != 0 || out != want {
+			t.Errorf("status = %+v, want exit 0 and %q", got, want)
+		}
+		return got
+	}
+
+	got := status(policy + "last refresh: never\ndiffers refs/heads/dev\ndiffers refs/heads/main\n")
+	if managed := objectAt(t, s.repo, "refs/heads"); got.stderr != "" || managed != "" {
+		t.Errorf("status said %q and installed %q", got.stderr, managed)
+	}
+
+	if got := s.relay("sync"); got.exit != 0 {
+		t.Fatalf("sync = %+v", got)
+	}
+	status(policy + "last refresh: then\nsame refs/heads/dev\nsame refs/heads/main\n")
+
+	s.upstreamCommit("added")
+	relaytest.Git(t, s.repo, "update-ref", "refs/heads/extra", "refs/heads/dev")
+	status(policy + "last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
+
+	if err := os.Rename(s.upstream, s.upstream+".away"); err != nil {
+		t.Fatal(err)
+	}
+	// The last fetch saw the commit the status above found.
+	got = status(policy + "last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
+	if !strings.Contains(got.stderr, "cannot reach the upstream") {
+		t.Errorf("status with the upstream down warned %q", got.stderr)
+	}
+
+	s.newBashRepo("o/bash")
+	if got := s.relay("status", "o/bash"); got.exit != 1 || got.stdout != "" || got.stderr != "o/bash is not switched to git-relay\n" {
+		t.Errorf("status of a repo not switched = %+v", got)
+	}
+	plain := s.newRelayRepo("o/plain")
+	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
+	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
+		t.Errorf("status of a repo without an upstream = %+v", got)
+	}
+}
+
+func TestPolicy(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	allowed := func() string {
+		t.Helper()
+		return relaytest.Git(t, s.repo, "config", "--file", filepath.Join(s.repo, "publish-policy"),
+			"--get-all", "worker.publishRef")
+	}
+
+	got := s.relay("policy", "O/R", "--add", "refs/dolt/data", "--add", "refs/dolt/beads/")
+	if got.exit != 0 || got.stdout != "" || got.stderr != "" || allowed() != "refs/dolt/data\nrefs/dolt/beads/" {
+		t.Errorf("policy --add = %+v, allowing %q", got, allowed())
+	}
+	got = s.relay("policy", "o/r", "--remove", "refs/dolt/data", "--add", "refs/dolt/x")
+	if got.exit != 0 || allowed() != "refs/dolt/beads/\nrefs/dolt/x" {
+		t.Errorf("policy --remove = %+v, allowing %q", got, allowed())
+	}
+	got = s.relay("policy", "o/r", "--add", "refs/tags/v1")
+	if got.exit != 1 || !strings.Contains(got.stderr, "unsupported publish ref: refs/tags/v1") {
+		t.Errorf("policy --add of a tag = %+v", got)
 	}
 }

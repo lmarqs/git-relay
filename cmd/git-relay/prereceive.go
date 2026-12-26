@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -110,6 +111,11 @@ func publish(s settings, repo *gitrepo.Repo, upstream string, lockFile *os.File)
 		send := func() (relay.Outcome, error) {
 			if err := lock(ctx, lockFile); err != nil {
 				return relay.Outcome{}, err
+			}
+			// A switch off while this push was vetted: the Bash server has the
+			// repository now, and nothing may be published for it here.
+			if relayed, err := repo.Relayed(ctx); err != nil || !relayed {
+				return relay.Outcome{}, cmp.Or(err, errSwitchedOff)
 			}
 			quarantine, err := shareWithGroup(os.Getenv("GIT_QUARANTINE_PATH"))
 			if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/lmarqs/worker/internal/gitrepo"
@@ -25,47 +27,61 @@ var lockWait = 150 * time.Second
 // git-shell, which judges it.
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
-// serve is the forced command of every authorized key. It passes Git's
-// transport commands alone to git-shell, after making a repo that has an
+// errSwitchedOff says that a repository went back to the Bash server while this
+// process waited for its lock.
+var errSwitchedOff = errors.New("the repository is no longer switched to git-relay")
+
+// serve is the forced command of every authorized key. A request that opens no
+// repository switched to git-relay is the Bash server's. Of the others it passes
+// Git's transport commands to git-shell, after making a repo that has an
 // upstream show what the upstream has now.
 func serve(ctx context.Context, s settings) int {
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
-	if command == "" {
-		return handOver(ctx, func() error { return sshcmd.Shell("", nil) })
-	}
 	service, path, err := sshcmd.Parse(command)
-	switch {
-	case errors.Is(err, sshcmd.ErrNotAllowed):
-		say("git-serve: command not allowed: %s", command)
-		return 1
-	case errors.Is(err, sshcmd.ErrNoPath):
-		// git-shell refuses it.
-		return passOn(ctx, command)
-	}
-	// git-shell opens a relative path from where it runs, and so is it checked.
-	if err := os.Chdir(s.root); err != nil {
-		say("git-serve: %v", err)
-		return 1
+	// The interactive login, other commands and what git-shell refuses as
+	// unquoted open no repository.
+	if err != nil {
+		return delegate(ctx, s)
 	}
 
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
-	if !plainName.MatchString(name) || strings.Contains(name, "..") {
-		if opensMirrored(ctx, path) {
+	plain := plainName.MatchString(name) && !strings.Contains(name, "..")
+	switched, err := opensSwitched(ctx, s.root, path, name, plain)
+	if err != nil {
+		say("git-serve: %v", err)
+		return 1
+	}
+	if !switched {
+		return delegate(ctx, s)
+	}
+
+	if !plain {
+		if opensMirrored(ctx, s.root, path) {
 			return refuseSpelling(path)
 		}
 		say("git-serve: not refreshing an unexpected repository path")
-		return passOn(ctx, command)
+		return passOn(ctx, s, command)
 	}
 	repo, err := gitrepo.Find(s.root, name)
 	if err != nil {
-		if opensMirrored(ctx, path) {
+		if opensMirrored(ctx, s.root, path) {
 			return refuseSpelling(path)
 		}
 		return notOnTheServer(name)
 	}
+	// The switched repository is another one that the request could mean.
+	if relayed, err := repo.Relayed(ctx); err != nil {
+		say("git-serve: %v", err)
+		return 1
+	} else if !relayed {
+		return refuseSpelling(path)
+	}
 
 	found := fullName(repo)
 	lockFile, err := refresh(ctx, s, repo)
+	if errors.Is(err, errSwitchedOff) {
+		return delegate(ctx, s)
+	}
 	if err != nil {
 		verb := "fetch refused"
 		if strings.HasSuffix(service, "receive-pack") {
@@ -78,11 +94,24 @@ func serve(ctx context.Context, s settings) int {
 		if err := setReceiveConfig(ctx, service, repo); err != nil {
 			return err
 		}
+		// git-shell opens a relative path from where it runs, and so was it checked.
+		if err := os.Chdir(s.root); err != nil {
+			return err
+		}
 		// GitHub's names ignore case: git-shell is given the repo's own.
 		if found != name {
 			return sshcmd.Exec(service, found+".git", lockFile)
 		}
 		return sshcmd.Shell(command, lockFile)
+	})
+}
+
+// delegate replaces this process with the Bash server's git-serve, which finds
+// the command, the environment and the directory as sshd left them.
+func delegate(ctx context.Context, s settings) int {
+	return handOver(ctx, func() error {
+		err := syscall.Exec(s.serveBash, []string{s.serveBash}, os.Environ())
+		return fmt.Errorf("run %s: %w", s.serveBash, err)
 	})
 }
 
@@ -142,8 +171,13 @@ func withoutReceiveGC(service, upstream, count string) (map[string]string, error
 
 // passOn gives git-shell the command as it came, with no lock: nothing was
 // refreshed for it.
-func passOn(ctx context.Context, command string) int {
-	return handOver(ctx, func() error { return sshcmd.Shell(command, nil) })
+func passOn(ctx context.Context, s settings, command string) int {
+	return handOver(ctx, func() error {
+		if err := os.Chdir(s.root); err != nil {
+			return err
+		}
+		return sshcmd.Shell(command, nil)
+	})
 }
 
 func refuseSpelling(path string) int {
@@ -161,25 +195,52 @@ func notOnTheServer(name string) int {
 	return 1
 }
 
+// opensSwitched reports whether the request could open a repository switched to
+// git-relay: by Git's reading of path, or by the name the Bash server's git-serve
+// looks up, in any case and whichever of the matches it takes.
+func opensSwitched(ctx context.Context, root, path, name string, plain bool) (bool, error) {
+	var repos []*gitrepo.Repo
+	if plain {
+		repos = gitrepo.FindAll(root, name)
+	}
+	dirs, known := opened(root, path)
+	if !known {
+		// It may open any of them.
+		all, err := gitrepo.List(root)
+		if err != nil {
+			return false, err
+		}
+		repos = append(repos, all...)
+	}
+	for _, dir := range dirs {
+		// Git takes no directory for a repository that lacks one of these.
+		if !exists(dir+"/objects") || !exists(dir+"/refs") {
+			continue
+		}
+		repo, err := gitrepo.Open(dir)
+		if err != nil {
+			return false, err
+		}
+		repos = append(repos, repo)
+	}
+	for _, repo := range repos {
+		if relayed, err := repo.Relayed(ctx); relayed || err != nil {
+			return relayed, err
+		}
+	}
+	return false, nil
+}
+
 // opensMirrored reports whether git-shell, given path, would open a repository
 // that has an upstream, and so must not serve it unrefreshed. Where it cannot
 // tell, it reports that it would.
-func opensMirrored(ctx context.Context, path string) bool {
-	// What follows is how git's enter_repo reads a path.
-	for len(path) > 1 && strings.HasSuffix(path, "/") {
-		path = path[:len(path)-1]
-	}
-	path, known := expandHome(path)
+func opensMirrored(ctx context.Context, root, path string) bool {
+	dirs, known := opened(root, path)
 	if !known {
 		return true
 	}
-	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
-		// Not filepath.Join, which would apply ".." before the links are followed.
-		candidate := path + suffix
-		if _, err := os.Stat(candidate + "/HEAD"); err != nil {
-			continue
-		}
-		repo, err := gitrepo.Open(candidate)
+	for _, dir := range dirs {
+		repo, err := gitrepo.Open(dir)
 		if err != nil {
 			return true
 		}
@@ -188,6 +249,34 @@ func opensMirrored(ctx context.Context, path string) bool {
 		}
 	}
 	return false
+}
+
+// opened returns the directories with a HEAD that git-shell, run in root, may
+// open for path. known is false for a home directory that cannot be looked up.
+func opened(root, path string) (dirs []string, known bool) {
+	// What follows is how git's enter_repo reads a path.
+	for len(path) > 1 && strings.HasSuffix(path, "/") {
+		path = path[:len(path)-1]
+	}
+	path, known = expandHome(path)
+	if !known {
+		return nil, false
+	}
+	if !filepath.IsAbs(path) {
+		// Not filepath.Join, which would apply ".." before the links are followed.
+		path = root + "/" + path
+	}
+	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
+		if exists(path + suffix + "/HEAD") {
+			dirs = append(dirs, path+suffix)
+		}
+	}
+	return dirs, true
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // expandHome replaces a leading ~ or ~user with that home directory.
@@ -210,9 +299,9 @@ func expandHome(path string) (expanded string, known bool) {
 	return home, true
 }
 
-// refresh makes repo show what its upstream has, under the repo's lock, and
-// returns the lock file, open and unlocked. A repo without an upstream contacts
-// nothing.
+// refresh makes repo, which is switched to git-relay, show what its upstream has,
+// under the repo's lock, and returns the lock file, open and unlocked. A repo
+// without an upstream contacts nothing.
 func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, error) {
 	file, err := repo.OpenLock()
 	if err != nil {
@@ -224,6 +313,12 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, err
 			file.Close()
 		}
 		return nil, err
+	}
+	// A switch holds the lock too: what was switched may no longer be, and the
+	// Bash server's repository must not be refreshed.
+	if relayed, err := repo.Relayed(ctx); err != nil || !relayed {
+		file.Close()
+		return nil, cmp.Or(err, errSwitchedOff)
 	}
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
