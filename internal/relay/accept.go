@@ -100,11 +100,15 @@ func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d Pu
 
 func judgeAll(actor string, s Snapshot, us []Update) ([]Decision, string) {
 	decisions := make([]Decision, len(us))
+	// A new branch must coexist with the visible ones and with the ones this push publishes before it.
 	branches := branchNames(ViewOf(s))
 	for i, u := range us {
 		decisions[i] = judge(actor, s, u, branches)
 		if decisions[i].Refusal != "" {
 			return nil, decisions[i].Refusal
+		}
+		if name, branch := strings.CutPrefix(u.Ref, branchPrefix); branch && decisions[i].Publish != nil {
+			branches = append(branches, name)
 		}
 	}
 	return decisions, ""

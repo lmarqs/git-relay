@@ -147,6 +147,29 @@ func TestAcceptRefusedRefPublishesNothing(t *testing.T) {
 	})
 }
 
+func TestAcceptRefusesBranchesOfOnePushThatCannotCoexist(t *testing.T) {
+	parent := Update{"refs/heads/foo", "", "new"}
+	child := Update{"refs/heads/foo/bar", "", "new"}
+	tests := []struct {
+		name string
+		us   []Update
+		want string
+	}{
+		{"parent first", []Update{parent, child}, "push refused: foo/bar cannot exist beside foo"},
+		{"child first", []Update{child, parent}, "push refused: foo cannot exist beside foo/bar"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := passingPush()
+			checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), tt.us...), tt.want)
+			f.checkNothingPublished(t)
+			if len(f.calls) != 0 {
+				t.Errorf("calls = %+v, want none", f.calls)
+			}
+		})
+	}
+}
+
 func TestAcceptCheckOrder(t *testing.T) {
 	f := &fakePush{kind: NotCommit, octopus: true, touches: true, blob: "big.bin", findings: Findings{Found: true}}
 	steps := []struct {
