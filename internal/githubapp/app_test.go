@@ -1,0 +1,505 @@
+package githubapp
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	writeB = `{"repositories":["b"],"permissions":{"contents":"write","metadata":"read"}}`
+	readB  = `{"repositories":["b"],"permissions":{"contents":"read","metadata":"read"}}`
+	readC  = `{"repositories":["c"],"permissions":{"contents":"read","metadata":"read"}}`
+	repoAB = "https://github.com/a/b"
+)
+
+var testKey = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
+func pkcs1() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())})
+}
+
+func pkcs8(t *testing.T) []byte {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func write(t *testing.T, dir, name string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type request struct{ method, path, body string }
+
+// fake is GitHub's API: it checks each request's credential and records it.
+type fake struct {
+	t *testing.T
+
+	mu       sync.Mutex
+	now      time.Time
+	requests []request
+	jwts     []string
+	minted   int
+	override http.HandlerFunc
+}
+
+func newFake(t *testing.T) (*fake, *App) {
+	t.Helper()
+	f := &fake{t: t, now: time.Unix(1_700_000_000, 0)}
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	write(t, dir, "app-id", []byte("12345\n"))
+	write(t, dir, "key.pem", pkcs1())
+	return f, &App{Dir: dir, API: server.URL, now: f.clock}
+}
+
+func (f *fake) clock() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+func (f *fake) advance(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.now = f.now.Add(d)
+}
+
+func (f *fake) answer(override http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.override = override
+}
+
+func (f *fake) seen() []request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
+func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		f.t.Error(err)
+	}
+	jwt, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		f.t.Error("request without a bearer credential")
+	}
+	f.checkJWT(jwt)
+	if got := r.Header.Get("Accept"); got != "application/vnd.github+json" {
+		f.t.Errorf("Accept = %q", got)
+	}
+
+	f.mu.Lock()
+	f.requests = append(f.requests, request{r.Method, r.URL.Path, string(body)})
+	f.jwts = append(f.jwts, jwt)
+	override := f.override
+	f.mu.Unlock()
+
+	switch {
+	case override != nil:
+		override(w, r)
+	default:
+		f.github(w, r)
+	}
+}
+
+func (f *fake) github(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
+		io.WriteString(w, `{"id":7,"account":{"login":"a"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		f.mu.Lock()
+		f.minted++
+		n := f.minted
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_%d","expires_at":"2030-01-01T00:00:00Z"}`, n)
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func (f *fake) checkJWT(jwt string) {
+	parts := strings.Split(jwt, ".")
+	if len(parts) != 3 {
+		f.t.Errorf("the JWT has %d parts", len(parts))
+		return
+	}
+	var decoded [3][]byte
+	for i, part := range parts {
+		data, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil {
+			f.t.Errorf("JWT part %d: %v", i, err)
+			return
+		}
+		decoded[i] = data
+	}
+	if got := string(decoded[0]); got != `{"alg":"RS256","typ":"JWT"}` {
+		f.t.Errorf("JWT header = %s", got)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(&testKey().PublicKey, crypto.SHA256, digest[:], decoded[2]); err != nil {
+		f.t.Errorf("JWT signature: %v", err)
+	}
+	var claims struct {
+		Iat, Exp int64
+		Iss      string
+	}
+	if err := json.Unmarshal(decoded[1], &claims); err != nil {
+		f.t.Errorf("JWT claims: %v", err)
+	}
+	now := f.clock().Unix()
+	if claims.Iat != now-60 || claims.Exp != now+540 || claims.Iss != "12345" {
+		f.t.Errorf("JWT claims = %+v at %d", claims, now)
+	}
+}
+
+func refused(err error) bool {
+	var final interface{ Refused() bool }
+	return errors.As(err, &final) && final.Refused()
+}
+
+type method func(context.Context, string) (string, error)
+
+func methods(app *App) map[string]method {
+	return map[string]method{"ReadToken": app.ReadToken, "PushToken": app.PushToken}
+}
+
+func mustToken(t *testing.T, get method, url, want string) {
+	t.Helper()
+	got, err := get(context.Background(), url)
+	if err != nil || got != want {
+		t.Fatalf("token for %s = %q, %v; want %q", url, got, err, want)
+	}
+}
+
+func TestTokens(t *testing.T) {
+	f, app := newFake(t)
+
+	mustToken(t, app.PushToken, repoAB, "ghs_1")
+	want := []request{
+		{"GET", "/repos/a/b/installation", ""},
+		{"POST", "/app/installations/7/access_tokens", writeB},
+	}
+	if got := f.seen(); !slices.Equal(got, want) {
+		t.Fatalf("push requests = %q, want %q", got, want)
+	}
+	mustToken(t, app.PushToken, repoAB, "ghs_2")
+
+	mustToken(t, app.ReadToken, "https://GitHub.com/a/b.git", "ghs_3")
+	if got := f.seen(); got[len(got)-1].body != readB || len(got) != 6 {
+		t.Fatalf("read requests = %q", got)
+	}
+
+	f.advance(29*time.Minute + 59*time.Second)
+	mustToken(t, app.ReadToken, repoAB, "ghs_3")
+	mustToken(t, app.ReadToken, "https://github.com/A/B", "ghs_3")
+	if got := f.seen(); len(got) != 6 {
+		t.Fatalf("a cached token still asked the API: %q", got[6:])
+	}
+
+	f.advance(time.Second)
+	mustToken(t, app.ReadToken, repoAB, "ghs_4")
+
+	mustToken(t, app.ReadToken, "https://github.com/a/c", "ghs_5")
+	if got := f.seen(); got[len(got)-1].body != readC {
+		t.Fatalf("another repository's request = %q", got[len(got)-1])
+	}
+}
+
+func TestOtherHostsGetNoToken(t *testing.T) {
+	f, app := newFake(t)
+	for _, url := range []string{
+		"https://github.com.evil.test/a/b",
+		"http://github.com/a/b",
+		"https://u:p@github.com/a/b",
+		"https://github.com:8443/a/b",
+		"file:///srv/x.git",
+		"git@github.com:a/b.git",
+		"ssh://git@github.com/a/b",
+		"https://github.com/a",
+		"https://github.com/a/b/c",
+		"https://github.com/a/b/",
+		"https://github.com/a/..",
+		"https://github.com/a/.",
+		"https://github.com/../b",
+		"https://github.com/a/.git",
+		"https://github.com/a/...git",
+		"https://github.com/a/b%2Fc",
+		"https://github.com/a/b?x=1",
+		"https://github.com/a/b#x",
+		"https://github.com/a/b\n",
+		"https://gitlab.com/a/b",
+		"",
+	} {
+		for name, get := range methods(app) {
+			token, err := get(context.Background(), url)
+			if token != "" || err != nil {
+				t.Errorf("%s(%q) = %q, %v; want no token", name, url, token, err)
+			}
+		}
+	}
+	if got := f.seen(); len(got) != 0 {
+		t.Errorf("asked the API: %q", got)
+	}
+}
+
+func TestNotInstalled(t *testing.T) {
+	f, app := newFake(t)
+	f.answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+
+	mustToken(t, app.ReadToken, repoAB, "")
+	_, err := app.PushToken(context.Background(), repoAB+".git")
+	if err == nil || err.Error() != "the GitHub App is not installed on a/b" || !refused(err) {
+		t.Fatalf("PushToken = %v", err)
+	}
+
+	f.answer(nil)
+	mustToken(t, app.ReadToken, repoAB, "ghs_1")
+}
+
+func TestNoApp(t *testing.T) {
+	f, app := newFake(t)
+	for _, present := range [][]string{{}, {"app-id"}, {"key.pem"}} {
+		app.Dir = t.TempDir()
+		for _, name := range present {
+			write(t, app.Dir, name, []byte("12345"))
+		}
+		mustToken(t, app.ReadToken, repoAB, "")
+		_, err := app.PushToken(context.Background(), repoAB)
+		if err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
+			t.Errorf("with %q: PushToken = %v", present, err)
+		}
+	}
+	if got := f.seen(); len(got) != 0 {
+		t.Fatalf("asked the API: %q", got)
+	}
+
+	write(t, app.Dir, "app-id", []byte("12345"))
+	write(t, app.Dir, "key.pem", pkcs1())
+	mustToken(t, app.ReadToken, repoAB, "ghs_1")
+
+	if err := os.Remove(filepath.Join(app.Dir, "key.pem")); err != nil {
+		t.Fatal(err)
+	}
+	mustToken(t, app.ReadToken, repoAB, "")
+}
+
+func TestRefusalsAndTransientErrors(t *testing.T) {
+	const (
+		get  = "GET /repos/a/b/installation"
+		post = "POST /app/installations/7/access_tokens"
+	)
+	for _, c := range []struct {
+		request string
+		status  int
+		body    string
+		want    string
+		refused bool
+	}{
+		{get, 401, "", get + ": 401 Unauthorized", true},
+		{get, 422, "", get + ": 422 Unprocessable Entity", true},
+		{post, 401, "", post + ": 401 Unauthorized", true},
+		{post, 404, "", post + ": 404 Not Found", true},
+		{post, 422, "", post + ": 422 Unprocessable Entity", true},
+		{get, 500, "", get + ": 500 Internal Server Error", false},
+		{get, 403, "", get + ": 403 Forbidden", false},
+		{get, 429, "", get + ": 429 Too Many Requests", false},
+		{post, 500, "", post + ": 500 Internal Server Error", false},
+		{get, 200, "<html>", get + ": undecodable response", false},
+		{get, 200, "{}", get + ": undecodable response", false},
+		{post, 201, "<html>", post + ": undecodable response", false},
+	} {
+		f, app := newFake(t)
+		f.answer(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method+" "+r.URL.Path != c.request {
+				f.github(w, r)
+				return
+			}
+			w.WriteHeader(c.status)
+			io.WriteString(w, c.body)
+		})
+		for name, token := range methods(app) {
+			got, err := token(context.Background(), repoAB)
+			if got != "" || err == nil || err.Error() != c.want || refused(err) != c.refused {
+				t.Errorf("%s after %d %q on %s = %q, %v (refused %v)",
+					name, c.status, c.body, c.request, got, err, refused(err))
+			}
+		}
+	}
+}
+
+func TestUnreachableAPIIsTransient(t *testing.T) {
+	_, app := newFake(t)
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	app.API = closed.URL
+	for name, get := range methods(app) {
+		_, err := get(context.Background(), repoAB)
+		if err == nil || refused(err) || !strings.HasPrefix(err.Error(), "GET /repos/a/b/installation: ") {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+}
+
+func TestHonoursTheContext(t *testing.T) {
+	_, app := newFake(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, get := range methods(app) {
+		if _, err := get(ctx, repoAB); !errors.Is(err, context.Canceled) || refused(err) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+}
+
+func hijack(t *testing.T, response string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, response)
+	}
+}
+
+func TestErrorsHoldNoSecret(t *testing.T) {
+	answers := map[string]http.HandlerFunc{
+		"500": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			io.WriteString(w, `{"token":"ghs_secret"}`)
+		},
+		"truncated 201": hijack(t, "HTTP/1.1 201 Created\r\nContent-Length: 100\r\n\r\n{\"token\":\"ghs_secret\""),
+		// net/http quotes these two in its own error text.
+		"malformed status line": hijack(t, "HTTP/1.1 ghs_secret\r\n\r\n"),
+		"malformed redirect":    hijack(t, "HTTP/1.1 302 Found\r\nLocation: :ghs_secret\r\nContent-Length: 0\r\n\r\n"),
+	}
+	for name, respond := range answers {
+		for _, failing := range []string{http.MethodGet, http.MethodPost} {
+			f, app := newFake(t)
+			f.answer(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == failing {
+					respond(w, r)
+					return
+				}
+				f.github(w, r)
+			})
+			for methodName, get := range methods(app) {
+				token, err := get(context.Background(), repoAB)
+				if token != "" || err == nil {
+					t.Fatalf("%s, %s on %s = %q, %v", name, methodName, failing, token, err)
+				}
+				f.mu.Lock()
+				secrets := append([]string{"ghs_secret", "Bearer"}, f.jwts...)
+				f.mu.Unlock()
+				for _, secret := range secrets {
+					if strings.Contains(err.Error(), secret) {
+						t.Errorf("%s, %s on %s: the error holds a secret: %v", name, methodName, failing, err)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestDoesNotFollowRedirects(t *testing.T) {
+	f, app := newFake(t)
+	var followed sync.Map
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		followed.Store(r.Header.Get("Authorization"), true)
+	}))
+	t.Cleanup(elsewhere.Close)
+	f.answer(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
+	})
+
+	_, err := app.PushToken(context.Background(), repoAB)
+	if err == nil || err.Error() != "GET /repos/a/b/installation: 307 Temporary Redirect" || refused(err) {
+		t.Errorf("PushToken = %v", err)
+	}
+	followed.Range(func(_, _ any) bool {
+		t.Error("followed the redirect")
+		return false
+	})
+}
+
+func TestRefusesAMalformedToken(t *testing.T) {
+	for _, token := range []string{"", "ab\ncd", "ab\rcd", "ab cd", "ab\x00cd", "abcd\n"} {
+		f, app := newFake(t)
+		answer, err := json.Marshal(map[string]string{"token": token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.answer(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				f.github(w, r)
+				return
+			}
+			w.Write(answer)
+		})
+		for name, get := range methods(app) {
+			got, err := get(context.Background(), repoAB)
+			if got != "" || err == nil || refused(err) {
+				t.Errorf("%s with token %q = %q, %v", name, token, got, err)
+			}
+			if err != nil && token != "" && strings.Contains(err.Error(), token) {
+				t.Errorf("%s: the error holds the token: %v", name, err)
+			}
+		}
+		f.answer(nil)
+		mustToken(t, app.ReadToken, repoAB, "ghs_1")
+	}
+}
+
+func TestReadsBothKeyFormats(t *testing.T) {
+	for name, key := range map[string][]byte{"PKCS#1": pkcs1(), "PKCS#8": pkcs8(t)} {
+		t.Run(name, func(t *testing.T) {
+			_, app := newFake(t)
+			write(t, app.Dir, "key.pem", key)
+			mustToken(t, app.PushToken, repoAB, "ghs_1")
+		})
+	}
+	_, app := newFake(t)
+	write(t, app.Dir, "key.pem", []byte("not a key"))
+	for name, get := range methods(app) {
+		_, err := get(context.Background(), repoAB)
+		if err == nil || err.Error() != "key.pem holds no RSA private key" || refused(err) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+}

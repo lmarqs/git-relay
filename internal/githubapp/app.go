@@ -1,0 +1,332 @@
+// Package githubapp turns the publishing App's key into tokens that each reach
+// one repository on github.com.
+package githubapp
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+const (
+	githubAPI      = "https://api.github.com"
+	callTimeout    = 30 * time.Second
+	readTokenReuse = 30 * time.Minute
+	maxResponse    = 1 << 20
+)
+
+// App is the GitHub App installed for publishing.
+type App struct {
+	Dir string // holds the files app-id and key.pem
+	API string // base URL of GitHub's REST API; "" is https://api.github.com
+
+	now func() time.Time
+
+	mu         sync.Mutex
+	readTokens map[repository]readToken
+}
+
+type readToken struct {
+	value  string
+	minted time.Time
+}
+
+// ReadToken returns a token that reads the repository at url, or "" when url
+// gets none: it is not on github.com, or the App is absent or not installed.
+func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
+	repo, ok := parseRepository(url)
+	if !ok {
+		return "", nil
+	}
+	jwt, err := a.jwt()
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if token := a.cached(repo); token != "" {
+		return token, nil
+	}
+	minted := a.clock()
+	token, err := a.mint(ctx, jwt, repo, "read")
+	if errors.Is(err, errNotInstalled) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	a.remember(repo, readToken{token, minted})
+	return token, nil
+}
+
+// PushToken returns a new token that writes to the repository at url, or "" when
+// url is not on github.com.
+func (a *App) PushToken(ctx context.Context, url string) (string, error) {
+	repo, ok := parseRepository(url)
+	if !ok {
+		return "", nil
+	}
+	jwt, err := a.jwt()
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", refusal("no GitHub App on this server")
+	}
+	if err != nil {
+		return "", err
+	}
+	token, err := a.mint(ctx, jwt, repo, "write")
+	if errors.Is(err, errNotInstalled) {
+		return "", refusal(fmt.Sprintf("the GitHub App is not installed on %s/%s", repo.owner, repo.name))
+	}
+	return token, err
+}
+
+type repository struct{ owner, name string }
+
+// Anchored on the whole URL, so userinfo, a port, a query, a fragment and
+// escapes cannot slip past: a token goes to github.com only.
+var repositoryURL = regexp.MustCompile(`^https://(?i:github\.com)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$`)
+
+func parseRepository(url string) (repository, bool) {
+	match := repositoryURL.FindStringSubmatch(url)
+	if match == nil {
+		return repository{}, false
+	}
+	repo := repository{match[1], strings.TrimSuffix(match[2], ".git")}
+	for _, name := range []string{repo.owner, repo.name} {
+		if name == "" || name == "." || name == ".." {
+			return repository{}, false
+		}
+	}
+	return repo, true
+}
+
+// GitHub compares names ignoring case.
+func (r repository) folded() repository {
+	return repository{strings.ToLower(r.owner), strings.ToLower(r.name)}
+}
+
+func (a *App) clock() time.Time {
+	if a.now == nil {
+		return time.Now()
+	}
+	return a.now()
+}
+
+func (a *App) cached(repo repository) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	token, ok := a.readTokens[repo.folded()]
+	if !ok || a.clock().Sub(token.minted) >= readTokenReuse {
+		return ""
+	}
+	return token.value
+}
+
+func (a *App) remember(repo repository, token readToken) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.readTokens == nil {
+		a.readTokens = map[repository]readToken{}
+	}
+	a.readTokens[repo.folded()] = token
+}
+
+// jwt signs the App's own credential. It reads both files each time, so a key
+// installed or replaced later works without a restart.
+func (a *App) jwt() (string, error) {
+	id, err := os.ReadFile(filepath.Join(a.Dir, "app-id"))
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(a.Dir, "key.pem"))
+	if err != nil {
+		return "", err
+	}
+	key, err := parseKey(data)
+	if err != nil {
+		return "", err
+	}
+	now := a.clock().Unix()
+	claims, err := json.Marshal(struct {
+		Iat int64  `json:"iat"`
+		Exp int64  `json:"exp"`
+		Iss string `json:"iss"`
+	}{now - 60, now + 540, strings.TrimSpace(string(id))})
+	if err != nil {
+		return "", err
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	signed := encode([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + encode(claims)
+	digest := sha256.Sum256([]byte(signed))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		return "", err
+	}
+	return signed + "." + encode(signature), nil
+}
+
+// The parsers' errors are dropped so that nothing about the key reaches a log.
+func parseKey(data []byte) (*rsa.PrivateKey, error) {
+	if block, _ := pem.Decode(data); block != nil {
+		if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+			return key, nil
+		}
+		if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			if key, ok := parsed.(*rsa.PrivateKey); ok {
+				return key, nil
+			}
+		}
+	}
+	return nil, errors.New("key.pem holds no RSA private key")
+}
+
+var errNotInstalled = errors.New("the GitHub App is not installed")
+
+type permissions struct {
+	Contents string `json:"contents"`
+	Metadata string `json:"metadata"`
+}
+
+// mint asks for a token that reaches only repo, with access to its contents.
+func (a *App) mint(ctx context.Context, jwt string, repo repository, access string) (string, error) {
+	var installation struct {
+		ID int64 `json:"id"`
+	}
+	path := "/repos/" + repo.owner + "/" + repo.name + "/installation"
+	err := a.call(ctx, jwt, http.MethodGet, path, nil, &installation)
+	var status statusError
+	if errors.As(err, &status) && status.status == http.StatusNotFound {
+		return "", errNotInstalled
+	}
+	if err != nil {
+		return "", err
+	}
+	if installation.ID <= 0 {
+		return "", undecodable(http.MethodGet, path)
+	}
+
+	body, err := json.Marshal(struct {
+		Repositories []string    `json:"repositories"`
+		Permissions  permissions `json:"permissions"`
+	}{[]string{repo.name}, permissions{Contents: access, Metadata: "read"}})
+	if err != nil {
+		return "", err
+	}
+	var granted struct {
+		Token string `json:"token"`
+	}
+	path = fmt.Sprintf("/app/installations/%d/access_tokens", installation.ID)
+	if err := a.call(ctx, jwt, http.MethodPost, path, body, &granted); err != nil {
+		return "", err
+	}
+	// A line break would inject lines into git's credential protocol.
+	if granted.Token == "" || strings.ContainsFunc(granted.Token, spaceOrControl) {
+		return "", fmt.Errorf("%s %s: malformed token", http.MethodPost, path)
+	}
+	return granted.Token, nil
+}
+
+func spaceOrControl(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
+
+// A redirect is not followed: the credential goes to the configured API only.
+var client = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// call sends one API request and decodes a 2xx answer into out. Its errors hold
+// no part of the response, which may carry a token.
+func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	base := a.API
+	if base == "" {
+		base = githubAPI
+	}
+	request, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	request.Header.Set("Authorization", "Bearer "+jwt)
+	request.Header.Set("Accept", "application/vnd.github+json")
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, path, transportCause(err))
+	}
+	defer response.Body.Close()
+	if response.StatusCode/100 != 2 {
+		return statusError{method + " " + path, response.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse))
+	// The decoder's errors quote the input.
+	if err != nil || json.Unmarshal(data, out) != nil {
+		return undecodable(method, path)
+	}
+	return nil
+}
+
+// net/http quotes a malformed response in its error text, so only causes known
+// to hold none of it are passed on.
+func transportCause(err error) error {
+	var network *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.As(err, &network):
+		return network
+	}
+	return errors.New("no valid response")
+}
+
+func undecodable(method, path string) error {
+	return fmt.Errorf("%s %s: undecodable response", method, path)
+}
+
+// statusError is an answer of the API other than 2xx.
+type statusError struct {
+	request string
+	status  int
+}
+
+func (e statusError) Error() string {
+	return fmt.Sprintf("%s: %d %s", e.request, e.status, http.StatusText(e.status))
+}
+
+// Refused reports whether asking again cannot help.
+func (e statusError) Refused() bool {
+	switch e.status {
+	case http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}
+
+// refusal is a final answer that the App gives itself.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+// Refused reports that asking again cannot help.
+func (refusal) Refused() bool { return true }
