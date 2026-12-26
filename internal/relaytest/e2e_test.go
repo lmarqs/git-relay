@@ -764,7 +764,10 @@ func TestLockCoversPublishAndRefUpdate(t *testing.T) {
 	c := s.clone("worker-1")
 	head := c.commit("work", "work\n")
 	scanning, scanned := s.path("scanning"), s.path("scanned")
+	publishing, published := s.path("publishing"), s.path("published")
 	prepared, updated := s.path("prepared"), s.path("updated")
+	relaytest.WriteScript(t, filepath.Join(s.upstream, "hooks", "pre-receive"),
+		": > "+quote(publishing)+"\n"+waiting(published))
 	s.gitleaks(": > " + quote(scanning) + "\n" + waiting(scanned))
 	relaytest.WriteScript(t, s.path("hooks", "reference-transaction"), fmt.Sprintf(`[ "$1" = prepared ] || exit 0
 while read -r old new ref; do
@@ -779,6 +782,11 @@ done`, head, quote(prepared), waiting(updated)))
 		t.Errorf("while gitleaks runs: %v", err)
 	}
 	touch(t, scanned)
+	waitFor(t, publishing)
+	if err := s.lockWithin(200 * time.Millisecond); !errors.Is(err, gitrepo.ErrLocked) {
+		t.Errorf("while the upstream takes the push, locking = %v, want ErrLocked", err)
+	}
+	touch(t, published)
 	waitFor(t, prepared)
 	if err := s.lockWithin(200 * time.Millisecond); !errors.Is(err, gitrepo.ErrLocked) {
 		t.Errorf("while the relay's ref is updated, locking = %v, want ErrLocked", err)
@@ -850,6 +858,24 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 	c.git("push", "-q", "origin", "HEAD:refs/heads/second")
 	if !gcRan() {
 		t.Error("a push to a repo without an upstream ran no auto gc")
+	}
+}
+
+func TestPushWithOneRefusedRefTakesNone(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	upstream, relayed := allRefs(t, s.upstream), allRefs(t, s.repo)
+
+	c.refused("workers push only branches: refs/tags/v1",
+		"push", "origin", "HEAD:refs/heads/good", "HEAD:refs/tags/v1")
+
+	if got := allRefs(t, s.upstream); got != upstream {
+		t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+	}
+	if got := allRefs(t, s.repo); got != relayed {
+		t.Errorf("the relay holds\n%s\nwant\n%s", got, relayed)
 	}
 }
 
