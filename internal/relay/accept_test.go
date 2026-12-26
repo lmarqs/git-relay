@@ -314,6 +314,14 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 	})
 }
 
+func TestAcceptShowsTheEndOfAScanError(t *testing.T) {
+	f := passingPush()
+	f.errs = map[string]error{"Scan": errors.New("one\ntwo\nthree\nfour\nfive\nsix\n")}
+	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+	checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
+		"  two\n  three\n  four\n  five\n  six")
+}
+
 // bdRetries is pushRacePattern of bd 1.4.0 (cmd/bd/sync.go): bd sync pulls and pushes again on a refusal it matches.
 var bdRetries = regexp.MustCompile(
 	`(?i)behind|fast.?forward|not\s+(an\s+)?ancestor|stale\s+info|fetch\s+first|contains\s+work\s+that\s+you\s+do\s+not\s+have`)

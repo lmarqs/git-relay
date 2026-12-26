@@ -43,7 +43,7 @@ type Findings struct {
 
 // Scan looks for secrets in what the commits of r add, merge resolutions
 // included, and heeds no allow mark in the pushed content. An error means the
-// scan did not finish, and the pusher is shown its text.
+// scan did not finish, and the pusher is shown the last lines of its text.
 type Scan func(ctx context.Context, r Range) (Findings, error)
 
 // Result is what became of a publication.
@@ -83,6 +83,8 @@ const (
 	maxBlob      = 5 << 20
 	// Dolt compacts its store into parts of 50 MiB; GitHub refuses a file over 100 MiB.
 	maxDoltBlob = 100 << 20
+	// A failing scanner says why in its last lines.
+	scanErrorLines = 5
 )
 
 // AcceptPush judges and vets every ref of a push, then publishes them together.
@@ -220,7 +222,8 @@ func (c candidate) secrets(ctx context.Context) string {
 	switch {
 	case err != nil:
 		lines := strings.Split(strings.TrimRight(err.Error(), "\n"), "\n")
-		return "push refused: " + c.name() + " secret scanner unavailable; rerun mise run git-server:up" + indented(lines)
+		last := lines[max(len(lines)-scanErrorLines, 0):]
+		return "push refused: " + c.name() + " secret scanner unavailable; rerun mise run git-server:up" + indented(last)
 	case findings.Found:
 		return "push refused: " + c.name() + " carries a secret gitleaks found; remove it from history" + indented(findings.Fingerprints)
 	}
