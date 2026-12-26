@@ -84,13 +84,13 @@ func (s *server) sync() {
 	}
 }
 
-// push pushes refspec as a worker does to the Bash server.
-func (s *server) push(refspec string) (string, error) {
+// push pushes refspec to the Bash server with actor's key.
+func (s *server) push(actor, refspec string) (string, error) {
 	s.t.Helper()
 	shim := filepath.Join(s.t.TempDir(), "ssh")
 	relaytest.WriteScript(s.t, shim, `cd "$GIT_ROOT" || exit 1
-GIT_ACTOR=worker-1 SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(s.t, "git-serve")+`'`)
-	cmd := exec.Command("git", "push", "worker-1@server:Medprev/app.git", refspec)
+GIT_ACTOR=`+actor+` SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(s.t, "git-serve")+`'`)
+	cmd := exec.Command("git", "push", actor+"@server:Medprev/app.git", refspec)
 	cmd.Dir = s.u.work.Dir
 	cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
 	out, err := cmd.CombinedOutput()
@@ -410,7 +410,7 @@ func TestSwitchOffRetiresThePublishQueue(t *testing.T) {
 
 	// A branch below the old one's name, which its queue entry would block.
 	sub := s.commit(main, "sub", map[string]string{"a": "3"})
-	if out, err := s.push(sub + ":refs/heads/topic/sub"); err != nil || !strings.Contains(out, "publishing topic/sub") {
+	if out, err := s.push("worker-1", sub+":refs/heads/topic/sub"); err != nil || !strings.Contains(out, "publishing topic/sub") {
 		t.Fatalf("push = %v: %s", err, out)
 	}
 	s.publish()
@@ -418,6 +418,33 @@ func TestSwitchOffRetiresThePublishQueue(t *testing.T) {
 	want := map[string]string{"refs/heads/main": main, "refs/heads/agents/topic/sub": sub}
 	if got := refsIn(t, s.u.dir); !maps.Equal(got, want) {
 		t.Errorf("the upstream has %v, want %v", got, want)
+	}
+}
+
+// A branch of the server's called agents/x is agents/agents/x on GitHub.
+func TestSwitchKeepsABranchNamedAsAWorkersOnGitHub(t *testing.T) {
+	t.Parallel()
+	for upstream, held := range map[string]bool{"refs/heads/agents/work": false, "refs/heads/agents/agents/work": true} {
+		t.Run(upstream, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", nil)
+			s.u.push(t, main+":refs/heads/main", main+":"+upstream)
+			s.sync()
+			if out, err := s.push("user-1", main+":refs/heads/agents/work"); err != nil {
+				t.Fatalf("push: %v: %s", err, out)
+			}
+
+			s.switchOn()
+
+			want := map[string]string{"refs/legacy/heads/agents/work": main}
+			if held {
+				want = map[string]string{}
+			}
+			if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, want) {
+				t.Errorf("refs/legacy = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -631,14 +658,14 @@ func TestSwitchOffRestoresBash(t *testing.T) {
 
 	worker := s.commit(main, "worker", map[string]string{"a": "2"})
 
-	out, err := s.push(worker + ":refs/heads/x")
+	out, err := s.push("worker-1", worker+":refs/heads/x")
 	if err != nil || !strings.Contains(out, "publishing x to GitHub as agents/x") {
 		t.Fatalf("push = %v: %s", err, out)
 	}
 	if got := refsIn(t, s.r.Path(), "refs/vetted"); got["refs/vetted/heads/x"] != worker {
 		t.Errorf("post-receive recorded %v", got)
 	}
-	if out, err := s.push("+" + worker + ":refs/heads/main"); err == nil || !strings.Contains(out, "main belongs to GitHub") {
+	if out, err := s.push("worker-1", "+"+worker+":refs/heads/main"); err == nil || !strings.Contains(out, "main belongs to GitHub") {
 		t.Errorf("push to a branch of the upstream's = %v: %s", err, out)
 	}
 }

@@ -43,15 +43,12 @@ func ViewOf(s Snapshot) View {
 
 // Holds reports whether the upstream has object by the name it knows ref by, ref
 // being a branch, tag or Dolt ref of the Bash server's, or a tip it had queued to
-// publish. The upstream has a worker's branch N as agents/N.
+// publish. The upstream has a worker's branch N as agents/N, whatever N is called.
 func (s Snapshot) Holds(ref, object string) bool {
 	if name, queued := strings.CutPrefix(ref, queuedPrefix); queued {
 		return s.Agents[name] == object
 	}
 	if name, branch := strings.CutPrefix(ref, branchPrefix); branch {
-		if worker, ok := strings.CutPrefix(ref, agentBranchPrefix); ok {
-			return s.Agents[worker] == object
-		}
 		return s.Heads[name] == object || s.Agents[name] == object
 	}
 	if name, tag := strings.CutPrefix(ref, tagPrefix); tag {
