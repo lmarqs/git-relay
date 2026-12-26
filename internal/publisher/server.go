@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/lmarqs/worker/internal/relay"
@@ -34,8 +35,10 @@ const (
 	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
 	// hangs before it gives up.
 	maxTokenWait = 20 * time.Second
-	// Publishes under way at once, and token requests apart from them.
+	// Publishes under way at once, and token requests apart from them; of each,
+	// maxHeld are read at once, those that wait included.
 	maxConcurrent = 4
+	maxHeld       = 16
 	busy          = "the publisher is busy"
 )
 
@@ -175,12 +178,20 @@ func (s *Server) handler(gitDir string) http.Handler {
 	p := pusher{root: s.Root, gitDir: gitDir, token: s.PushToken, protocols: s.Protocols}
 	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+publishPath, func(w http.ResponseWriter, r *http.Request) {
+	handle := func(path string, serve http.HandlerFunc) {
+		mux.Handle("POST "+path, holding(make(slots, maxHeld), serve))
+	}
+	handle(publishPath, func(w http.ResponseWriter, r *http.Request) {
 		var request publishRequest
 		if !decode(w, r, &request) {
 			return
 		}
 		session := Session{Repo: request.Repo, URL: request.URL, Quarantine: request.Quarantine}
+		// Before waiting: a list too long is not worth holding.
+		if err := checkCount(request.Publications); err != nil {
+			reply(w, report(session.Repo, refused(err.Error())))
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.publishTimeout, pushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
@@ -192,7 +203,7 @@ func (s *Server) handler(gitDir string) http.Handler {
 		}
 		reply(w, report(session.Repo, outcome))
 	})
-	mux.HandleFunc("POST "+readTokenPath, func(w http.ResponseWriter, r *http.Request) {
+	handle(readTokenPath, func(w http.ResponseWriter, r *http.Request) {
 		var request tokenRequest
 		if !decode(w, r, &request) {
 			return
@@ -220,7 +231,37 @@ func (s *Server) handler(gitDir string) http.Handler {
 	return mux
 }
 
-// slots bounds the work of one kind under way.
+// holding answers busy, reading nothing of the body, to a request beyond those
+// that held has room for.
+func holding(held slots, serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case held <- struct{}{}:
+		default:
+			log.Printf("%s: too many requests at once", r.URL.Path)
+			turnAway(w, r)
+			return
+		}
+		defer func() { <-held }()
+		serve(w, r)
+	}
+}
+
+// turnAway answers busy at once, then takes the body off the client's hands: a
+// client still writing would see a broken pipe in place of the answer.
+func turnAway(w http.ResponseWriter, r *http.Request) {
+	controller := http.NewResponseController(w)
+	// Failures from here on mean the client is gone.
+	controller.EnableFullDuplex()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(busy)))
+	w.WriteHeader(http.StatusServiceUnavailable)
+	io.WriteString(w, busy)
+	controller.Flush()
+	io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBody))
+}
+
+// slots bounds the requests of one kind at one stage.
 type slots chan struct{}
 
 // run runs work once a slot is free, and reports false if ctx ends first.

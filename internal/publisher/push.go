@@ -112,8 +112,8 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 // vet refuses what must not reach the upstream, and returns the two object
 // directories the session lends. It trusts nothing of s and pubs.
 func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects string, err error) {
-	if len(pubs) == 0 || len(pubs) > maxPublications {
-		return "", "", fmt.Errorf("a push publishes 1 to %d refs, not %d", maxPublications, len(pubs))
+	if err := checkCount(pubs); err != nil {
+		return "", "", err
 	}
 	listed := map[string]bool{}
 	for _, pub := range pubs {
@@ -145,6 +145,13 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 		return "", "", err
 	}
 	return quarantine, objects, nil
+}
+
+func checkCount(pubs []relay.Publication) error {
+	if len(pubs) == 0 || len(pubs) > maxPublications {
+		return fmt.Errorf("a push publishes 1 to %d refs, not %d", maxPublications, len(pubs))
+	}
+	return nil
 }
 
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
