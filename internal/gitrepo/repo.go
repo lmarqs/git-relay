@@ -47,8 +47,9 @@ func repoAt(dir string) *Repo {
 	}
 }
 
-// Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO with
-// an optional .git, stands for. GitHub's names ignore case, so it does too.
+// Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO,
+// stands for: a name ending in .git is that of another repository. GitHub's names
+// ignore case, so it does too.
 func Find(root, name string) (*Repo, error) {
 	if repos := FindAll(root, name); len(repos) > 0 {
 		return repos[0], nil
@@ -59,7 +60,7 @@ func Find(root, name string) (*Repo, error) {
 // FindAll returns every repository that name stands for in any case, the one
 // Find returns first.
 func FindAll(root, name string) []*Repo {
-	owner, repo, _ := strings.Cut(strings.TrimSuffix(name, ".git"), "/")
+	owner, repo, _ := strings.Cut(name, "/")
 	if !named(owner, repo) {
 		return nil
 	}

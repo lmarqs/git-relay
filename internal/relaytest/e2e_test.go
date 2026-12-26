@@ -1102,7 +1102,7 @@ func TestServeRefreshesBeforeUploadPack(t *testing.T) {
 		added := s.upstreamCommit(path)
 		command := "git-upload-pack '" + path + "'"
 		got := s.serve(command, s.fakeShell())
-		if got.exit != 0 || got.shell() != ran(command) || got.stderr != "" {
+		if got.exit != 0 || got.shell() != ran("git-upload-pack 'o/r.git'") || got.stderr != "" {
 			t.Errorf("%s = %+v", command, got)
 		}
 		if main := objectAt(t, s.repo, "refs/heads/main"); main != added {
@@ -2170,6 +2170,71 @@ func TestPushPublishesNothingItHasNoRoomFor(t *testing.T) {
 	}
 	if got := objectAt(t, s.upstream, "refs/heads/agents"); got != "" {
 		t.Errorf("the upstream got %s", got)
+	}
+}
+
+// OWNER/REPO means the directory OWNER/REPO.git: o/local and o/local.git are two
+// repositories, and a client's path loses one .git at most.
+func TestOneNameOneDirectory(t *testing.T) {
+	t.Parallel()
+	for name, switched := range map[string]string{"the shorter switched": "o/local", "the longer switched": "o/local.git"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			dirs := map[string]string{
+				"o/local":     filepath.Join(s.root, "o", "local.git"),
+				"o/local.git": filepath.Join(s.root, "o", "local.git.git"),
+			}
+			for _, dir := range dirs {
+				relaytest.NewBare(t, dir)
+			}
+			if got := s.relay("switch", switched, "on"); got.exit != 0 || got.stdout != switched+" is switched to git-relay\n" {
+				t.Fatalf("switch %s on = %+v", switched, got)
+			}
+			c := s.clone("user-1")
+			head := c.commit("work", "work\n")
+
+			for repo, dir := range dirs {
+				branch := "for-" + filepath.Base(dir)
+				address := "user-1@relay:" + repo + ".git"
+				c.git("push", "-q", address, "HEAD:refs/heads/"+branch)
+				if got := objectAt(t, dir, "refs/heads/"+branch); got != head {
+					t.Errorf("a push to %s left %s without it", address, dir)
+				}
+				if got, want := c.git("ls-remote", address), head+"\trefs/heads/"+branch; got != want {
+					t.Errorf("ls-remote %s = %q, want %q", address, got, want)
+				}
+				if relayed := strings.Contains(relaytest.Git(t, dir, "config", "--list"), "relay.enabled=true"); relayed != (repo == switched) {
+					t.Errorf("%s is switched: %v", dir, relayed)
+				}
+				if got := s.relay("sync", repo); got.exit != 0 {
+					t.Errorf("sync %s = %+v", repo, got)
+				}
+				status := s.relay("status", repo)
+				if (status.exit == 0) != (repo == switched) {
+					t.Errorf("status %s = %+v", repo, status)
+				}
+				if got := s.relay("policy", repo, "--add", "refs/dolt/"+filepath.Base(dir)); got.exit != 0 {
+					t.Errorf("policy %s = %+v", repo, got)
+				}
+				if got := relaytest.Git(t, dir, "config", "--file", "publish-policy", "--get-all", "worker.publishRef"); got != "refs/dolt/"+filepath.Base(dir) {
+					t.Errorf("%s has the policy %q", dir, got)
+				}
+			}
+		})
+	}
+}
+
+// Git reads a path without .git as the directory of that name before the .git one.
+func TestServeGivesGitTheDirectoryItChecked(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.NewBare(t, filepath.Join(s.root, "o", "r"))
+
+	got := s.clone("worker-1").git("ls-remote", "worker-1@relay:o/r", "refs/heads/main")
+
+	if want := objectAt(t, s.upstream, "refs/heads/main") + "\trefs/heads/main"; got != want {
+		t.Errorf("ls-remote o/r = %q, want the switched repository's %q", got, want)
 	}
 }
 

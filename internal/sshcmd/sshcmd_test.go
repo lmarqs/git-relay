@@ -107,7 +107,7 @@ func TestGitShellAgreesOnWhatIsAPath(t *testing.T) {
 	}
 }
 
-// Exec and Shell replace the process, so the test binary stands in as the
+// Exec replaces the process, so the test binary stands in as the
 // process to be replaced: TestMain makes the call this variable names.
 const helperVariable = "SSHCMD_TEST_CALL"
 
@@ -129,10 +129,7 @@ func replaceThisProcess(call string, args []string) error {
 		}
 		lock = f
 	}
-	if call == "exec" {
-		return sshcmd.Exec(args[0], args[1], lock)
-	}
-	return sshcmd.Shell(args[0], lock)
+	return sshcmd.Exec(args[0], args[1], lock)
 }
 
 // fakeShell reports how it was run, and writes to the descriptor it was told of.
@@ -171,40 +168,26 @@ func TestExec(t *testing.T) {
 	}
 }
 
-func TestShell(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	shell := filepath.Join(dir, "shell")
-	relaytest.WriteScript(t, shell, fakeShell)
-	// The descriptor a caller's environment names is not one of this process's.
-	env := []string{"GIT_SHELL=" + shell, "GIT_RELAY_LOCK_FD=1"}
-
-	out, err := replaced(t, "shell", env, "git-upload-pack 'x'")
-	if want := "args=2\narg=-c\narg=git-upload-pack 'x'\nlock=unset\n"; err != nil || out != want {
-		t.Errorf("with a command git-shell got %q, %v; want %q", out, err, want)
-	}
-	out, err = replaced(t, "shell", env, "")
-	if want := "args=0\nlock=unset\n"; err != nil || out != want {
-		t.Errorf("without a command git-shell got %q, %v; want %q", out, err, want)
-	}
-}
-
-func TestShellIsGitShellFromPath(t *testing.T) {
+func TestExecWithoutALock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	relaytest.WriteScript(t, filepath.Join(dir, "git-shell"), fakeShell)
+	// git-shell is the one on PATH, and the descriptor a caller's environment names
+	// is not one of this process's.
+	env := []string{"PATH=" + dir, "GIT_RELAY_LOCK_FD=1"}
 
-	out, err := replaced(t, "shell", []string{"PATH=" + dir}, "")
-	if want := "args=0\nlock=unset\n"; err != nil || out != want {
-		t.Errorf("git-shell on PATH got %q, %v; want %q", out, err, want)
+	out, err := replaced(t, "exec", env, "git-upload-pack", "x")
+
+	if want := "args=2\narg=-c\narg=git-upload-pack 'x'\nlock=unset\n"; err != nil || out != want {
+		t.Errorf("git-shell got %q, %v; want %q", out, err, want)
 	}
 }
 
-func TestShellReportsAMissingGitShell(t *testing.T) {
+func TestExecReportsAMissingGitShell(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "git-shell")
-	out, err := replaced(t, "shell", []string{"GIT_SHELL=" + missing}, "")
+	out, err := replaced(t, "exec", []string{"GIT_SHELL=" + missing}, "git-upload-pack", "x")
 	if err == nil || !strings.Contains(out, missing) {
-		t.Errorf("Shell = %q, %v; want an error naming %s", out, err, missing)
+		t.Errorf("Exec = %q, %v; want an error naming %s", out, err, missing)
 	}
 }

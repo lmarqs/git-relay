@@ -92,15 +92,13 @@ func serve(ctx context.Context, s settings) int {
 		if err := setRequestConfig(ctx, s, service, repo); err != nil {
 			return err
 		}
-		// git-shell opens a relative path from where it runs, and so was it checked.
+		// git-shell opens a relative path from where it runs.
 		if err := os.Chdir(s.root); err != nil {
 			return err
 		}
-		// GitHub's names ignore case: git-shell is given the repo's own.
-		if found != name {
-			return sshcmd.Exec(service, found+".git", lockFile)
-		}
-		return sshcmd.Shell(command, lockFile)
+		// The directory that was checked, not the client's spelling of it, which
+		// Git could read as another.
+		return sshcmd.Exec(service, found+".git", lockFile)
 	})
 }
 
@@ -246,6 +244,8 @@ func opensSwitched(ctx context.Context, root, path, name string, plain bool) (bo
 			return false, err
 		}
 		repos = append(repos, repo)
+		// Git opens the first of them and no other.
+		break
 	}
 	for _, repo := range repos {
 		if relayed, err := repo.Relayed(ctx); relayed || err != nil {
@@ -256,7 +256,8 @@ func opensSwitched(ctx context.Context, root, path, name string, plain bool) (bo
 }
 
 // opened returns the directories with a HEAD that git-shell, run in root, may
-// open for path. known is false for a home directory that cannot be looked up.
+// open for path, in the order it tries them. known is false for a home directory
+// that cannot be looked up.
 func opened(root, path string) (dirs []string, known bool) {
 	// What follows is how git's enter_repo reads a path.
 	for len(path) > 1 && strings.HasSuffix(path, "/") {

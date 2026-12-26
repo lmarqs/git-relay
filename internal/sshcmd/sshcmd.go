@@ -52,23 +52,14 @@ func Parse(command string) (service, repo string, err error) {
 }
 
 // Exec replaces this process with git-shell running service on repoPath, which
-// holds no quote. See Shell for lock.
+// holds no quote. With a lock, git-shell inherits it and finds its descriptor in
+// GIT_RELAY_LOCK_FD. It returns only on failure.
 func Exec(service, repoPath string, lock *os.File) error {
-	return Shell(service+" '"+repoPath+"'", lock)
-}
-
-// Shell replaces this process with git-shell running command, or an interactive
-// git-shell when command is "". With a lock, git-shell inherits it and finds its
-// descriptor in GIT_RELAY_LOCK_FD. It returns only on failure.
-func Shell(command string, lock *os.File) error {
 	path, err := exec.LookPath(cmp.Or(os.Getenv("GIT_SHELL"), "git-shell"))
 	if err != nil {
 		return err
 	}
-	args := []string{path}
-	if command != "" {
-		args = append(args, "-c", command)
-	}
+	args := []string{path, "-c", service + " '" + repoPath + "'"}
 	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		return strings.HasPrefix(variable, lockVariable+"=")
 	})

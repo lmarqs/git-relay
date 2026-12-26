@@ -41,10 +41,9 @@ func TestFind(t *testing.T) {
 	}
 
 	found := map[string]string{
-		"medprev/app":     app,
-		"medprev/app.git": app,
-		"MEDPREV/APP":     app,
-		"linked/tool":     filepath.Join(root, "linked", "tool.git"),
+		"medprev/app": app,
+		"MEDPREV/APP": app,
+		"linked/tool": filepath.Join(root, "linked", "tool.git"),
 	}
 	for name, path := range found {
 		r, err := Find(root, name)
@@ -59,7 +58,7 @@ func TestFind(t *testing.T) {
 
 	missing := []string{
 		"../x", "a/../b", "missing/app", "Medprev/missing", "app", "a/b/c", "",
-		"Medprev/app/", "/Medprev/app", "Medprev/app..git", "Medprev/file", "-Medprev/app",
+		"Medprev/app/", "/Medprev/app", "Medprev/app..git", "Medprev/app.git", "Medprev/file", "-Medprev/app",
 	}
 	for _, name := range missing {
 		if r, err := Find(root, name); !errors.Is(err, ErrNotFound) {
