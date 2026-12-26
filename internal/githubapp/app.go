@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -98,14 +99,19 @@ func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
 }
 
 // PushToken returns a new token that writes to the repository at url, or "" when
-// url is not on github.com. A push to github.com needs one.
+// url is not on github.com. A push to github.com needs one, so an address there
+// that no token can be minted for is refused.
 func (a *App) PushToken(ctx context.Context, url string) (string, error) {
-	repo, ok := parseRepository(url)
-	if !ok {
+	if !mayBeGitHub(url) {
 		return "", nil
 	}
 	if a.key == nil {
 		return "", refusal("no GitHub App on this server")
+	}
+	repo, ok := parseRepository(url)
+	if !ok {
+		// url is not quoted: it may hold a password.
+		return "", refusal("unsupported GitHub address: use https://github.com/<owner>/<repo>")
 	}
 	jwt, err := a.jwt()
 	if err != nil {
@@ -116,6 +122,16 @@ func (a *App) PushToken(ctx context.Context, url string) (string, error) {
 		return "", refusal(fmt.Sprintf("the GitHub App is not installed on %s/%s", repo.owner, repo.name))
 	}
 	return token, err
+}
+
+// mayBeGitHub reports whether address leads to github.com, or cannot be read to
+// tell. It decides what needs a token; parseRepository alone, what gets one.
+func mayBeGitHub(address string) bool {
+	parsed, err := url.Parse(address)
+	if err != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), "github.com")
 }
 
 type repository struct{ owner, name string }

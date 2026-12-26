@@ -230,16 +230,26 @@ func TestTokens(t *testing.T) {
 	}
 }
 
-func TestOtherHostsGetNoToken(t *testing.T) {
-	f, app := newFake(t)
-	for _, url := range []string{
+// Addresses no token is minted for, by where they lead.
+var (
+	otherHosts = []string{
 		"https://github.com.evil.test/a/b",
+		"https://github.com@evil.test/a/b",
+		"https://api.github.com/a/b",
+		"https://gitlab.com/a/b",
+		"file:///srv/x.git",
+		"",
+	}
+	// On github.com, or unreadable so that they could be.
+	unsupportedGitHub = []string{
+		"https://github.com/o/r.git/",
+		"https://github.com:443/o/r.git",
+		"https://GitHub.com./a/b",
 		"http://github.com/a/b",
 		"https://u:p@github.com/a/b",
 		"https://github.com:8443/a/b",
-		"file:///srv/x.git",
-		"git@github.com:a/b.git",
 		"ssh://git@github.com/a/b",
+		"https://github.com",
 		"https://github.com/a",
 		"https://github.com/a/b/c",
 		"https://github.com/a/b/",
@@ -251,22 +261,48 @@ func TestOtherHostsGetNoToken(t *testing.T) {
 		"https://github.com/a/b%2Fc",
 		"https://github.com/a/b?x=1",
 		"https://github.com/a/b#x",
+		"git@github.com:a/b.git",
 		"https://github.com/a/b\n",
-		"https://gitlab.com/a/b",
-		"",
-	} {
-		for name, get := range methods(app) {
-			token, err := get(context.Background(), url)
-			if token != "" || err != nil {
-				t.Errorf("%s(%q) = %q, %v; want no token", name, url, token, err)
-			}
-		}
+		"https://u:p@github.com:port/a/b",
+		"https://github%2ecom/a/b",
 	}
-	if got := f.seen(); len(got) != 0 {
-		t.Errorf("asked the API: %q", got)
+)
+
+// Only the exact address of a repository gets a token, but every push to
+// github.com needs one.
+func TestAddressesThatGetNoToken(t *testing.T) {
+	const unsupported = "unsupported GitHub address: use https://github.com/<owner>/<repo>"
+	for name, c := range map[string]struct {
+		installed bool
+		refusal   string
+	}{
+		"with an App":    {true, unsupported},
+		"without an App": {false, "no GitHub App on this server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, app := newFake(t)
+			if !c.installed {
+				app.id, app.key = "", nil
+			}
+			for _, url := range slices.Concat(otherHosts, unsupportedGitHub) {
+				mustToken(t, app.ReadToken, url, "")
+			}
+			for _, url := range otherHosts {
+				mustToken(t, app.PushToken, url, "")
+			}
+			for _, url := range unsupportedGitHub {
+				token, err := app.PushToken(context.Background(), url)
+				// The message is fixed: an address may hold a password.
+				if token != "" || err == nil || err.Error() != c.refusal || !refused(err) {
+					t.Errorf("PushToken(%q) = %q, %v, want the refusal %q", url, token, err, c.refusal)
+				}
+			}
+			if got := f.seen(); len(got) != 0 {
+				t.Errorf("asked the API: %q", got)
+			}
+		})
 	}
 }
-
 func TestNotInstalled(t *testing.T) {
 	f, app := newFake(t)
 	f.answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })

@@ -2,6 +2,9 @@ package publisher
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lmarqs/worker/internal/githubapp"
@@ -50,5 +53,48 @@ func TestPublishWithoutAnApp(t *testing.T) {
 	}
 	if requested, authorized := asked("git.example.test"); !requested || authorized {
 		t.Errorf("git.example.test: asked = %t, with a credential = %t", requested, authorized)
+	}
+}
+
+// A github.com address no token is minted for is not tried either.
+func TestPublishToAnUnsupportedGitHubAddress(t *testing.T) {
+	f := newFixture(t)
+	w := serveUpstream(f, "")
+	var minted atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { minted.Add(1) }))
+	t.Cleanup(api.Close)
+	tip := f.quarantined("tip", f.shared("base"))
+	for name, c := range map[string]struct {
+		id     string
+		key    []byte
+		detail string
+	}{
+		"with an App":    {"12345", []byte("never read"), "unsupported GitHub address: use https://github.com/<owner>/<repo>"},
+		"without an App": {"", nil, "no GitHub App on this server"},
+	} {
+		app, err := githubapp.New(c.id, c.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.API = api.URL
+		p := f.pusher()
+		p.protocols = ""
+		p.token = app.PushToken
+		p.extraEnv = []string{"https_proxy=" + w.proxy, "GIT_SSL_NO_VERIFY=true"}
+		for _, url := range []string{"https://github.com/o/r.git/", "https://github.com:443/o/r.git"} {
+			session := f.session()
+			session.URL = url
+
+			got := outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}}))
+
+			if want := (relay.Outcome{Result: relay.Refused, Detail: c.detail}); got != want {
+				t.Errorf("%s, %s: outcome = %+v, want %+v", name, url, got, want)
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.requested) != 0 || minted.Load() != 0 {
+		t.Errorf("asked the upstream as %v and the API %d times", w.requested, minted.Load())
 	}
 }
