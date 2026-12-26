@@ -1,0 +1,171 @@
+package publisher
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lmarqs/worker/internal/relay"
+)
+
+// fixture is a relay repository inside the git root, the upstream it publishes
+// to outside of it, and the quarantine a push under way leaves its objects in.
+type fixture struct {
+	t                                                   *testing.T
+	base, root, relayRepo, upstream, quarantine, gitDir string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	base := t.TempDir()
+	f := &fixture{
+		t:        t,
+		base:     base,
+		root:     filepath.Join(base, "git"),
+		upstream: filepath.Join(base, "o", "r.git"),
+		gitDir:   filepath.Join(base, "publisher.git"),
+	}
+	f.relayRepo = filepath.Join(f.root, "Owner", "Repo.git")
+	f.quarantine = filepath.Join(f.relayRepo, "objects", "incoming-test")
+	f.initBare(f.relayRepo)
+	f.initBare(f.upstream)
+	f.mkdir(f.quarantine)
+	if err := initRepo(context.Background(), f.gitDir); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) mkdir(dir string) {
+	f.t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// run is a fixture's git command: no one's configuration, and fixed dates so
+// that the same commit made in two repositories has one ID.
+func (f *fixture) run(env []string, stdin string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Env = append([]string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + f.base, "LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.test", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z",
+		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.test", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
+	}, env...)
+	cmd.Stdin = strings.NewReader(stdin)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		f.t.Fatalf("git %q: %v\n%s", args, err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (f *fixture) git(repo string, args ...string) string {
+	f.t.Helper()
+	return f.run(nil, "", append([]string{"--git-dir=" + repo}, args...)...)
+}
+
+func (f *fixture) initBare(dir string) {
+	f.t.Helper()
+	f.run(nil, "", "init", "--bare", "--quiet", "--template=", dir)
+}
+
+func (f *fixture) commit(repo string, env []string, message string, parents []string) string {
+	f.t.Helper()
+	gitDir := "--git-dir=" + repo
+	blob := f.run(env, message, gitDir, "hash-object", "-w", "--stdin")
+	tree := f.run(env, "100644 blob "+blob+"\tfile\n", gitDir, "mktree")
+	args := []string{gitDir, "commit-tree", tree, "-m", message}
+	for _, parent := range parents {
+		args = append(args, "-p", parent)
+	}
+	return f.run(env, "", args...)
+}
+
+// quarantined makes a commit whose objects only the quarantine holds.
+func (f *fixture) quarantined(message string, parents ...string) string {
+	f.t.Helper()
+	return f.commit(f.relayRepo, []string{
+		"GIT_OBJECT_DIRECTORY=" + f.quarantine,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(f.relayRepo, "objects"),
+	}, message, parents)
+}
+
+// shared makes a commit that the upstream and the relay repository both hold.
+func (f *fixture) shared(message string, parents ...string) string {
+	f.t.Helper()
+	f.commit(f.upstream, nil, message, parents)
+	return f.commit(f.relayRepo, nil, message, parents)
+}
+
+func (f *fixture) setRef(ref, object string) {
+	f.t.Helper()
+	f.git(f.upstream, "update-ref", ref, object)
+}
+
+// ref is where the upstream has ref, "" when it does not.
+func (f *fixture) ref(ref string) string {
+	f.t.Helper()
+	return f.git(f.upstream, "for-each-ref", "--format=%(objectname)", ref)
+}
+
+func (f *fixture) refs() string {
+	f.t.Helper()
+	return f.git(f.upstream, "for-each-ref")
+}
+
+// hook installs a shell script as a hook of the repository repo.
+func (f *fixture) hook(repo, name, script string) {
+	f.t.Helper()
+	f.writeScript(filepath.Join(repo, "hooks", name), script)
+}
+
+func (f *fixture) writeScript(path, script string) {
+	f.t.Helper()
+	f.mkdir(filepath.Dir(path))
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// moveDuringPush makes the upstream move ref after it advertised its refs.
+func (f *fixture) moveDuringPush(ref, object string) {
+	f.t.Helper()
+	f.hook(f.upstream, "pre-receive",
+		"env -u GIT_QUARANTINE_PATH -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES git update-ref "+ref+" "+object)
+}
+
+func (f *fixture) session() Session {
+	return Session{Repo: f.relayRepo, URL: "file://" + f.upstream, Quarantine: f.quarantine}
+}
+
+func (f *fixture) pusher() pusher {
+	return pusher{root: f.root, gitDir: f.gitDir, token: fixedToken(""), protocols: "https:file"}
+}
+
+func (f *fixture) publish(pubs ...relay.Publication) relay.Outcome {
+	f.t.Helper()
+	return f.pusher().publish(context.Background(), f.session(), pubs)
+}
+
+// fixedToken answers every URL with token.
+func fixedToken(token string) Token {
+	return func(context.Context, string) (string, error) { return token, nil }
+}
+
+func wantResult(t *testing.T, got relay.Outcome, want relay.Result) {
+	t.Helper()
+	if got.Result != want {
+		t.Fatalf("result = %d, want %d; detail: %s", got.Result, want, got.Detail)
+	}
+	if want != relay.Accepted && got.Detail == "" {
+		t.Error("no detail says why")
+	}
+}
