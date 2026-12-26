@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/lmarqs/worker/internal/gitrepo"
 	"github.com/lmarqs/worker/internal/publisher"
@@ -20,16 +18,9 @@ import (
 	"github.com/lmarqs/worker/internal/sshcmd"
 )
 
-// lockWait is a variable so that a test need not wait that long.
-var lockWait = 150 * time.Second
-
 // plainName is a repository path serve reads by itself. A request that opens a
 // switched repository must name it so.
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
-
-// errSwitchedOff says that a repository went back to the Bash server while this
-// process waited for its lock.
-var errSwitchedOff = errors.New("the repository is no longer switched to git-relay")
 
 // serve is the forced command of every authorized key. A request that opens no
 // repository switched to git-relay is the Bash server's. Of the others it passes
@@ -41,7 +32,13 @@ func serve(ctx context.Context, s settings) int {
 	// The interactive login, other commands and what git-shell refuses as
 	// unquoted open no repository.
 	if err != nil {
-		return delegate(ctx, s)
+		return delegate(ctx, s, nil)
+	}
+	// Before the first setting is read, and until the request ends.
+	held, err := shareSettings(ctx, s)
+	if err != nil {
+		say("git-serve: %v", err)
+		return 1
 	}
 
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
@@ -52,7 +49,7 @@ func serve(ctx context.Context, s settings) int {
 		return 1
 	}
 	if !switched {
-		return delegate(ctx, s)
+		return delegate(ctx, s, held)
 	}
 
 	if !plain {
@@ -83,9 +80,6 @@ func serve(ctx context.Context, s settings) int {
 		}
 	}
 	lockFile, err := refresh(ctx, s, repo)
-	if errors.Is(err, errSwitchedOff) {
-		return delegate(ctx, s)
-	}
 	if err != nil {
 		verb := "fetch refused"
 		if strings.HasSuffix(service, "receive-pack") {
@@ -94,7 +88,7 @@ func serve(ctx context.Context, s settings) int {
 		say("%s: %s: %s", verb, found, refreshFailure(err))
 		return 1
 	}
-	return handOver(ctx, func() error {
+	return handOver(ctx, held, func() error {
 		if err := setRequestConfig(ctx, s, service, repo); err != nil {
 			return err
 		}
@@ -112,19 +106,27 @@ func serve(ctx context.Context, s settings) int {
 
 // delegate replaces this process with the Bash server's git-serve, which finds
 // the command, the environment and the directory as sshd left them.
-func delegate(ctx context.Context, s settings) int {
-	return handOver(ctx, func() error {
+func delegate(ctx context.Context, s settings, held *os.File) int {
+	return handOver(ctx, held, func() error {
 		err := syscall.Exec(s.serveBash, []string{s.serveBash}, os.Environ())
 		return fmt.Errorf("run %s: %w", s.serveBash, err)
 	})
 }
 
 // handOver replaces this process with git-shell, as replace does, unless it was
-// told to stop.
-func handOver(ctx context.Context, replace func() error) int {
+// told to stop. The program it becomes keeps the settings lock of held, if any.
+func handOver(ctx context.Context, held *os.File, replace func() error) int {
 	if err := ctx.Err(); err != nil {
 		say("git-serve: %v", err)
 		return 1
+	}
+	if held != nil {
+		// The duplicate, unlike held's own descriptor, outlives exec. It is made
+		// this late so that the refresh's auto gc, detached, does not hold the lock.
+		if _, err := syscall.Dup(int(held.Fd())); err != nil {
+			say("git-serve: pass on %s: %v", held.Name(), err)
+			return 1
+		}
 	}
 	say("git-serve: %v", replace())
 	return 1
@@ -315,12 +317,6 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, err
 		}
 		return nil, err
 	}
-	// A switch holds the lock too: what was switched may no longer be, and the
-	// Bash server's repository must not be refreshed.
-	if relayed, err := repo.Relayed(ctx); err != nil || !relayed {
-		file.Close()
-		return nil, cmp.Or(err, errSwitchedOff)
-	}
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
 	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadToken))
@@ -333,20 +329,6 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, err
 			fullName(repo), branch)
 	}
 	return file, nil
-}
-
-// lock waits for the repository's lock until ctx ends, so that a signal does not
-// leave the process waiting. The caller then exits, which gives up a lock that
-// comes later.
-func lock(ctx context.Context, file *os.File) error {
-	locked := make(chan error, 1)
-	go func(wait time.Duration) { locked <- gitrepo.Lock(file, wait) }(lockWait)
-	select {
-	case err := <-locked:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func refreshFailure(err error) string {

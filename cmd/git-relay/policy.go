@@ -1,6 +1,10 @@
 package main
 
-import "github.com/lmarqs/worker/internal/gitrepo"
+import (
+	"context"
+
+	"github.com/lmarqs/worker/internal/gitrepo"
+)
 
 // policyFlags reads --add PATTERN and --remove PATTERN pairs.
 func policyFlags(args []string) (add, remove []string, ok bool) {
@@ -21,7 +25,14 @@ func policyFlags(args []string) (add, remove []string, ok bool) {
 }
 
 // editPolicy adds and removes publish patterns, all of them or none.
-func editPolicy(s settings, name string, add, remove []string) int {
+func editPolicy(ctx context.Context, s settings, name string, add, remove []string) int {
+	held, err := changeSettings(ctx, s)
+	if err != nil {
+		say("git-relay policy: %s: %s", name, oneLine(err))
+		return 1
+	}
+	defer held.Close()
+
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
 		err = repo.EditPolicy(add, remove)

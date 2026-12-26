@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// ErrLocked says that the repository's lock did not come free in time.
-var ErrLocked = errors.New("the repository is locked by another operation")
+// ErrLocked says that a lock did not come free in time.
+var ErrLocked = errors.New("locked by another operation")
 
 const lockPoll = 50 * time.Millisecond
 
@@ -18,6 +18,23 @@ const lockPoll = 50 * time.Millisecond
 // Bash scripts lock. Closing it releases the lock.
 func (r *Repo) OpenLock() (*os.File, error) {
 	return os.OpenFile(filepath.Join(r.dir, "git-sync.lock"), os.O_RDWR|os.O_CREATE, 0o644)
+}
+
+// OpenSettingsLock opens the file that stands for the lock on the settings of
+// every repository under root: held shared by whatever serves or syncs one, and
+// alone to change a setting. The Bash scripts lock the same file.
+func OpenSettingsLock(root string) (*os.File, error) {
+	// A lock needs no write access, which the publisher does not have there.
+	return os.OpenFile(filepath.Join(root, "relay-settings.lock"), os.O_RDONLY|os.O_CREATE, 0o644)
+}
+
+// Share locks f beside others that share it, waiting for as long as one holds it
+// alone.
+func Share(f *os.File) error {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		return fmt.Errorf("lock %s: %w", f.Name(), err)
+	}
+	return nil
 }
 
 // Lock locks f, waiting at most wait for whoever holds it.

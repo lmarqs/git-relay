@@ -49,7 +49,7 @@ func run(args []string) int {
 			say(usage)
 			return 2
 		}
-		start = func(_ context.Context, s settings) int { return editPolicy(s, operands[0], add, remove) }
+		start = func(ctx context.Context, s settings) int { return editPolicy(ctx, s, operands[0], add, remove) }
 	default:
 		say(usage)
 		return 2

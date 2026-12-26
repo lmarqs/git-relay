@@ -58,6 +58,27 @@ func TestRefreshClosesALockFileItCouldNotLock(t *testing.T) {
 	}
 }
 
+func TestAChangeOfSettingsGivesUp(t *testing.T) {
+	s := settings{root: t.TempDir()}
+	request, err := gitrepo.OpenSettingsLock(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer request.Close()
+	if err := gitrepo.Share(request); err != nil {
+		t.Fatal(err)
+	}
+	wait := settingsWait
+	settingsWait = 10 * time.Millisecond
+	defer func() { settingsWait = wait }()
+
+	_, err = changeSettings(context.Background(), s)
+
+	if !errors.Is(err, gitrepo.ErrLocked) || !strings.Contains(err.Error(), "nothing changed") {
+		t.Errorf("changeSettings = %v, want ErrLocked and that nothing changed", err)
+	}
+}
+
 // descriptorsOn counts this process's descriptors of the file at path.
 func descriptorsOn(t *testing.T, path string) (count int) {
 	t.Helper()

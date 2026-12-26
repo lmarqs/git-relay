@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +20,13 @@ func syncRepos(ctx context.Context, s settings, names []string) int {
 		failed = 1
 		say("git-relay sync: %s: %s", name, oneLine(err))
 	}
+
+	held, err := shareSettings(ctx, s)
+	if err != nil {
+		report(s.root, err)
+		return failed
+	}
+	defer held.Close()
 
 	if len(names) > 0 {
 		repo, err := gitrepo.Find(s.root, names[0])
@@ -59,12 +65,10 @@ func syncRepo(ctx context.Context, s settings, repo *gitrepo.Repo) error {
 	}
 	if relayed {
 		file, err := refresh(ctx, s, repo)
-		if !errors.Is(err, errSwitchedOff) {
-			if err == nil {
-				err = file.Close()
-			}
+		if err != nil {
 			return err
 		}
+		return file.Close()
 	}
 	return bashSync(ctx, s, fullName(repo))
 }

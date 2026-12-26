@@ -858,11 +858,17 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 	if err := s.lockWithin(time.Second); err != nil {
 		t.Errorf("after a fetch: %v", err)
 	}
+	if !s.changeCanStart() {
+		t.Error("after a fetch the settings lock is still held")
+	}
 
 	c.commit("work", "work\n")
 	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
 	if err := s.lockWithin(time.Second); err != nil {
 		t.Errorf("after a push: %v", err)
+	}
+	if !s.changeCanStart() {
+		t.Error("after a push the settings lock is still held")
 	}
 	if got := relaytest.Git(t, s.repo, "config", "--default", "unset", "receive.autogc"); got != "unset" {
 		t.Errorf("the repo's receive.autogc is %q, want it unset", got)
@@ -1652,6 +1658,254 @@ exit $status`)
 	return wait, "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
+// settingsLock opens the server's settings lock from outside.
+func (s *server) settingsLock() *os.File {
+	s.t.Helper()
+	f, err := gitrepo.OpenSettingsLock(s.root)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return f
+}
+
+// changeCanStart reports whether a change of settings would get the server's
+// lock, so that no request holds it.
+func (s *server) changeCanStart() bool {
+	s.t.Helper()
+	f := s.settingsLock()
+	defer f.Close()
+	err := gitrepo.Lock(f, 200*time.Millisecond)
+	if err != nil && !errors.Is(err, gitrepo.ErrLocked) {
+		s.t.Fatal(err)
+	}
+	return err == nil
+}
+
+// relayCommand is git-relay as the git user would start it.
+func (s *server) relayCommand(args ...string) (*exec.Cmd, *buffer, *buffer) {
+	cmd, stdout, stderr := s.serveCommand("")
+	cmd.Path, cmd.Args, cmd.Dir = filepath.Join(binaries, "git-relay"), append([]string{"git-relay"}, args...), s.dir
+	return cmd, stdout, stderr
+}
+
+// pausing returns a script that reports it began and then waits for the test.
+func (s *server) pausing() (script, began, release string) {
+	began, release = s.path("began"), s.path("release")
+	s.t.Cleanup(func() { touch(s.t, release) })
+	return ": > " + quote(began) + "\n" + waiting(release), began, release
+}
+
+// pausingGit puts first on PATH a git that pauses before it lists the
+// upstream's refs.
+func (s *server) pausingGit() (setting, began, release string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	pause, began, release := s.pausing()
+	relaytest.WriteScript(s.t, s.path("bin", "git"),
+		"case \"$*\" in *ls-remote*)\n"+pause+"\n;; esac\nexec "+quote(git)+` "$@"`)
+	return "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH"), began, release
+}
+
+// Each kind of request holds the settings lock from before it reads a setting
+// until it ends, across the programs it hands over to.
+func TestRequestsHoldTheSettingsLock(t *testing.T) {
+	t.Parallel()
+	type request func(s *server) (cmd *exec.Cmd, began, release string)
+	handedTo := func(variable string, command string) request {
+		return func(s *server) (*exec.Cmd, string, string) {
+			pause, began, release := s.pausing()
+			relaytest.WriteScript(s.t, s.path("next"), pause)
+			cmd, _, _ := s.serveCommand(command, variable+"="+s.path("next"))
+			return cmd, began, release
+		}
+	}
+	for name, start := range map[string]request{
+		"a fetch handed to git-shell":         handedTo("GIT_SHELL", "git-upload-pack 'o/r.git'"),
+		"a request handed to the Bash server": handedTo("GIT_SERVE_BASH", "git-upload-pack 'o/other.git'"),
+		"a push in the hook": func(s *server) (*exec.Cmd, string, string) {
+			c := s.clone("worker-1")
+			c.commit("work", "work\n")
+			pause, began, release := s.pausing()
+			s.gitleaks(pause)
+			cmd, _, _ := c.command("push", "-q", "origin", "HEAD:refs/heads/x")
+			return cmd, began, release
+		},
+		"a fetch during its refresh": func(s *server) (*exec.Cmd, string, string) {
+			path, began, release := s.pausingGit()
+			cmd, _, _ := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell(), path)
+			return cmd, began, release
+		},
+		"a sync": func(s *server) (*exec.Cmd, string, string) {
+			path, began, release := s.pausingGit()
+			cmd, _, _ := s.relayCommand("sync", "o/r")
+			cmd.Env = append(cmd.Env, path)
+			return cmd, began, release
+		},
+		"a status": func(s *server) (*exec.Cmd, string, string) {
+			path, began, release := s.pausingGit()
+			cmd, _, _ := s.relayCommand("status", "o/r")
+			cmd.Env = append(cmd.Env, path)
+			return cmd, began, release
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			cmd, began, release := start(s)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, began)
+			if s.changeCanStart() {
+				t.Error("a change could start under the request")
+			}
+			touch(t, release)
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("the request: %v", err)
+			}
+			if !s.changeCanStart() {
+				t.Error("the lock is still held after the request")
+			}
+		})
+	}
+}
+
+// A request that starts while settings change waits, then goes by the new ones.
+func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		start  func(s *server) (*exec.Cmd, *buffer)
+		change []string // git config arguments for o/r
+		want   string   // in the request's output
+	}{
+		"a fetch of a repo switched off": {func(s *server) (*exec.Cmd, *buffer) {
+			cmd, stdout, _ := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell())
+			return cmd, stdout
+		}, []string{"--unset", "relay.enabled"}, "args=0\n"},
+		"a fetch of a repo switched on": {func(s *server) (*exec.Cmd, *buffer) {
+			relaytest.Git(s.t, s.repo, "config", "--unset", "relay.enabled")
+			cmd, stdout, _ := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell())
+			return cmd, stdout
+		}, []string{"relay.enabled", "true"}, "shell -c git-upload-pack 'o/r.git'"},
+		"a sync": {func(s *server) (*exec.Cmd, *buffer) {
+			relaytest.WriteScript(s.t, s.path("sync"), `echo "git-sync $*"`)
+			cmd, stdout, _ := s.relayCommand("sync")
+			cmd.Env = append(cmd.Env, "GIT_SYNC="+s.path("sync"))
+			return cmd, stdout
+		}, []string{"--unset", "relay.enabled"}, "git-sync"},
+		"a status": {func(s *server) (*exec.Cmd, *buffer) {
+			cmd, _, stderr := s.relayCommand("status", "o/r")
+			return cmd, stderr
+		}, []string{"--unset", "relay.enabled"}, "o/r is not switched to git-relay"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			changing := s.settingsLock()
+			defer changing.Close()
+			if err := gitrepo.Lock(changing, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			cmd, output := c.start(s)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(500 * time.Millisecond)
+			if got := output.String(); got != "" {
+				t.Errorf("the request went ahead during the change: %q", got)
+			}
+			relaytest.Git(t, s.repo, append([]string{"config"}, c.change...)...)
+			if err := gitrepo.Unlock(changing); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Wait()
+			if got := output.String(); !strings.Contains(got, c.want) {
+				t.Errorf("the request said %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A change of settings waits for the requests under way.
+func TestChangesWaitForRequestsUnderWay(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"switch off": {"switch", "o/r", "off"},
+		"switch on":  {"switch", "o/bash", "on"},
+		"policy":     {"policy", "o/r", "--add", "refs/dolt/data"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			s.newBashRepo("o/bash")
+			settings := func() string {
+				var all strings.Builder
+				for _, file := range []string{"r.git/config", "bash.git/config", "r.git/publish-policy"} {
+					content, err := os.ReadFile(filepath.Join(s.root, "o", file))
+					if err != nil && !errors.Is(err, fs.ErrNotExist) {
+						t.Fatal(err)
+					}
+					all.Write(content)
+				}
+				return all.String()
+			}
+			before := settings()
+			request := s.settingsLock()
+			defer request.Close()
+			if err := gitrepo.Share(request); err != nil {
+				t.Fatal(err)
+			}
+			cmd, _, stderr := s.relayCommand(args...)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan error, 1)
+			go func() { exited <- cmd.Wait() }()
+			select {
+			case err := <-exited:
+				t.Fatalf("git-relay %q did not wait: %v: %s", args, err, stderr)
+			case <-time.After(500 * time.Millisecond):
+			}
+			if got := settings(); got != before {
+				t.Errorf("the settings changed under a request:\n%s", got)
+			}
+			if err := gitrepo.Unlock(request); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-exited; err != nil {
+				t.Fatalf("git-relay %q: %v: %s", args, err, stderr)
+			}
+			if settings() == before {
+				t.Error("nothing changed")
+			}
+		})
+	}
+}
+
+func TestServeStopsWaitingForAChangeWhenToldTo(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	changing := s.settingsLock()
+	defer changing.Close()
+	if err := gitrepo.Lock(changing, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	cmd.Process.Signal(syscall.SIGTERM)
+	cmd.Wait()
+	// Before the signal is caught, it ends the process outright.
+	if cmd.ProcessState.ExitCode() == 0 || stdout.String() != "" {
+		t.Errorf("serve ended with %v, saying %q and %q", cmd.ProcessState, stdout, stderr)
+	}
+}
+
 // What follows is how a server takes to git-relay one repo at a time.
 
 // reportingBash returns the setting that replaces git-serve-bash with a report
@@ -1797,70 +2051,6 @@ func TestServeStopsWhenItCannotHandOver(t *testing.T) {
 				t.Errorf("serve refreshed the repo: main is %q", main)
 			}
 		})
-	}
-}
-
-func TestServeDelegatesARepoSwitchedOffWhileItWaited(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	held := s.openLock()
-	defer held.Close()
-	if err := gitrepo.Lock(held, time.Second); err != nil {
-		t.Fatal(err)
-	}
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := s.path("read")
-	relaytest.WriteScript(t, s.path("bin", "git"), `case "$*" in *relay.enabled*) echo >> `+quote(read)+` ;; esac
-exec `+quote(git)+` "$@"`)
-	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell(),
-		"PATH="+s.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	// Once serve has twice found the repo switched, it can only wait for the lock.
-	for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
-		if reads, _ := os.ReadFile(read); len(reads) >= 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("serve did not read relay.enabled: %s", stderr)
-		}
-	}
-	if stdout.String() != "" {
-		t.Errorf("serve went ahead while the repo was locked: %q", stdout)
-	}
-	relaytest.Git(t, s.repo, "config", "relay.enabled", "false")
-	if err := gitrepo.Unlock(held); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("serve: %v: %s", err, stderr)
-	}
-	if !strings.HasPrefix(stdout.String(), "args=0\n") || stderr.String() != "" {
-		t.Errorf("serve said %q and %q, want git-serve-bash run", stdout, stderr)
-	}
-	if main := objectAt(t, s.repo, "refs/heads/main"); main != "" {
-		t.Errorf("serve refreshed a repo switched off: main is %q", main)
-	}
-}
-
-func TestPushRefusedWhenSwitchedOffMeanwhile(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	c := s.clone("worker-1")
-	c.commit("work", "work\n")
-	s.gitleaks("git config --file " + quote(filepath.Join(s.repo, "config")) + " relay.enabled false")
-
-	_, stderr := c.refused(unconfirmed, "push", "origin", "HEAD:refs/heads/x")
-
-	if !strings.Contains(stderr, "no longer switched to git-relay") {
-		t.Errorf("the push does not say why it failed:\n%s", stderr)
-	}
-	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
-		t.Errorf("the upstream has %q", got)
 	}
 }
 

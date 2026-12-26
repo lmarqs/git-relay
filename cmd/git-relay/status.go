@@ -16,6 +16,13 @@ import (
 // status prints a switched repo's publish patterns, when it was last refreshed
 // and how its refs compare with what the upstream has.
 func status(ctx context.Context, s settings, name string) int {
+	held, err := shareSettings(ctx, s)
+	if err != nil {
+		say("git-relay status: %s: %s", name, oneLine(err))
+		return 1
+	}
+	defer held.Close()
+
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
 		var relayed bool
