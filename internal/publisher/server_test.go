@@ -41,29 +41,6 @@ func TestClientPublishes(t *testing.T) {
 			t.Errorf("upstream has %q, want %q", at, tip)
 		}
 	})
-	t.Run("the request limit counts encoded bytes", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		d := start(t, f.server(), shortSocket(t))
-		tip := f.quarantined("tip", f.shared("base"))
-		// 100 names of 1 kB, each component short enough to be a file name.
-		publish := func(fill string) (relay.Outcome, error) {
-			pubs := make([]relay.Publication, 100)
-			for i := range pubs {
-				name := strings.Repeat(strings.Repeat(fill, 200/len(fill))+"/", 5)
-				pubs[i] = relay.Publication{Ref: fmt.Sprintf("refs/heads/agents/%s%d", name, i), New: tip}
-			}
-			return d.client.Publish(f.session())(context.Background(), pubs)
-		}
-
-		if got, err := publish("a"); err != nil || got.Result != relay.Accepted {
-			t.Errorf("plain names: %+v, %v", got, err)
-		}
-		// As many characters, in twice the bytes.
-		if _, err := publish(`"`); err == nil || !strings.Contains(err.Error(), "oversized") {
-			t.Errorf("quoted names: %v, want the request refused as oversized", err)
-		}
-	})
 	t.Run("a refusal comes with its detail", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)

@@ -58,22 +58,42 @@ func TestTakesTheLargestPush(t *testing.T) {
 	for name, filler := range map[string]string{"plain names": "x", "names of ampersands": "&"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
-			s := f.server()
-			// The token is asked for once the whole request has been looked at.
-			s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal("got as far as the token") }
-			d := start(t, s, shortSocket(t))
-			base := f.shared("base")
-			pubs := largestPush(base, f.quarantined("tip", base))
-			for i := range pubs {
-				pubs[i].Ref = strings.ReplaceAll(pubs[i].Ref, "x", filler)
-			}
 
-			got, err := d.client.Publish(f.session())(context.Background(), pubs)
+			got, err := publishLargest(t, filler)
 
-			if want := (relay.Outcome{Result: relay.Refused, Detail: "got as far as the token"}); err != nil || got != want {
+			if want := (relay.Outcome{Result: relay.Refused, Detail: reachedToken}); err != nil || got != want {
 				t.Errorf("Publish = %+v, %v, want %+v", got, err, want)
 			}
 		})
 	}
+}
+
+// As many characters, in more bytes: JSON sends each quote as two.
+func TestRejectsAPushTooLargeOnceEncoded(t *testing.T) {
+	t.Parallel()
+
+	_, err := publishLargest(t, `"`)
+
+	if err == nil || !strings.Contains(err.Error(), "oversized") {
+		t.Errorf("Publish = %v, want the request refused as oversized", err)
+	}
+}
+
+const reachedToken = "got as far as the token"
+
+// publishLargest asks for the largest push, its names filled with filler. The
+// daemon asks for a token once it has taken the whole request, and gets none:
+// the names are too long to be refs on every system's disk.
+func publishLargest(t *testing.T, filler string) (relay.Outcome, error) {
+	t.Helper()
+	f := newFixture(t)
+	s := f.server()
+	s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal(reachedToken) }
+	d := start(t, s, shortSocket(t))
+	base := f.shared("base")
+	pubs := largestPush(base, f.quarantined("tip", base))
+	for i := range pubs {
+		pubs[i].Ref = strings.ReplaceAll(pubs[i].Ref, "x", filler)
+	}
+	return d.client.Publish(f.session())(context.Background(), pubs)
 }
