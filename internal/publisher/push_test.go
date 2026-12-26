@@ -772,8 +772,8 @@ func TestDetailHidesTheToken(t *testing.T) {
 	}
 }
 
-// web serves the fixture's upstream over HTTPS to whoever has token, behind a
-// proxy that takes every host there.
+// web serves the fixture's upstream over HTTPS to whoever has token, anyone if
+// it is "", behind a proxy that takes every host there.
 type web struct {
 	proxy      string
 	mu         sync.Mutex
@@ -801,7 +801,7 @@ func serveUpstream(f *fixture, token string) *web {
 		}
 		w.mu.Unlock()
 		user, password, ok := r.BasicAuth()
-		if !ok || user != "x-access-token" || password != token {
+		if token != "" && (!ok || user != "x-access-token" || password != token) {
 			out.Header().Set("WWW-Authenticate", `Basic realm="git"`)
 			out.WriteHeader(http.StatusUnauthorized)
 			return

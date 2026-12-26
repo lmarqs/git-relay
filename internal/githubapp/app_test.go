@@ -71,7 +71,7 @@ func newFake(t *testing.T) (*fake, *App) {
 	f := &fake{t: t, now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
-	return f, &App{ID: "12345\n", Key: pkcs1(), API: server.URL, now: f.clock}
+	return f, &App{id: "12345", key: pkcs1(), API: server.URL, now: f.clock}
 }
 
 func (f *fake) clock() time.Time {
@@ -281,39 +281,62 @@ func TestNotInstalled(t *testing.T) {
 	mustToken(t, app.ReadToken, repoAB, "ghs_1")
 }
 
-func TestNoApp(t *testing.T) {
-	f, app := newFake(t)
-	for _, id := range []string{"", "12345"} {
-		app.ID, app.Key = id, nil
-		mustToken(t, app.ReadToken, repoAB, "")
-		_, err := app.PushToken(context.Background(), repoAB)
-		if err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
-			t.Errorf("with ID %q and no key: PushToken = %v", id, err)
-		}
-	}
-	if got := f.seen(); len(got) != 0 {
-		t.Fatalf("asked the API: %q", got)
-	}
-}
-
-// GitHub would answer an empty issuer with 401, which reads as a final refusal.
-func TestEmptyAppIDIsTransient(t *testing.T) {
-	for _, content := range []string{"", " \n\t\n"} {
-		f, app := newFake(t)
-		app.ID = content
-		for name, get := range methods(app) {
-			token, err := get(context.Background(), repoAB)
-			if token != "" || err == nil || refused(err) {
-				t.Errorf("%s with app-id %q = %q, %v; want a transient error", name, content, token, err)
+// An installed server always has both the ID and the key: empty, both of them,
+// when there is no App.
+func TestNew(t *testing.T) {
+	for name, c := range map[string]struct {
+		id  string
+		key []byte
+	}{
+		"both empty": {"", nil},
+		"both blank": {" \n", []byte("\n\t\n")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, fakeApp := newFake(t)
+			app, err := New(c.id, c.key)
+			if err != nil {
+				t.Fatal(err)
 			}
+			app.API = fakeApp.API
+
+			for _, get := range methods(app) {
+				mustToken(t, get, repoAB, "")
+			}
+			if got := f.seen(); len(got) != 0 {
+				t.Errorf("asked the API: %q", got)
+			}
+		})
+	}
+	t.Run("both set", func(t *testing.T) {
+		f, fakeApp := newFake(t)
+		app, err := New("12345\n", pkcs1())
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := f.seen(); len(got) != 0 {
-			t.Errorf("with app-id %q: asked the API: %q", content, got)
-		}
+		app.API, app.now = fakeApp.API, f.clock
+
+		mustToken(t, app.PushToken, repoAB, "ghs_1")
+	})
+	for name, c := range map[string]struct {
+		id   string
+		key  []byte
+		want string
+	}{
+		"only the ID":           {"12345", nil, "the App ID is set and its key is empty"},
+		"an ID and a blank key": {"12345", []byte("\n"), "the App ID is set and its key is empty"},
+		"only the key":          {"", pkcs1(), "the App key is set and its ID is empty"},
+		"a key and a blank ID":  {" \n", pkcs1(), "the App key is set and its ID is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, err := New(c.id, c.key)
+
+			if app != nil || err == nil || err.Error() != c.want {
+				t.Errorf("New = %v, %v, want %q", app, err, c.want)
+			}
+		})
 	}
 }
 
-// For -race: the daemon asks for tokens from one goroutine per request.
 func TestConcurrentReadTokens(t *testing.T) {
 	_, app := newFake(t)
 	var all sync.WaitGroup
@@ -442,8 +465,7 @@ func TestAnAnswerIsNotUnreachable(t *testing.T) {
 		"429":             answer(429, ""),
 		"not JSON":        answer(200, "<html>"),
 		"no installation": answer(200, "{}"),
-		"a bad key":       func(t *testing.T, _ *fake, app *App) { app.Key = []byte("no key") },
-		"an empty app-id": func(t *testing.T, _ *fake, app *App) { app.ID = "" },
+		"a bad key":       func(t *testing.T, _ *fake, app *App) { app.key = []byte("no key") },
 	}
 	for name, arrange := range cases {
 		f, app := newFake(t)
@@ -619,12 +641,12 @@ func TestReadsBothKeyFormats(t *testing.T) {
 	for name, key := range map[string][]byte{"PKCS#1": pkcs1(), "PKCS#8": pkcs8(t)} {
 		t.Run(name, func(t *testing.T) {
 			_, app := newFake(t)
-			app.Key = key
+			app.key = key
 			mustToken(t, app.PushToken, repoAB, "ghs_1")
 		})
 	}
 	_, app := newFake(t)
-	app.Key = []byte("not a key")
+	app.key = []byte("not a key")
 	for name, get := range methods(app) {
 		_, err := get(context.Background(), repoAB)
 		if err == nil || err.Error() != "the App key is not an RSA private key" || refused(err) {

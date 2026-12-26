@@ -34,12 +34,13 @@ const (
 	maxResponse    = 1 << 20
 )
 
-// App is the GitHub App installed for publishing.
+// App is the GitHub App installed for publishing. The zero App is no App: it
+// mints no token, so GitHub is reached without credentials.
 type App struct {
-	ID  string // the App's ID
-	Key []byte // its private key, in PEM; empty when no App is installed
 	API string // base URL of GitHub's REST API; "" is https://api.github.com
 
+	id  string
+	key []byte // in PEM
 	now func() time.Time
 
 	mu         sync.Mutex
@@ -51,6 +52,22 @@ type readToken struct {
 	minted time.Time
 }
 
+// New returns the App with the ID id and the private key key, in PEM. Both are
+// empty when no App is installed; only one of them empty is half an install.
+func New(id string, key []byte) (*App, error) {
+	id = strings.TrimSpace(id)
+	if len(bytes.TrimSpace(key)) == 0 {
+		key = nil
+	}
+	switch {
+	case id == "" && key != nil:
+		return nil, errors.New("the App key is set and its ID is empty")
+	case id != "" && key == nil:
+		return nil, errors.New("the App ID is set and its key is empty")
+	}
+	return &App{id: id, key: key}, nil
+}
+
 // ReadToken returns a token that reads the repository at url, or "" when url
 // gets none: it is not on github.com, or the App is absent or not installed.
 func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
@@ -58,7 +75,7 @@ func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	if len(a.Key) == 0 {
+	if a.key == nil {
 		return "", nil
 	}
 	if token := a.cached(repo); token != "" {
@@ -81,14 +98,11 @@ func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
 }
 
 // PushToken returns a new token that writes to the repository at url, or "" when
-// url is not on github.com.
+// url is not on github.com or there is no App.
 func (a *App) PushToken(ctx context.Context, url string) (string, error) {
 	repo, ok := parseRepository(url)
-	if !ok {
+	if !ok || a.key == nil {
 		return "", nil
-	}
-	if len(a.Key) == 0 {
-		return "", refusal("no GitHub App on this server")
 	}
 	jwt, err := a.jwt()
 	if err != nil {
@@ -154,21 +168,16 @@ func (a *App) remember(repo repository, token readToken) {
 
 // jwt signs the App's own credential.
 func (a *App) jwt() (string, error) {
-	key, err := parseKey(a.Key)
+	key, err := parseKey(a.key)
 	if err != nil {
 		return "", err
-	}
-	// Not a refusal: GitHub would answer an empty issuer with a 401, which is one.
-	issuer := strings.TrimSpace(a.ID)
-	if issuer == "" {
-		return "", errors.New("the App ID is empty")
 	}
 	now := a.clock().Unix()
 	claims, err := json.Marshal(struct {
 		Iat int64  `json:"iat"`
 		Exp int64  `json:"exp"`
 		Iss string `json:"iss"`
-	}{now - 60, now + 540, issuer})
+	}{now - 60, now + 540, a.id})
 	if err != nil {
 		return "", err
 	}
