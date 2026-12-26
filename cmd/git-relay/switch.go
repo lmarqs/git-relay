@@ -17,12 +17,13 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 	}
 	defer held.Close()
 
+	var kept []gitrepo.Kept
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
 		repo.LimitFetch(s.fetchTimeout)
 		client := publisher.Client{Socket: s.socket}
 		if on {
-			err = repo.SwitchOn(ctx, client.ReadToken)
+			kept, err = repo.SwitchOn(ctx, client.ReadToken)
 		} else {
 			err = repo.SwitchOff(ctx, client.ReadToken)
 		}
@@ -30,6 +31,9 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 	if err != nil {
 		say("git-relay switch: %s: %s", name, oneLine(err))
 		return 1
+	}
+	for _, k := range kept {
+		fmt.Printf("%s: kept %s as %s\n", fullName(repo), k.Ref, k.Legacy)
 	}
 	if on {
 		fmt.Println(fullName(repo), "is switched to git-relay")

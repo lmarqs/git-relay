@@ -2058,8 +2058,11 @@ func TestSwitchHandsARepoOverAndBack(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
+	// A branch the upstream does not have.
+	relaytest.Git(t, s.repo, "fetch", "-q", s.upstream, "main:refs/heads/kept")
 
-	if got := s.relay("switch", "O/R", "on"); got.exit != 0 || got.stdout != "o/r is switched to git-relay\n" || got.stderr != "" {
+	want := "o/r: kept refs/heads/kept as refs/legacy/heads/kept\no/r is switched to git-relay\n"
+	if got := s.relay("switch", "O/R", "on"); got.exit != 0 || got.stdout != want || got.stderr != "" {
 		t.Fatalf("switch on = %+v", got)
 	}
 	c := s.clone("worker-1")

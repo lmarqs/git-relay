@@ -40,6 +40,23 @@ func ViewOf(s Snapshot) View {
 	return v
 }
 
+// Holds reports whether the upstream has object by the name it knows ref by, ref
+// being a branch, tag or Dolt ref of the Bash server's: it has a worker's branch
+// N as agents/N.
+func (s Snapshot) Holds(ref, object string) bool {
+	if name, branch := strings.CutPrefix(ref, branchPrefix); branch {
+		if worker, ok := strings.CutPrefix(ref, agentBranchPrefix); ok {
+			return s.Agents[worker] == object
+		}
+		return s.Heads[name] == object || s.Agents[name] == object
+	}
+	if name, tag := strings.CutPrefix(ref, tagPrefix); tag {
+		return s.Tags[name] == object
+	}
+	name, dolt := strings.CutPrefix(ref, doltPrefix)
+	return dolt && s.Dolt[name] == object
+}
+
 // Managed reports whether a refresh may change or delete ref. The policy does not
 // narrow it: a Dolt ref kept outside the view could block the name of an allowed one.
 func Managed(ref string) bool {

@@ -51,108 +51,82 @@ func (r *Repo) Relayed(ctx context.Context) (bool, error) {
 	return out == "true\n", err
 }
 
+// Kept is a ref the upstream lacks, and the ref under refs/legacy that keeps
+// what it holds.
+type Kept struct{ Ref, Legacy string }
+
 // SwitchOn hands the repository to git-relay, keeping under refs/legacy what the
-// upstream lacks. It changes nothing when the upstream cannot be read.
-func (r *Repo) SwitchOn(ctx context.Context, t Token) error {
+// upstream lacks, which it returns. It changes nothing when the upstream cannot
+// be read.
+func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	lock, err := r.locked(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer lock.Close()
 
-	on, err := r.Relayed(ctx)
-	if err != nil {
-		return err
-	}
 	// A switched repository's refs are the upstream's: nothing to keep.
-	if !on {
-		upstream, err := r.Mirror(t).Fetch(ctx)
-		if err != nil {
-			return err
-		}
-		// Before the first refresh, which deletes what the upstream lacks.
-		if upstream.Upstream != "" {
-			if err := r.keepUnpublished(ctx); err != nil {
-				return err
-			}
+	if on, err := r.Relayed(ctx); err != nil || on {
+		return nil, err
+	}
+	upstream, err := r.Mirror(t).Fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var kept []Kept
+	// Before the first refresh, which deletes what the upstream lacks.
+	if upstream.Upstream != "" {
+		if kept, err = r.keepUnpublished(ctx, upstream); err != nil {
+			return nil, err
 		}
 	}
-	return r.config(ctx, "--replace-all", relayedKey, "true")
+	return kept, r.config(ctx, "--replace-all", relayedKey, "true")
 }
 
 // keepUnpublished copies under refs/legacy every branch, tag and Dolt ref that
-// holds something the last fetch did not find upstream, in one transaction and
-// over no ref.
-func (r *Repo) keepUnpublished(ctx context.Context) error {
+// upstream does not hold, in one transaction and over no ref.
+func (r *Repo) keepUnpublished(ctx context.Context, upstream relay.Snapshot) ([]Kept, error) {
 	local, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
 	if err != nil {
-		return err
-	}
-	held, err := r.heldRefs(ctx)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	legacy, err := r.refs(ctx, strings.TrimSuffix(legacyPrefix, "/"))
 	if err != nil {
-		return err
-	}
-	onUpstream := map[string]bool{}
-	for _, value := range held {
-		onUpstream[value.object] = true
+		return nil, err
 	}
 
+	var kept []Kept
 	var creations strings.Builder
 	for _, ref := range slices.Sorted(maps.Keys(local)) {
-		object, name := local[ref].object, strings.TrimPrefix(ref, "refs/")
-		var published bool
-		if strings.HasPrefix(ref, tagPatternPrefix) {
-			// A tag is its name and object: the upstream's must be the very same.
-			published = held[relayPrefix+name].object == object
-		} else if published, err = r.published(ctx, object, onUpstream); err != nil {
-			return err
-		}
-		if published {
+		object := local[ref].object
+		if upstream.Holds(ref, object) {
 			continue
 		}
-		target, err := legacyName(legacy, name, object)
+		target, held, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if target != "" {
+		if !held {
 			legacy[target] = refValue{object: object}
 			fmt.Fprintf(&creations, "create %s %s\n", target, object)
 		}
+		kept = append(kept, Kept{Ref: ref, Legacy: target})
 	}
-	return r.updateRefs(ctx, creations.String())
-}
-
-// published reports whether the upstream has object, a ref's own or a commit
-// behind one of the upstream's.
-func (r *Repo) published(ctx context.Context, object string, onUpstream map[string]bool) (bool, error) {
-	if onUpstream[object] {
-		return true, nil
-	}
-	objectType, err := r.git(ctx, "cat-file", "-t", object)
-	// rev-list would list nothing for a blob or a tree, as for a published commit.
-	if err != nil || objectType != "commit\n" {
-		return false, err
-	}
-	lacked, err := r.git(ctx, "rev-list", "--max-count=1", object, "--not", "--glob="+relayPrefix+"*")
-	return err == nil && lacked == "", err
+	return kept, r.updateRefs(ctx, creations.String())
 }
 
 // legacyName is the ref under refs/legacy that is to keep object, which
-// refs/<name> holds, or "" when one already does.
-func legacyName(legacy map[string]refValue, name, object string) (string, error) {
+// refs/<name> holds, and whether it already does.
+func legacyName(legacy map[string]refValue, name, object string) (target string, held bool, err error) {
 	for _, target := range []string{legacyPrefix + name, legacyPrefix + object + "/" + name} {
 		if legacy[target].object == object {
-			return "", nil
+			return target, true, nil
 		}
 		if free(legacy, target) {
-			return target, nil
+			return target, false, nil
 		}
 	}
-	return "", fmt.Errorf("cannot keep refs/%s at %s: its names under refs/legacy are taken", name, object)
+	return "", false, fmt.Errorf("cannot keep refs/%s at %s: its names under refs/legacy are taken", name, object)
 }
 
 // free reports whether Git can create target beside refs.

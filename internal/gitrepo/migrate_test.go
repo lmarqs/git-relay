@@ -80,11 +80,18 @@ func (s *server) sync() {
 	}
 }
 
-func (s *server) switchOn() {
+// switchOn switches the repo, and returns where each ref it kept went.
+func (s *server) switchOn() map[string]string {
 	s.t.Helper()
-	if err := s.r.SwitchOn(context.Background(), anonymous); err != nil {
+	kept, err := s.r.SwitchOn(context.Background(), anonymous)
+	if err != nil {
 		s.t.Fatalf("SwitchOn: %v", err)
 	}
+	legacy := map[string]string{}
+	for _, k := range kept {
+		legacy[k.Ref] = k.Legacy
+	}
+	return legacy
 }
 
 func (s *server) switchOff() {
@@ -188,14 +195,28 @@ func TestSwitchKeepsUnpublishedWork(t *testing.T) {
 	s.put("refs/tags/local", unpublished)
 	s.put("refs/tags/v2", main)
 	s.put("refs/dolt/data", pending)
+	// Commits the upstream has, under names it does not have them by.
+	s.put("refs/heads/alias", main)
+	s.put("refs/dolt/spare", main)
+	s.put("refs/heads/main", agent)
 
-	s.switchOn()
+	reported := s.switchOn()
 	s.wantSwitched()
 	kept := map[string]string{
-		"refs/legacy/heads/x":    unpublished,
-		"refs/legacy/tags/local": unpublished,
-		"refs/legacy/tags/v2":    main,
-		"refs/legacy/dolt/data":  pending,
+		"refs/legacy/heads/x":     unpublished,
+		"refs/legacy/heads/alias": main,
+		"refs/legacy/heads/main":  agent,
+		"refs/legacy/tags/local":  unpublished,
+		"refs/legacy/tags/v2":     main,
+		"refs/legacy/dolt/data":   pending,
+		"refs/legacy/dolt/spare":  main,
+	}
+	where := map[string]string{}
+	for legacy := range kept {
+		where["refs/"+strings.TrimPrefix(legacy, "refs/legacy/")] = legacy
+	}
+	if !maps.Equal(reported, where) {
+		t.Errorf("SwitchOn reports %v, want %v", reported, where)
 	}
 	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, kept) {
 		t.Errorf("refs/legacy = %v, want %v", got, kept)
@@ -205,7 +226,7 @@ func TestSwitchKeepsUnpublishedWork(t *testing.T) {
 	}
 
 	s.refresh()
-	if got := refsIn(t, s.r.Path(), "refs/heads/x", "refs/tags/local", "refs/dolt/data"); !maps.Equal(got,
+	if got := refsIn(t, s.r.Path(), "refs/heads/x", "refs/heads/alias", "refs/tags/local", "refs/dolt"); !maps.Equal(got,
 		map[string]string{"refs/dolt/data": stored}) {
 		t.Errorf("the first refresh left %v", got)
 	}
@@ -215,7 +236,9 @@ func TestSwitchKeepsUnpublishedWork(t *testing.T) {
 	relaytest.Git(t, s.r.Path(), "cat-file", "-e", pending+"^{tree}")
 
 	before := s.state()
-	s.switchOn()
+	if reported := s.switchOn(); len(reported) > 0 {
+		t.Errorf("a second SwitchOn reports %v", reported)
+	}
 	if got := s.state(); got != before {
 		t.Errorf("a second SwitchOn changed\n%s\nto\n%s", before, got)
 	}
@@ -267,7 +290,7 @@ func TestSwitchOnNeedsUpstream(t *testing.T) {
 	setUpstreamURL(t, s.r, filepath.Join(t.TempDir(), "missing.git"))
 	before := s.state()
 
-	err := s.r.SwitchOn(context.Background(), anonymous)
+	_, err := s.r.SwitchOn(context.Background(), anonymous)
 
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("SwitchOn = %v, want ErrUnreachable", err)
