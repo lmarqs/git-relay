@@ -208,27 +208,38 @@ func TestFetchTimesOut(t *testing.T) {
 	}
 }
 
-// The time may run out after the upstream has answered: for-each-ref is the step
-// that drops stale refs, symbolic-ref the one that keeps the default branch.
+// The time may run out in a step that does not talk to the upstream: reading the
+// configuration before it, dropping stale refs or keeping the default branch
+// during, or the snapshot after.
 func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
-	for _, subcommand := range []string{"for-each-ref", "symbolic-ref"} {
-		t.Run(subcommand, func(t *testing.T) {
+	for step, fake := range map[string]func(stall, dir string) string{
+		"first config read": func(stall, _ string) string { return on("config", stall) },
+		"stale refs":        func(stall, _ string) string { return on("for-each-ref", stall) },
+		"default branch":    func(stall, _ string) string { return on("symbolic-ref", stall) },
+		"final snapshot": func(stall, dir string) string {
+			fetched := filepath.Join(dir, "fetched")
+			return on("fetch", ": > '"+fetched+"'") + "\n" +
+				on("for-each-ref", "if [ -e '"+fetched+"' ]; then "+stall+"; fi")
+		},
+	} {
+		t.Run(step, func(t *testing.T) {
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
 			r.fetchTimeout = time.Second
-			started := filepath.Join(t.TempDir(), "started")
-			fakeGit(t, on(subcommand, ": > '"+started+"'; sleep 60; exit 1"))
+			dir := t.TempDir()
+			stalled := filepath.Join(dir, "stalled")
+			fakeGit(t, fake(": > '"+stalled+"'; sleep 5; exit 128", dir))
 
 			_, err := r.Mirror(anonymous).Fetch(context.Background())
 
 			if !errors.Is(err, relay.ErrUnreachable) {
 				t.Errorf("error = %v, want ErrUnreachable", err)
 			}
-			if _, err := os.Stat(started); err != nil {
-				t.Fatalf("the time ran out before %s: %v", subcommand, err)
+			if _, err := os.Stat(stalled); err != nil {
+				t.Fatalf("the time ran out before the %s: %v", step, err)
 			}
-			calls := filepath.Join(t.TempDir(), "calls")
+			calls := filepath.Join(dir, "calls")
 			fakeGit(t, "printf '%s\\n' \"$*\" >> '"+calls+"'")
 			if _, err := r.Mirror(anonymous).Fetch(context.Background()); !errors.Is(err, relay.ErrUnreachable) {
 				t.Errorf("next fetch: error = %v, want ErrUnreachable", err)

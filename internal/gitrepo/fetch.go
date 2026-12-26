@@ -46,24 +46,52 @@ type mirror struct {
 	token Token
 }
 
-func (m mirror) Fetch(ctx context.Context) (relay.Snapshot, error) {
+// Fetch reads the upstream in the time a fetch may take, every step counted.
+func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	if m.recentOutage() {
 		return relay.Snapshot{}, fmt.Errorf("%w: it failed less than %v ago", relay.ErrUnreachable, outageMemory)
 	}
+	limit, cancel := context.WithTimeout(caller, m.fetchTimeout)
+	defer cancel()
+
+	s, unreached, err := m.read(limit)
+	switch {
+	case err == nil:
+		return s, nil
+	case cancelled(caller):
+		return relay.Snapshot{}, context.Canceled
+	case limit.Err() != nil:
+		// The upstream was not read in time, whatever step the time ran out in.
+		if !errors.Is(err, relay.ErrUnreachable) {
+			err = fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
+		}
+	case !unreached:
+		return relay.Snapshot{}, err
+	}
+	return relay.Snapshot{}, errors.Join(err, m.MarkOutage(time.Now()))
+}
+
+// read brings the upstream in and returns what it has. unreached reports a
+// failure that says the upstream could not be reached.
+func (m mirror) read(ctx context.Context) (s relay.Snapshot, unreached bool, err error) {
 	upstream, err := m.upstreamURL(ctx)
 	if err != nil {
-		return relay.Snapshot{}, err
+		return s, false, err
 	}
-	if upstream == "" {
-		return m.Snapshot(ctx)
+	if upstream != "" {
+		policy, err := m.doltPolicy(ctx)
+		if err != nil {
+			return s, false, err
+		}
+		if unreached, err := m.download(ctx, upstream, len(policy) > 0); err != nil {
+			return s, unreached, err
+		}
+		if err := os.Remove(m.outagePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return s, false, err
+		}
 	}
-	if err := m.bringIn(ctx, upstream); err != nil {
-		return relay.Snapshot{}, err
-	}
-	if err := os.Remove(m.outagePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return relay.Snapshot{}, err
-	}
-	return m.Snapshot(ctx)
+	s, err = m.Snapshot(ctx)
+	return s, false, err
 }
 
 // tokenFor asks for a token only where the credential helper would send it.
@@ -74,32 +102,6 @@ func (m mirror) tokenFor(ctx context.Context, upstream string) (string, error) {
 		return "", nil
 	}
 	return m.token(ctx, upstream)
-}
-
-// bringIn makes refs/relay match the upstream, in the time a fetch may take.
-func (m mirror) bringIn(caller context.Context, upstream string) error {
-	policy, err := m.doltPolicy(caller)
-	if err != nil {
-		return err
-	}
-	limit, cancel := context.WithTimeout(caller, m.fetchTimeout)
-	defer cancel()
-
-	unreached, err := m.download(limit, upstream, len(policy) > 0)
-	switch {
-	case err == nil:
-		return nil
-	case cancelled(caller):
-		return context.Canceled
-	case limit.Err() != nil:
-		// The upstream was not brought in in time, whatever step the time ran out in.
-		if !errors.Is(err, relay.ErrUnreachable) {
-			err = fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
-		}
-	case !unreached:
-		return err
-	}
-	return errors.Join(err, m.MarkOutage(time.Now()))
 }
 
 // download brings the upstream into refs/relay. unreached reports a failure that
