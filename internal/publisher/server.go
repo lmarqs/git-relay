@@ -70,8 +70,8 @@ type Server struct {
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
-// under way, and returns once their requests have finished. It closes after 10 s
-// the connections of those that have not.
+// under way, and returns once their requests have finished, or after 10 s,
+// closing the connections of those that have not.
 func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 	gitDir, err := s.prepareState(ctx)
 	if err != nil {
