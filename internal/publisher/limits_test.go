@@ -1,0 +1,68 @@
+package publisher
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
+)
+
+// The git user can send what it likes, so what one request can make the daemon
+// hold is small.
+func TestRejectsAnOversizedHeader(t *testing.T) {
+	d := start(t, newFixture(t).server(), shortSocket(t))
+	connection, err := net.Dial("unix", d.client.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	connection.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(connection, "POST /read-token HTTP/1.1\r\nHost: publisher\r\nX-Padding: %s\r\nContent-Length: 2\r\n\r\n{}",
+		strings.Repeat("x", 16<<10))
+
+	status, err := bufio.NewReader(connection).ReadString('\n')
+
+	if !strings.Contains(status, " 431 ") {
+		t.Errorf("answer = %q, %v, want the header refused", status, err)
+	}
+	token, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
+	if err != nil || token != "fake-read-token" {
+		t.Errorf("the next request: ReadToken = %q, %v", token, err)
+	}
+}
+
+type finalRefusal string
+
+func (r finalRefusal) Error() string { return string(r) }
+func (finalRefusal) Refused() bool   { return true }
+
+// largestPush is as many publications as a push may hold, with long names.
+func largestPush(base, tip string) (pubs []relay.Publication) {
+	for n := range maxPublications {
+		name := fmt.Sprintf("%s-%03d-", branch, n)
+		name += strings.Repeat("x", 1000-len(name))
+		pubs = append(pubs, relay.Publication{Ref: name, Old: base, New: tip})
+	}
+	return pubs
+}
+
+func TestTakesTheLargestPush(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	// The token is asked for once the whole request has been looked at.
+	s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal("got as far as the token") }
+	d := start(t, s, shortSocket(t))
+	base := f.shared("base")
+	pubs := largestPush(base, f.quarantined("tip", base))
+
+	got, err := d.client.Publish(f.session())(context.Background(), pubs)
+
+	if want := (relay.Outcome{Result: relay.Refused, Detail: "got as far as the token"}); err != nil || got != want {
+		t.Errorf("Publish = %+v, %v, want %+v", got, err, want)
+	}
+}

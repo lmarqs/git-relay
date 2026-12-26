@@ -25,7 +25,11 @@ const DefaultSocket = "/run/git-relay/publisher.sock"
 const (
 	publishPath   = "/publish"
 	readTokenPath = "/read-token"
-	maxBody       = 1 << 20
+	// What one request can make the daemon hold: the git user sends what it
+	// likes. A body has room for 100 publications with names of 1 kB, and can
+	// decode into no more than a few MB.
+	maxBody   = 128 << 10
+	maxHeader = 4 << 10
 	// For a request to arrive, and for each of its logged fields.
 	requestTimeout = 10 * time.Second
 	// For a response to leave, and for the requests to end on a stop.
@@ -96,7 +100,8 @@ func (s *Server) serve(ctx context.Context, listener *net.UnixListener, handler 
 		BaseContext: func(net.Listener) context.Context { return serving },
 		// A half-sent request must not hold up a stop. net/http lifts this
 		// deadline once the body is read, so a long push runs on.
-		ReadTimeout: cmp.Or(s.readTimeout, requestTimeout),
+		ReadTimeout:    cmp.Or(s.readTimeout, requestTimeout),
+		MaxHeaderBytes: maxHeader,
 	}
 	shutDown := make(chan struct{})
 	context.AfterFunc(serving, func() {

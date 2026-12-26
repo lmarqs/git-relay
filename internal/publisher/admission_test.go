@@ -89,11 +89,8 @@ func TestHoldsSixteenPublishes(t *testing.T) {
 	held := fill(t, d, publishPath, 12)
 
 	wantBusy(t, d, publishPath)
-	// A request too long for the buffers still hears why.
-	var long []relay.Publication
-	for n := range maxPublications {
-		long = append(long, relay.Publication{Ref: fmt.Sprintf("%s%d-%s", branch, n, strings.Repeat("x", 5000)), New: tip})
-	}
+	// The largest request a push can make still hears why.
+	long := largestPush(tip, tip)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	got, err := d.client.Publish(f.session())(ctx, long)
@@ -110,6 +107,26 @@ func TestHoldsSixteenPublishes(t *testing.T) {
 	g.release(4)
 	for _, done := range running {
 		wantAccepted(t, done)
+	}
+}
+
+// A client that asks to close may still be sending when it is turned away. The
+// daemon reads on, or the client would see a broken pipe in place of the answer.
+func TestReadsOnAfterTurningARequestAway(t *testing.T) {
+	s := newFixture(t).server()
+	s.readTimeout = time.Minute
+	d := start(t, s, shortSocket(t))
+	fill(t, d, readTokenPath, maxHeld)
+	connection, answer := sendHeaders(t, d, readTokenPath, "Connection: close\r\n")
+	response, err := http.ReadResponse(answer, nil)
+	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("answer = %v, %v", response, err)
+	}
+	// Longer than net/http waits before it closes a connection it gave up on.
+	time.Sleep(time.Second)
+
+	if _, err := connection.Write(make([]byte, 100)); err != nil {
+		t.Errorf("sending the body: %v", err)
 	}
 }
 

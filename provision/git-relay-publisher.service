@@ -20,6 +20,9 @@ StateDirectory=git-relay
 # or config in the repository the daemon pushes from.
 StateDirectoryMode=0700
 UMask=0007
+# Caps the connections the git user can hold open. It sets the hard limit too:
+# Go raises a soft one to it.
+LimitNOFILE=1024
 Restart=always
 NoNewPrivileges=yes
 ProtectSystem=strict

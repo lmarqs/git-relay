@@ -409,10 +409,10 @@ func TestRejectsBadRequests(t *testing.T) {
 	// Valid but for its size, so that only the limit can stop it.
 	oversized := `{"repo":"` + f.relayRepo + `","url":"file://` + f.upstream + `","quarantine":"` + f.quarantine +
 		`","publications":[{"Ref":"` + branch + `","New":"` + f.quarantined("tip") + `"}]` +
-		strings.Repeat(" ", 1<<20) + `}`
+		strings.Repeat(" ", 128<<10) + `}`
 
 	for _, path := range []string{"/publish", "/read-token"} {
-		for name, body := range map[string]string{"invalid JSON": `{"url":`, "over 1 MiB": oversized} {
+		for name, body := range map[string]string{"invalid JSON": `{"url":`, "over 128 KiB": oversized} {
 			response, err := unixHTTP(d.client.Socket).Post("http://publisher"+path, "application/json", strings.NewReader(body))
 			if err != nil {
 				t.Fatalf("%s, %s: %v", path, name, err)

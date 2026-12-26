@@ -20,6 +20,8 @@ func TestUnitKeepsTheKeyFileFromTheDaemon(t *testing.T) {
 		"Group=git",
 		"StandardInput=file:/etc/git-relay/key.pem",
 		"EnvironmentFile=/etc/git-relay/env",
+		// Soft and hard both: Go raises a soft limit to the hard one.
+		"LimitNOFILE=1024",
 	} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("the unit lacks %s", want)
