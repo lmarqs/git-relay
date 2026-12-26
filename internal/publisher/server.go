@@ -26,8 +26,9 @@ const (
 	publishPath   = "/publish"
 	readTokenPath = "/read-token"
 	// What one request can make the daemon hold: the git user sends what it
-	// likes. A body has room for 100 publications with names of 1 kB, and can
-	// decode into no more than a few MB.
+	// likes. The limit counts the body as encoded, where a quote takes two bytes
+	// and U+2028 six: 100 publications with plain names of 1 kB fit, and fewer
+	// with names of such characters. A body decodes into no more than a few MB.
 	maxBody   = 128 << 10
 	maxHeader = 4 << 10
 	// For a request to arrive, and for each of its logged fields.
