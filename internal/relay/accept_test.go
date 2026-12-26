@@ -3,9 +3,15 @@ package relay
 import (
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -177,7 +183,7 @@ func TestAcceptCheckOrder(t *testing.T) {
 		fix  func()
 	}{
 		{"refs/heads/x requires a commit", func() { f.kind = PlainCommit }},
-		{"non-f-ast-forward push to x refused", func() { f.ancestor = true }},
+		{"push refused: x rewrites commits already pushed; push a new branch", func() { f.ancestor = true }},
 		{"push refused: x has an octopus merge; workers may merge two parents at most", func() { f.octopus = false }},
 		{"push refused: x changes .github/; workers may not change workflows", func() { f.touches = false }},
 		{"push refused: x adds big.bin, over 5 MiB", func() { f.blob = "" }},
@@ -226,7 +232,7 @@ func TestAcceptContentRules(t *testing.T) {
 		{"secrets without fingerprints", branchUpdate, func(f *fakePush) { f.findings = Findings{Found: true} },
 			"push refused: x carries a secret gitleaks found; remove it from history"},
 		{"not a fast-forward", branchUpdate, func(f *fakePush) { f.ancestor = false },
-			"non-f-ast-forward push to x refused"},
+			"push refused: x rewrites commits already pushed; push a new branch"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -433,6 +439,47 @@ func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 		checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), behind),
 			"push refused: refs/heads/behind: the upstream changed (non-fast-forward); fetch, merge and push again")
 	})
+}
+
+// A fixed text that holds one of bd's phrases would reach the pusher split, or,
+// written where the rule does not look, make bd sync retry. Reading the source
+// covers the texts nobody thought to list here.
+func TestNoFixedTextButTheMovedOneHoldsARetryPhrase(t *testing.T) {
+	const moved = "the upstream changed (non-fast-forward); fetch, merge and push again"
+	sources, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawMoved bool
+	for _, source := range sources {
+		if strings.HasSuffix(source, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			text, err := strconv.Unquote(literal.Value)
+			switch {
+			case err != nil:
+				t.Fatalf("%s: %s: %v", source, literal.Value, err)
+			case text == moved:
+				sawMoved = true
+			case text != pushRacePattern.String() && withoutRetryPhrases(text) != text:
+				t.Errorf("%s: %q is changed by withoutRetryPhrases", source, text)
+			}
+			return true
+		})
+	}
+	// Without it the exemption is stale, or the sources were not read.
+	if !sawMoved {
+		t.Errorf("no source holds %q", moved)
+	}
 }
 
 func TestAcceptUserWithoutUpstreamSkipsChecks(t *testing.T) {

@@ -177,7 +177,7 @@ func (c candidate) fastForward(ctx context.Context) string {
 	case err != nil:
 		return c.uncheckable(err)
 	case !ancestor:
-		return "non-fast-forward push to " + c.name() + " refused"
+		return "push refused: " + c.name() + " rewrites commits already pushed; push a new branch"
 	}
 	return ""
 }
