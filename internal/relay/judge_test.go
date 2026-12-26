@@ -138,7 +138,7 @@ func TestJudgeUnknownActor(t *testing.T) {
 func TestToVet(t *testing.T) {
 	mirrored := Snapshot{Upstream: "https://github.com/o/r", Dolt: map[string]string{"data": "d"}}
 	noData := Snapshot{Upstream: "https://github.com/o/r"}
-	base := []string{"refs/upstream/heads/*", "refs/upstream/agents/*"}
+	base := []string{"refs/relay/heads/*"}
 	tests := []struct {
 		name string
 		s    Snapshot
@@ -147,7 +147,7 @@ func TestToVet(t *testing.T) {
 	}{
 		{"branch", mirrored, "refs/heads/x", base},
 		{"branch named like a Dolt ref", mirrored, "refs/heads/refs/dolt/data", base},
-		{"Dolt ref the upstream has", mirrored, "refs/dolt/data", append(slices.Clone(base), "refs/upstream/dolt/data")},
+		{"Dolt ref the upstream has", mirrored, "refs/dolt/data", append(slices.Clone(base), "refs/relay/dolt/data")},
 		{"Dolt ref the upstream lacks", noData, "refs/dolt/data", base},
 		{"no upstream", Snapshot{}, "refs/heads/x", []string{"refs/*"}},
 	}

@@ -19,6 +19,8 @@ var ErrNotFound = errors.New("no such repository")
 
 const (
 	branchPrefix = "refs/heads/"
+	// The upstream keeps workers' branches under this name.
+	agentsDir = "agents/"
 
 	defaultFetchTimeout = 30 * time.Second
 	defaultLockWait     = 150 * time.Second
@@ -74,25 +76,26 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 		return s, nil
 	}
 
-	upstreamHead, err := r.symrefBranch(ctx, upstreamHeadRef, upstreamBranchPrefix)
+	upstreamHead, err := r.symrefBranch(ctx, relayHeadRef, relayBranchPrefix)
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
 	if upstreamHead != "" {
 		s.Head = upstreamHead
 	}
-	held, err := r.upstreamRefs(ctx)
+	held, err := r.heldRefs(ctx)
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
 	s.Heads, s.Agents, s.Tags, s.Dolt = map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
-	byNamespace := map[string]map[string]string{"heads": s.Heads, "agents": s.Agents, "tags": s.Tags, "dolt": s.Dolt}
-	for _, ref := range held {
-		// A worker's branch is fetched as a head too, but counts as the worker's alone.
-		if ref.namespace == "heads" && strings.HasPrefix(ref.name, "agents/") {
+	byNamespace := map[string]map[string]string{"heads": s.Heads, "tags": s.Tags, "dolt": s.Dolt}
+	for ref, object := range held {
+		namespace, name, _ := strings.Cut(strings.TrimPrefix(ref, relayPrefix), "/")
+		if agent, worker := strings.CutPrefix(name, agentsDir); namespace == "heads" && worker {
+			s.Agents[agent] = object
 			continue
 		}
-		byNamespace[ref.namespace][ref.name] = ref.object
+		byNamespace[namespace][name] = object
 	}
 	return s, nil
 }

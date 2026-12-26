@@ -48,7 +48,7 @@ func newFixture(t *testing.T) fixture {
 	relaytest.Isolate(t)
 	s := fixture{repo: relaytest.NewBare(t, filepath.Join(t.TempDir(), "repo.git")), work: relaytest.NewWork(t)}
 	s.base = s.commit(t, map[string]string{"c.txt": "base"})
-	s.ref(t, "refs/upstream/heads/main", s.base)
+	s.ref(t, "refs/relay/heads/main", s.base)
 	return s
 }
 
@@ -124,7 +124,7 @@ func TestScanFindsSecrets(t *testing.T) {
 	}
 	want := "git --no-banner --no-color --log-level error --redact --ignore-gitleaks-allow --exit-code 3 " +
 		"--report-format json --report-path - --log-opts=--diff-merges=remerge " + leak +
-		" --not --glob=refs/upstream/heads/* --glob=refs/upstream/agents/* .\n"
+		" --not --glob=refs/relay/heads/* .\n"
 	if got := read(t, log); got != want {
 		t.Errorf("arguments = %q, want %q", got, want)
 	}
@@ -136,7 +136,7 @@ func TestScanCleanRange(t *testing.T) {
 	bin := fake(t, findsSecrets)
 	// The secret is the upstream's: on the Dolt ref, which only that ref's push excludes.
 	stored := s.commit(t, map[string]string{"s.txt": "FAKESECRET"})
-	s.ref(t, "refs/upstream/dolt/data", stored)
+	s.ref(t, "refs/relay/dolt/data", stored)
 	update := s.commit(t, map[string]string{"manifest": "two"})
 	upstream := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": stored}}
 
@@ -145,7 +145,7 @@ func TestScanCleanRange(t *testing.T) {
 	if !reflect.DeepEqual(got, relay.Findings{}) {
 		t.Errorf("findings = %+v, want none", got)
 	}
-	if args := read(t, log); !strings.Contains(args, "--glob=refs/upstream/agents/* refs/upstream/dolt/data .\n") {
+	if args := read(t, log); !strings.Contains(args, "--glob=refs/relay/heads/* refs/relay/dolt/data .\n") {
 		t.Errorf("arguments = %q, want the Dolt ref excluded as a revision", args)
 	}
 }
@@ -155,7 +155,7 @@ func TestScanFindsASecretOnlyAMergeResolutionAdds(t *testing.T) {
 	logged(t)
 	bin := fake(t, findsSecrets)
 	main := s.commit(t, map[string]string{"c.txt": "main"})
-	s.ref(t, "refs/upstream/heads/main", main)
+	s.ref(t, "refs/relay/heads/main", main)
 	s.work.Git(t, "checkout", "--quiet", "--detach", s.base)
 	s.commit(t, map[string]string{"c.txt": "feature"})
 	s.work.Git(t, "merge", "--quiet", "--no-ff", "--no-commit", "-s", "ours", main)

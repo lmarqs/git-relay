@@ -122,6 +122,63 @@ func TestFetchThenInstall(t *testing.T) {
 	refreshAndCompare("a branch became a directory")
 }
 
+// The Bash server's own records of the upstream have to be as it left them when
+// a repository goes back to it.
+func TestRefreshLeavesTheBashRecordsAlone(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
+	old := u.work.Commit(t, "two", map[string]string{"a": "2"})
+	u.work.Git(t, "push", "--quiet", r.Path(),
+		old+":refs/upstream/heads/dev", old+":refs/upstream/heads/foo", old+":refs/upstream/tags/v0",
+		old+":refs/upstream/dolt/data", old+":refs/mirrored/dolt/data")
+	records := refsIn(t, r.Path(), "refs/upstream", "refs/mirrored")
+	u.push(t, main+":refs/heads/main", main+":refs/heads/foo/bar", main+":refs/heads/agents/fix",
+		main+":refs/tags/v1", main+":refs/dolt/data")
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+
+	for range 2 {
+		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := refsIn(t, r.Path(), "refs/upstream", "refs/mirrored"); !maps.Equal(got, records) {
+		t.Errorf("the Bash records = %v, want %v", got, records)
+	}
+}
+
+func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
+	fix := u.work.Commit(t, "two", map[string]string{"a": "2"})
+	nested := u.work.Commit(t, "three", map[string]string{"a": "3"})
+	u.push(t, main+":refs/heads/main", fix+":refs/heads/agents/fix", nested+":refs/heads/agents/agents/fix",
+		main+":refs/tags/v1", main+":refs/dolt/data")
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+
+	s := fetch(t, r)
+
+	held := map[string]string{
+		"refs/relay/HEAD":                    main,
+		"refs/relay/heads/main":              main,
+		"refs/relay/heads/agents/fix":        fix,
+		"refs/relay/heads/agents/agents/fix": nested,
+		"refs/relay/tags/v1":                 main,
+		"refs/relay/dolt/data":               main,
+	}
+	if got := refsIn(t, r.Path()); !maps.Equal(got, held) {
+		t.Errorf("refs = %v, want %v", got, held)
+	}
+	if want := (map[string]string{"main": main}); !maps.Equal(s.Heads, want) {
+		t.Errorf("Heads = %v, want %v", s.Heads, want)
+	}
+	if want := (map[string]string{"fix": fix, "agents/fix": nested}); !maps.Equal(s.Agents, want) {
+		t.Errorf("Agents = %v, want %v", s.Agents, want)
+	}
+}
+
 func TestInstallPointsHeadAtTheViewsBranch(t *testing.T) {
 	r := newRepo(t)
 

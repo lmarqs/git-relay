@@ -32,7 +32,7 @@ func newVetting(t *testing.T) vetting {
 	t.Helper()
 	v := vetting{repo: newRepo(t), work: relaytest.NewWork(t)}
 	v.base = v.commit(t, map[string]string{"readme": "base"})
-	v.ref(t, "refs/upstream/heads/main", v.base)
+	v.ref(t, "refs/relay/heads/main", v.base)
 	return v
 }
 
@@ -171,7 +171,7 @@ func TestHasOctopus(t *testing.T) {
 	if !hasOctopus(octopus) {
 		t.Error("a merge of three parents is not an octopus")
 	}
-	v.ref(t, "refs/upstream/heads/main", octopus)
+	v.ref(t, "refs/relay/heads/main", octopus)
 	v.checkout(t, octopus)
 	if hasOctopus(v.commit(t, map[string]string{"g": "1"})) {
 		t.Error("an octopus the upstream has is reported")
@@ -186,7 +186,7 @@ func TestTouches(t *testing.T) {
 	// main, which changed .github/ since they forked.
 	featureAndMain := func(t *testing.T, v vetting) string {
 		main := v.commit(t, map[string]string{".github/x.yml": "x"})
-		v.ref(t, "refs/upstream/heads/main", main)
+		v.ref(t, "refs/relay/heads/main", main)
 		v.checkout(t, v.base)
 		v.commit(t, map[string]string{"f": "1"})
 		return main
@@ -203,7 +203,7 @@ func TestTouches(t *testing.T) {
 		}
 		v.work.Git(t, "mv", from, to)
 		main := v.commit(t, after)
-		v.ref(t, "refs/upstream/heads/main", main)
+		v.ref(t, "refs/relay/heads/main", main)
 		v.checkout(t, forked)
 		v.commit(t, worker)
 		v.work.Git(t, append(settings, "merge", "--quiet", "--no-ff", "-m", "merge", main)...)
@@ -243,7 +243,7 @@ func TestTouches(t *testing.T) {
 			return v.commit(t, map[string]string{"f": "1"})
 		}, true},
 		"a rename out": {func(t *testing.T, v vetting) string {
-			v.ref(t, "refs/upstream/heads/main", v.commit(t, map[string]string{".github/x.yml": "x"}))
+			v.ref(t, "refs/relay/heads/main", v.commit(t, map[string]string{".github/x.yml": "x"}))
 			v.work.Git(t, "mv", ".github/x.yml", "y.yml")
 			return v.commit(t, nil)
 		}, true},
@@ -316,7 +316,7 @@ func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 
 func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
 	v := newVetting(t)
-	v.ref(t, "refs/upstream/heads/main", v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)}))
+	v.ref(t, "refs/relay/heads/main", v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)}))
 
 	tip := v.commit(t, map[string]string{"f": "1"})
 
@@ -340,7 +340,7 @@ func TestRanges(t *testing.T) {
 
 	t.Run("an upstream without refs vets the whole history", func(t *testing.T) {
 		v := newVetting(t)
-		relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/upstream/heads/main")
+		relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/relay/heads/main")
 		v.ref(t, "refs/heads/main", v.commit(t, workflow))
 
 		if !v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean))) {
@@ -363,7 +363,7 @@ func TestRanges(t *testing.T) {
 		v := newVetting(t)
 		v.orphan(t, "store")
 		stored := v.commit(t, map[string]string{"manifest": "one", "table": zeros(blobLimit + 1)})
-		v.ref(t, "refs/upstream/dolt/data", stored)
+		v.ref(t, "refs/relay/dolt/data", stored)
 		update := v.commit(t, map[string]string{"manifest": "two"})
 		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": stored}}
 

@@ -91,6 +91,11 @@ func TestManaged(t *testing.T) {
 		{"refs/legacy/dolt/data", false},
 		{"refs/upstream/heads/x", false},
 		{"refs/upstream/dolt/data", false},
+		{"refs/relay/heads/x", false},
+		{"refs/relay/heads/agents/x", false},
+		{"refs/relay/tags/v1", false},
+		{"refs/relay/dolt/data", false},
+		{"refs/mirrored/dolt/data", false},
 		{"refs/notes/commits", false},
 		{"HEAD", false},
 	}

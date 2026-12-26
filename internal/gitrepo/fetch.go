@@ -17,20 +17,13 @@ import (
 // Token returns the token that reads url, or "" to fetch anonymously.
 type Token func(ctx context.Context, url string) (string, error)
 
-// The upstream's refs are kept in upstreamPrefix<namespace>/<short name>.
+// The upstream's refs/<name> is kept as relayPrefix<name>, apart from what the
+// Bash server records about the upstream, which it must find as it left it.
 const (
-	upstreamPrefix       = "refs/upstream/"
-	upstreamBranchPrefix = upstreamPrefix + "heads/"
-	upstreamHeadRef      = upstreamPrefix + "HEAD"
+	relayPrefix       = "refs/relay/"
+	relayBranchPrefix = relayPrefix + "heads/"
+	relayHeadRef      = relayPrefix + "HEAD"
 )
-
-// upstreamSources maps each namespace to where the upstream keeps its refs.
-var upstreamSources = map[string]string{
-	"heads":  branchPrefix,
-	"agents": branchPrefix + "agents/",
-	"tags":   tagPatternPrefix,
-	"dolt":   doltPatternPrefix,
-}
 
 const (
 	outageFile   = "relay-outage"
@@ -84,7 +77,7 @@ func (m mirror) tokenFor(ctx context.Context, upstream string) (string, error) {
 	return m.token(ctx, upstream)
 }
 
-// bringIn makes refs/upstream match the upstream, in the time a fetch may take.
+// bringIn makes refs/relay match the upstream, in the time a fetch may take.
 func (m mirror) bringIn(caller context.Context, upstream, token string) error {
 	policy, err := m.doltPolicy(caller)
 	if err != nil {
@@ -104,7 +97,7 @@ func (m mirror) bringIn(caller context.Context, upstream, token string) error {
 	}
 	args := []string{
 		"fetch", "--quiet", "--atomic", "--prune", "--no-tags", "--no-write-fetch-head", upstream,
-		refspec("heads"), refspec("agents"), refspec("tags"),
+		refspec("heads"), refspec("tags"),
 	}
 	if dolt {
 		args = append(args, refspec("dolt"))
@@ -115,12 +108,12 @@ func (m mirror) bringIn(caller context.Context, upstream, token string) error {
 	if defaultBranch == "" {
 		return nil
 	}
-	_, err = m.git(ctx, "symbolic-ref", upstreamHeadRef, upstreamBranchPrefix+defaultBranch)
+	_, err = m.git(ctx, "symbolic-ref", relayHeadRef, relayBranchPrefix+defaultBranch)
 	return err
 }
 
 func refspec(namespace string) string {
-	return "+" + upstreamSources[namespace] + "*:" + upstreamPrefix + namespace + "/*"
+	return "+refs/" + namespace + "/*:" + relayPrefix + namespace + "/*"
 }
 
 // parseListing reads what ls-remote --symref printed: the refs the upstream has
@@ -139,37 +132,24 @@ func parseListing(listing string) (listed map[string]bool, defaultBranch string)
 	return listed, defaultBranch
 }
 
-type upstreamRef struct{ ref, namespace, name, object string }
-
-func (r *Repo) upstreamRefs(ctx context.Context) ([]upstreamRef, error) {
-	var prefixes []string
-	for namespace := range upstreamSources {
-		prefixes = append(prefixes, upstreamPrefix+namespace)
-	}
-	refs, err := r.refs(ctx, prefixes...)
-	if err != nil {
-		return nil, err
-	}
-	var held []upstreamRef
-	for ref, object := range refs {
-		namespace, name, _ := strings.Cut(strings.TrimPrefix(ref, upstreamPrefix), "/")
-		held = append(held, upstreamRef{ref: ref, namespace: namespace, name: name, object: object})
-	}
-	return held, nil
+// heldRefs maps each ref kept of the upstream to its object.
+func (r *Repo) heldRefs(ctx context.Context) (map[string]string, error) {
+	return r.refs(ctx, relayPrefix+"heads", relayPrefix+"tags", relayPrefix+"dolt")
 }
 
 // dropStale deletes the refs the upstream no longer has, and every Dolt one when
 // none is opted in. The fetch's own pruning comes too late: in one transaction Git
 // cannot delete foo and create foo/bar.
 func (m mirror) dropStale(ctx context.Context, listed map[string]bool, dolt bool) error {
-	held, err := m.upstreamRefs(ctx)
+	held, err := m.heldRefs(ctx)
 	if err != nil {
 		return err
 	}
 	var deletions strings.Builder
-	for _, ref := range held {
-		if !listed[upstreamSources[ref.namespace]+ref.name] || ref.namespace == "dolt" && !dolt {
-			fmt.Fprintf(&deletions, "delete %s\n", ref.ref)
+	for ref := range held {
+		source := "refs/" + strings.TrimPrefix(ref, relayPrefix)
+		if !listed[source] || !dolt && strings.HasPrefix(source, doltPatternPrefix) {
+			fmt.Fprintf(&deletions, "delete %s\n", ref)
 		}
 	}
 	return m.updateRefs(ctx, deletions.String())
