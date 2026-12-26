@@ -187,6 +187,19 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	return s, nil
 }
 
+// Installed maps every branch, tag and Dolt ref to what it holds.
+func (r *Repo) Installed(ctx context.Context) (map[string]string, error) {
+	held, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
+	if err != nil {
+		return nil, err
+	}
+	installed := map[string]string{}
+	for ref, value := range held {
+		installed[ref] = value.object
+	}
+	return installed, nil
+}
+
 // Install makes the refs that relay.Managed accepts equal v.Refs, points HEAD at
 // the branch v.Head when v.Refs has it, and records when it did.
 func (r *Repo) Install(ctx context.Context, v relay.View) error {

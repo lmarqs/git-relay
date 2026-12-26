@@ -47,7 +47,7 @@ func preReceive(ctx context.Context, s settings) int {
 	refusal := relay.AcceptPush(ctx, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits: repo.Commits(),
 		Scan:    gitleaks.Scanner(s.gitleaks, repo.Path()),
-		Publish: publish(s, repo, snapshot.Upstream, lockFile),
+		Publish: publish(s, repo, snapshot.Upstream, lockFile, updates),
 	})
 	if refusal != "" {
 		// AcceptPush has filtered it, and alone may say that a ref moved.
@@ -104,12 +104,20 @@ func inheritedLock(repo *gitrepo.Repo) *os.File {
 }
 
 // publish sends a push to the daemon under the repository's lock, which it
-// leaves taken. It tells the pusher why the daemon gave no outcome.
-func publish(s settings, repo *gitrepo.Repo, upstream string, lockFile *os.File) relay.Publish {
+// leaves taken, unless a refresh since the push was judged has left no room for
+// updates here. It tells the pusher why there is no outcome.
+func publish(s settings, repo *gitrepo.Repo, upstream string, lockFile *os.File, updates []relay.Update) relay.Publish {
 	return func(ctx context.Context, publications []relay.Publication) (relay.Outcome, error) {
 		send := func() (relay.Outcome, error) {
 			if err := lock(ctx, lockFile); err != nil {
 				return relay.Outcome{}, err
+			}
+			installed, err := repo.Installed(ctx)
+			if err != nil {
+				return relay.Outcome{}, err
+			}
+			if !relay.RoomFor(installed, updates) {
+				return relay.Outcome{Result: relay.Moved}, nil
 			}
 			quarantine, err := shareWithGroup(os.Getenv("GIT_QUARANTINE_PATH"))
 			if err != nil {

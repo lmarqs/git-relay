@@ -2143,6 +2143,36 @@ exit ${SYNC_STATUS:-0}`)
 	}
 }
 
+// A refresh while a push is vetted can take the place of a branch the push
+// creates: the push must not reach the upstream and then be refused here.
+func TestPushPublishesNothingItHasNoRoomFor(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	pause, began, release := s.pausing()
+	s.gitleaks(pause)
+	cmd, _, stderr := c.command("push", "--atomic", "origin", "HEAD:refs/heads/newfoo/bar", "HEAD:refs/heads/also")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, began)
+	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/newfoo", "main")
+	if got := s.relay("sync", "o/r"); got.exit != 0 {
+		t.Fatalf("sync = %+v", got)
+	}
+	touch(t, release)
+
+	err := cmd.Wait()
+
+	if err == nil || !strings.Contains(stderr.String(), "the upstream changed (non-fast-forward)") {
+		t.Errorf("push = %v, want it refused as a race\n%s", err, stderr)
+	}
+	if got := objectAt(t, s.upstream, "refs/heads/agents"); got != "" {
+		t.Errorf("the upstream got %s", got)
+	}
+}
+
 var refreshLine = regexp.MustCompile(`last refresh: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n`)
 
 func TestStatus(t *testing.T) {
