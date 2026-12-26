@@ -61,13 +61,24 @@ git -c init.defaultBranch=main init -q /tmp/seed
 git -C /tmp/seed -c user.name=seed -c user.email=seed@example.test commit -q --allow-empty -m initial
 git init -q --bare -b main "$upstream"
 git -C /tmp/seed push -q "$upstream" main
+# GitHub runs none of the git server's hooks.
+git -C "$upstream" config core.hooksPath hooks
 chown -R git-relay:git "$upstream"
 git config --system safe.directory "$upstream"
+
+# The Bash server's hooks, system-wide as git-server:up installs them: only what
+# serve sets per request keeps them from a switched repo.
+install -d -m 755 /usr/local/share/git-hooks
+install -m 755 "$here/git-ref-policy" /usr/local/bin/git-ref-policy
+ln -s /usr/local/bin/git-ref-policy /usr/local/share/git-hooks/git-ref-policy
+install -m 755 "$here/git-pre-receive" "$here/git-post-receive" /usr/local/share/git-hooks/
+mv /usr/local/share/git-hooks/git-pre-receive /usr/local/share/git-hooks/pre-receive
+mv /usr/local/share/git-hooks/git-post-receive /usr/local/share/git-hooks/post-receive
+git config --system core.hooksPath /usr/local/share/git-hooks
 
 # A repo switched to git-relay.
 as git env HOME=/srv/git git init -q --bare -b main "$relay"
 as git git --git-dir="$relay" config remote.github.url "file://$upstream"
-as git git --git-dir="$relay" config core.hooksPath /usr/local/share/git-relay-hooks
 as git git --git-dir="$relay" config relay.enabled true
 install -d -m 755 /usr/local/share/git-relay-hooks /srv/git/git-shell-commands
 ln -s /usr/local/bin/git-relay /usr/local/share/git-relay-hooks/pre-receive
