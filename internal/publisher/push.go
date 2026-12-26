@@ -115,7 +115,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
 	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views}
-	return u.push(ctx), nil
+	return u.push(ctx)
 }
 
 // vet refuses what must not reach the upstream, and returns the two object
@@ -286,7 +286,8 @@ func (u upload) git(ctx context.Context, args ...string) (stdout, stderr string,
 	return runGit(ctx, u.env, append(config, args...)...)
 }
 
-func (u upload) push(ctx context.Context) relay.Outcome {
+// push returns an error, and no Outcome, if git push never ran.
+func (u upload) push(ctx context.Context) (relay.Outcome, error) {
 	args := []string{"push", "--porcelain", "--atomic", "--no-verify", "--no-follow-tags", "--no-recurse-submodules"}
 	for _, pub := range u.pubs {
 		args = append(args, "--force-with-lease="+pub.Ref+":"+pub.Old)
@@ -297,18 +298,22 @@ func (u upload) push(ctx context.Context) relay.Outcome {
 	}
 	stdout, stderr, err := u.git(ctx, args...)
 	if err == nil {
-		return relay.Outcome{Result: relay.Accepted}
+		return relay.Outcome{Result: relay.Accepted}, nil
+	}
+	var unrun notStarted
+	if errors.As(err, &unrun) {
+		return relay.Outcome{}, fmt.Errorf("git push did not start: %w", err)
 	}
 	why := u.detail(stderr, stdout, false)
 	if ctx.Err() != nil {
-		return unfinished(ctx, why)
+		return unfinished(ctx, why), nil
 	}
 	result, settled := classify(stdout, u.pubs)
 	if !settled {
 		result = u.compare(ctx)
 		// A listing cut short says nothing about the upstream.
 		if ctx.Err() != nil {
-			return unfinished(ctx, why)
+			return unfinished(ctx, why), nil
 		}
 	}
 	// The pusher is shown a refusal, so it holds only what the upstream said.
@@ -318,7 +323,7 @@ func (u upload) push(ctx context.Context) relay.Outcome {
 	if why == "" {
 		why = err.Error()
 	}
-	return relay.Outcome{Result: result, Detail: why}
+	return relay.Outcome{Result: result, Detail: why}, nil
 }
 
 // refReport reads a line of git push --porcelain about one of pubs.
@@ -452,12 +457,18 @@ func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// notStarted is the error of a git that never ran.
+type notStarted struct{ error }
+
 // runGit runs git to its end.
 func runGit(ctx context.Context, env []string, args ...string) (stdout, stderr string, err error) {
 	cmd := gitCommand(ctx, env, args...)
 	out, errs := &capped{max: maxStdout}, &capped{max: maxStderr}
 	cmd.Stdout, cmd.Stderr = out, errs
-	err = cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return "", "", notStarted{err}
+	}
+	err = cmd.Wait()
 	// Git itself succeeded; only something it left behind kept a pipe open.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
