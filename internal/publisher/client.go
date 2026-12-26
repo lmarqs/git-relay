@@ -21,8 +21,9 @@ import (
 type Client struct{ Socket string }
 
 // Publish publishes what the session s pushed. An error, with a zero Outcome,
-// means the daemon did not answer; an unreachable upstream is an Outcome. A push
-// naming something that is not valid UTF-8 is Refused without asking the daemon.
+// means the daemon did not answer, was busy, or failed before it asked the
+// upstream anything; an unreachable upstream is an Outcome. A push naming
+// something that is not valid UTF-8 is Refused without asking the daemon.
 func (c Client) Publish(s Session) relay.Publish {
 	return func(ctx context.Context, pubs []relay.Publication) (relay.Outcome, error) {
 		if !allUTF8(s, pubs) {

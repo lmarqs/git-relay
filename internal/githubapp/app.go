@@ -166,11 +166,17 @@ func (a *App) remember(repo repository, token readToken) {
 	a.readTokens[repo.folded()] = token
 }
 
+// ownFailure is a failure of the App's, met before GitHub is asked anything.
+type ownFailure struct{ error }
+
+// Local reports that nothing was asked of GitHub.
+func (ownFailure) Local() bool { return true }
+
 // jwt signs the App's own credential.
 func (a *App) jwt() (string, error) {
 	key, err := parseKey(a.key)
 	if err != nil {
-		return "", err
+		return "", ownFailure{err}
 	}
 	now := a.clock().Unix()
 	claims, err := json.Marshal(struct {

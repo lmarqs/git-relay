@@ -24,7 +24,7 @@ func TestPublishWithoutAnApp(t *testing.T) {
 	session.URL = "https://github.com/o/r.git"
 	tip := f.quarantined("tip", f.shared("base"))
 
-	got := p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}})
+	got := outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}}))
 
 	wantResult(t, got, relay.Accepted)
 	if at := f.ref(branch); at != tip {

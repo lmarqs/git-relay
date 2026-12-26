@@ -31,13 +31,18 @@ func linkedPayload(magic []byte) []byte {
 	return slices.Concat(magic, version, []byte(strings.Repeat(linkedText+"\n", 100)))
 }
 
-func wantNothingLinked(t *testing.T, got relay.Outcome) {
+// wantNothingLinked looks at both ways a publish answers.
+func wantNothingLinked(t *testing.T, got relay.Outcome, failed error) {
 	t.Helper()
+	said := got.Detail
+	if failed != nil {
+		said += failed.Error()
+	}
 	// Of a bitmap git reads the upper half alone, and names no file with it.
 	bitmapVersion := fmt.Sprintf("version '%d'", linkedVersion>>16)
 	for _, forbidden := range []string{linkedText, strconv.Itoa(linkedVersion), bitmapVersion, linkedToken} {
-		if strings.Contains(got.Detail, forbidden) {
-			t.Errorf("detail holds %q: %s", forbidden, got.Detail)
+		if strings.Contains(said, forbidden) {
+			t.Errorf("the answer holds %q: %s", forbidden, said)
 		}
 	}
 }
@@ -142,12 +147,12 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 					p := f.pusher()
 					p.token = fixedToken(linkedToken)
 
-					got := p.publish(context.Background(), f.session(), []relay.Publication{pub})
+					got, err := p.publish(context.Background(), f.session(), []relay.Publication{pub})
 
 					if got.Result == relay.Accepted {
 						t.Error("accepted a push whose objects cannot be read")
 					}
-					wantNothingLinked(t, got)
+					wantNothingLinked(t, got, err)
 				})
 			}
 		}
@@ -217,12 +222,12 @@ func TestPublishShowsNothingWhenADirectoryIsReplaced(t *testing.T) {
 				p := f.pusher()
 				p.token = fixedToken(linkedToken)
 
-				got := p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, Old: base, New: tip}})
+				got, err := p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, Old: base, New: tip}})
 
 				if _, err := os.Stat(swapped); err != nil {
 					t.Fatalf("nothing was replaced: %v", err)
 				}
-				wantNothingLinked(t, got)
+				wantNothingLinked(t, got, err)
 				if _, err := os.Stat(ran); err == nil {
 					t.Error("a program of the git user's ran")
 				}

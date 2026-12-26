@@ -63,11 +63,13 @@ func initRepo(ctx context.Context, dir string) error {
 }
 
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
-// Detail of every result but Accepted says why, and never holds the token.
-func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication) relay.Outcome {
+// Detail of every result but Accepted says why, and never holds the token. An
+// error, with a zero Outcome, means that the daemon failed before it asked the
+// upstream anything.
+func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication) (relay.Outcome, error) {
 	quarantine, objects, err := p.vet(s, pubs)
 	if err != nil {
-		return refused(err.Error())
+		return refused(err.Error()), nil
 	}
 	env := append(cleanEnv(p.gitDir), "GIT_DIR="+p.gitDir)
 	var views []string
@@ -77,7 +79,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	} {
 		view, err := viewObjects(p.gitDir, borrowed.dir)
 		if err != nil {
-			return relay.Outcome{Result: relay.Unreachable, Detail: err.Error()}
+			return relay.Outcome{}, fmt.Errorf("cannot show git the pushed objects: %w", err)
 		}
 		defer os.RemoveAll(view)
 		views = append(views, filepath.Base(view))
@@ -92,13 +94,20 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	defer cancel()
 	if err := fastForwards(ctx, env, pubs); err != nil {
 		if ctx.Err() != nil {
-			return unfinished(ctx, "")
+			return relay.Outcome{}, fmt.Errorf("checking the history did not finish: %w", ctx.Err())
 		}
-		return refused(err.Error())
+		return refused(err.Error()), nil
+	}
+	if err := readable(ctx, env, pubs); err != nil {
+		return relay.Outcome{}, err
 	}
 	token, err := p.token(ctx, s.URL)
 	if err != nil {
-		return tokenFailure(err)
+		var own interface{ Local() bool }
+		if errors.As(err, &own) && own.Local() {
+			return relay.Outcome{}, err
+		}
+		return tokenFailure(err), nil
 	}
 	protocols := "https"
 	if p.protocols == "https:file" {
@@ -106,7 +115,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
 	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views}
-	return u.push(ctx)
+	return u.push(ctx), nil
 }
 
 // vet refuses what must not reach the upstream, and returns the two object
@@ -214,6 +223,27 @@ func fastForwards(ctx context.Context, env []string, pubs []relay.Publication) e
 			return uncheckable
 		case !reached:
 			return fmt.Errorf("%s would rewrite history", pub.Ref)
+		}
+	}
+	return nil
+}
+
+// readable fails unless git can read what each of pubs pushes. git push finds out
+// too late: it fails as it does for an upstream it cannot reach.
+func readable(ctx context.Context, env []string, pubs []relay.Publication) error {
+	var ids strings.Builder
+	for _, pub := range pubs {
+		ids.WriteString(pub.New + "\n")
+	}
+	cmd := gitCommand(ctx, env, "cat-file", "--batch-check")
+	answers := &capped{max: maxStdout}
+	cmd.Stdin, cmd.Stdout = strings.NewReader(ids.String()), answers
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("cannot read the pushed objects: %w", err)
+	}
+	for _, answer := range strings.Split(answers.String(), "\n") {
+		if id, missing := strings.CutSuffix(answer, " missing"); missing {
+			return fmt.Errorf("cannot read %s", id)
 		}
 	}
 	return nil

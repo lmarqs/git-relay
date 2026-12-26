@@ -337,6 +337,28 @@ func TestNew(t *testing.T) {
 	}
 }
 
+// An unusable key fails before GitHub is asked, and says so.
+func TestAnUnusableKeyIsALocalFailure(t *testing.T) {
+	local := func(err error) bool {
+		var own interface{ Local() bool }
+		return errors.As(err, &own) && own.Local()
+	}
+	f, app := newFake(t)
+	app.key = []byte("no key")
+	for name, get := range methods(app) {
+		if _, err := get(context.Background(), repoAB); !local(err) || refused(err) {
+			t.Errorf("%s = %v, want a local failure", name, err)
+		}
+	}
+	app.key = pkcs1()
+	f.answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	for name, get := range methods(app) {
+		if _, err := get(context.Background(), repoAB); err == nil || local(err) {
+			t.Errorf("%s = %v, want GitHub's failure", name, err)
+		}
+	}
+}
+
 func TestConcurrentReadTokens(t *testing.T) {
 	_, app := newFake(t)
 	var all sync.WaitGroup

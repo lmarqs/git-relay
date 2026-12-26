@@ -110,7 +110,7 @@ func TestPublish(t *testing.T) {
 		session.URL = "file://" + filepath.Join(f.base, "nowhere.git")
 		pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 
-		wantResult(t, f.pusher().publish(context.Background(), session, pubs), relay.Unreachable)
+		wantResult(t, outcomeOf(t)(f.pusher().publish(context.Background(), session, pubs)), relay.Unreachable)
 	})
 }
 
@@ -280,7 +280,7 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 			}
 			change(f, &a)
 
-			got := a.pusher.publish(context.Background(), a.session, a.pubs)
+			got := outcomeOf(t)(a.pusher.publish(context.Background(), a.session, a.pubs))
 
 			wantResult(t, got, relay.Refused)
 			if minted {
@@ -428,9 +428,12 @@ func TestPublishTimesOutInTheWalk(t *testing.T) {
 			defer cancel()
 			started := time.Now()
 
-			got := p.publish(ctx, f.session(), pubs)
+			got, err := p.publish(ctx, f.session(), pubs)
 
-			wantResult(t, got, relay.Unreachable)
+			// Nothing was asked of the upstream, so nothing is said of it.
+			if got != (relay.Outcome{}) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("publish = %+v, %v, want no outcome and the deadline", got, err)
+			}
 			if took := time.Since(started); took >= pipeWait {
 				t.Errorf("took %s", took)
 			}
@@ -450,7 +453,7 @@ func TestPublishTimesOutListingRefs(t *testing.T) {
 	p.timeout = 3 * time.Second
 	started := time.Now()
 
-	got := p.publish(context.Background(), f.session(), pubs)
+	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
 	if took := time.Since(started); took >= p.timeout+pipeWait {
@@ -471,7 +474,7 @@ func TestPublishRefusesARefListedTwice(t *testing.T) {
 		return "", nil
 	}
 
-	got := p.publish(context.Background(), f.session(), []relay.Publication{pub, pub})
+	got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{pub, pub}))
 
 	wantResult(t, got, relay.Refused)
 	if want := branch + " is listed twice"; got.Detail != want {
@@ -704,7 +707,7 @@ func TestPublishTimesOut(t *testing.T) {
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 	started := time.Now()
 
-	got := p.publish(context.Background(), f.session(), pubs)
+	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
 	// A helper left running would hold git's pipes until pipeWait closes them.
@@ -737,7 +740,7 @@ func TestPublishTokenFailure(t *testing.T) {
 			p := f.pusher()
 			p.token = func(context.Context, string) (string, error) { return "", c.err }
 
-			got := p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+			got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}))
 
 			wantResult(t, got, c.want)
 			if got.Detail != c.err.Error() {
@@ -757,7 +760,7 @@ func TestDetailHidesTheToken(t *testing.T) {
 	p := f.pusher()
 	p.token = fixedToken(token)
 
-	got := p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+	got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}))
 
 	wantResult(t, got, relay.Refused)
 	for _, want := range []string{"remote: saw ***", "[remote rejected] (pre-receive hook declined)", "; "} {
@@ -873,7 +876,7 @@ func TestTokenGoesToGitHubOnly(t *testing.T) {
 	publish := func(host string, pub relay.Publication) relay.Outcome {
 		session := f.session()
 		session.URL = "https://" + host + "/o/r.git"
-		return p.publish(context.Background(), session, []relay.Publication{pub})
+		return outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{pub}))
 	}
 	base := f.shared("base")
 	elsewhere := f.shared("elsewhere", base)

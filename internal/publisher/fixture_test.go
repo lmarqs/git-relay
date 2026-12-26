@@ -184,7 +184,18 @@ func (f *fixture) pusher() pusher {
 
 func (f *fixture) publish(pubs ...relay.Publication) relay.Outcome {
 	f.t.Helper()
-	return f.pusher().publish(context.Background(), f.session(), pubs)
+	return outcomeOf(f.t)(f.pusher().publish(context.Background(), f.session(), pubs))
+}
+
+// outcomeOf takes the outcome of a publish the daemon did not fail at.
+func outcomeOf(t *testing.T) func(relay.Outcome, error) relay.Outcome {
+	return func(outcome relay.Outcome, err error) relay.Outcome {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("publish = %v", err)
+		}
+		return outcome
+	}
 }
 
 // fixedToken answers every URL with token.

@@ -195,10 +195,17 @@ func (s *Server) handler(gitDir string) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.publishTimeout, pushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
-		if !publishes.run(ctx, func() { outcome = p.publish(ctx, session, request.Publications) }) {
+		var failed error
+		if !publishes.run(ctx, func() { outcome, failed = p.publish(ctx, session, request.Publications) }) {
 			// Not an Outcome: nothing is known of the upstream.
 			log.Printf("publish %q: gave up waiting for a free slot", loggable(session.Repo))
 			http.Error(w, busy, http.StatusServiceUnavailable)
+			return
+		}
+		if failed != nil {
+			// Not an Outcome either.
+			log.Printf("publish %q: %q", loggable(session.Repo), loggable(failed.Error()))
+			http.Error(w, "the publisher could not start the push", http.StatusInternalServerError)
 			return
 		}
 		reply(w, report(session.Repo, outcome))
