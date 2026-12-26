@@ -238,8 +238,8 @@ func (s *Server) handler(gitDir string) http.Handler {
 	return mux
 }
 
-// holding answers busy, reading nothing of the body, to a request beyond those
-// that held has room for.
+// holding answers busy to a request beyond those that held has room for, and
+// keeps nothing of it.
 func holding(held slots, serve http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		select {
