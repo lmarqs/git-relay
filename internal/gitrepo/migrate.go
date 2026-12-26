@@ -100,7 +100,8 @@ func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error)
 }
 
 // keep copies under refs/legacy every ref of namespaces that held does not report,
-// in one transaction and over no ref.
+// over no ref. In the same transaction it removes a ref named as one of
+// namespaces is.
 func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, namespaces ...string) ([]Kept, error) {
 	local, err := r.refs(ctx, namespaces...)
 	if err != nil {
@@ -112,7 +113,7 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 	}
 
 	var kept []Kept
-	var creations strings.Builder
+	var changes strings.Builder
 	for _, ref := range slices.Sorted(maps.Keys(local)) {
 		object := local[ref].object
 		if held(ref, object) {
@@ -124,11 +125,16 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 		}
 		if !there {
 			legacy[target] = refValue{object: object}
-			fmt.Fprintf(&creations, "create %s %s\n", target, object)
+			fmt.Fprintf(&changes, "create %s %s\n", target, object)
+		}
+		// Among the mirrored refs it would stay visible, and Git could store none
+		// below it.
+		if slices.Contains(namespaces, ref) {
+			fmt.Fprintf(&changes, "delete %s %s\n", ref, object)
 		}
 		kept = append(kept, Kept{Ref: ref, Legacy: target})
 	}
-	return kept, r.updateRefs(ctx, creations.String())
+	return kept, r.updateRefs(ctx, changes.String())
 }
 
 // legacyName is the ref under refs/legacy that is to keep object, which

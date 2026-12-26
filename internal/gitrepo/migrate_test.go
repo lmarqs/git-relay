@@ -141,6 +141,14 @@ printf '\n200'`)
 	}
 }
 
+// wantKept checks that ref holds object.
+func (s *server) wantKept(ref, object string) {
+	s.t.Helper()
+	if got := refsIn(s.t, s.r.Path(), ref)[ref]; got != object {
+		s.t.Errorf("%s = %q, want %s", ref, got, object)
+	}
+}
+
 // switchOn switches the repo, and returns where each ref it kept went.
 func (s *server) switchOn() map[string]string {
 	s.t.Helper()
@@ -443,6 +451,39 @@ func TestSwitchKeepsABranchNamedAsAWorkersOnGitHub(t *testing.T) {
 			}
 			if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, want) {
 				t.Errorf("refs/legacy = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// update-ref takes a ref called as a namespace is, which Git would go on showing
+// among the mirrored refs and could store none below.
+func TestSwitchOnMovesARefOnANamespacesName(t *testing.T) {
+	t.Parallel()
+	for _, root := range []string{"refs/dolt", "refs/heads", "refs/tags"} {
+		t.Run(root, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			stored := s.store("stored")
+			s.u.work.Git(t, "tag", "v1", main)
+			s.u.push(t, main+":refs/heads/main", "refs/tags/v1", stored+":refs/dolt/data")
+			editPolicy(t, s.r, []string{"refs/dolt/data"}, nil)
+			local := s.commit(main, "local", map[string]string{"a": "2"})
+			s.u.work.Git(t, "push", "--quiet", s.r.Path(), local+":refs/keep/local")
+			relaytest.Git(t, s.r.Path(), "update-ref", root, local)
+
+			reported := s.switchOn()
+
+			legacy := "refs/legacy/" + strings.TrimPrefix(root, "refs/")
+			if want := map[string]string{root: legacy}; !maps.Equal(reported, want) {
+				t.Errorf("SwitchOn reports %v, want %v", reported, want)
+			}
+			s.wantKept(legacy, local)
+			s.refresh()
+			want := map[string]string{"refs/heads/main": main, "refs/tags/v1": main, "refs/dolt/data": stored}
+			if got := managedRefs(t, s.r); !maps.Equal(got, want) {
+				t.Errorf("after a refresh the refs are %v, want %v", got, want)
 			}
 		})
 	}
