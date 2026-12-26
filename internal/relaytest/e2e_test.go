@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -791,6 +792,64 @@ done`, head, quote(prepared), waiting(updated)))
 	}
 	if err := s.lockWithin(10 * time.Second); err != nil {
 		t.Errorf("after the push: %v", err)
+	}
+}
+
+// Git starts auto gc, detached, after a fetch and after a push, and it keeps
+// every descriptor its parent had: one started by receive-pack keeps the lock.
+func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ran, release := s.path("gc-ran"), s.path("gc-release")
+	// The child that outlives the hook stands for the detached gc.
+	relaytest.WriteScript(t, s.path("hooks", "pre-auto-gc"),
+		fmt.Sprintf(": > %s\n(%s) </dev/null >/dev/null 2>&1 &\nexit 1", quote(ran), waiting(release)))
+	t.Cleanup(func() { touch(t, release) })
+	plain := s.newRelayRepo("o/plain")
+	for _, repo := range []string{s.repo, plain} {
+		// Two packs make auto gc due, and every transfer leaves one.
+		for _, setting := range [][]string{
+			{"transfer.unpackLimit", "1"}, {"gc.autoPackLimit", "1"}, {"maintenance.strategy", "gc"},
+		} {
+			relaytest.Git(t, repo, "config", setting[0], setting[1])
+		}
+	}
+	gcRan := func() bool {
+		t.Helper()
+		err := os.Remove(ran)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	c := s.clone("worker-1")
+
+	s.upstreamCommit("second pack")
+	c.git("fetch", "-q")
+	if !gcRan() {
+		t.Error("the refresh's fetch ran no auto gc")
+	}
+	if err := s.lockWithin(time.Second); err != nil {
+		t.Errorf("after a fetch: %v", err)
+	}
+
+	c.commit("work", "work\n")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+	if err := s.lockWithin(time.Second); err != nil {
+		t.Errorf("after a push: %v", err)
+	}
+	if got := relaytest.Git(t, s.repo, "config", "--default", "unset", "receive.autogc"); got != "unset" {
+		t.Errorf("the repo's receive.autogc is %q, want it unset", got)
+	}
+
+	// Without an upstream nothing is locked, and only the push can start gc.
+	c.git("remote", "set-url", "origin", "worker-1@relay:o/plain.git")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/first")
+	gcRan()
+	c.commit("more", "more\n")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/second")
+	if !gcRan() {
+		t.Error("a push to a repo without an upstream ran no auto gc")
 	}
 }
 

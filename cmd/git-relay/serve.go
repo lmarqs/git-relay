@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,6 +74,9 @@ func serve(ctx context.Context, s settings) int {
 		return 1
 	}
 	return handOver(ctx, func() error {
+		if err := setReceiveConfig(ctx, service, repo); err != nil {
+			return err
+		}
 		// GitHub's names ignore case: git-shell is given the repo's own.
 		if found != name {
 			return sshcmd.Exec(service, found+".git", lockFile)
@@ -89,6 +94,49 @@ func handOver(ctx context.Context, replace func() error) int {
 	}
 	say("git-serve: %v", replace())
 	return 1
+}
+
+// setReceiveConfig adds to the environment git-shell inherits, and leaves the
+// repository's own configuration alone, so that nothing stays behind when the
+// repository loses its upstream.
+func setReceiveConfig(ctx context.Context, service string, repo *gitrepo.Repo) error {
+	snapshot, err := repo.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	variables, err := withoutReceiveGC(service, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
+	if err != nil {
+		return err
+	}
+	for name, value := range variables {
+		if err := os.Setenv(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withoutReceiveGC is the environment that keeps receive-pack from starting auto
+// gc on a repository with an upstream, after the count settings the environment
+// already has. That gc, detached, would inherit the lock's descriptor and keep
+// the lock after the push. The fetch of each refresh still runs it.
+func withoutReceiveGC(service, upstream, count string) (map[string]string, error) {
+	if !strings.HasSuffix(service, "receive-pack") || upstream == "" {
+		return nil, nil
+	}
+	var next uint64
+	if count != "" {
+		var err error
+		if next, err = strconv.ParseUint(count, 10, 31); err != nil {
+			return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count", count)
+		}
+	}
+	index := strconv.FormatUint(next, 10)
+	return map[string]string{
+		"GIT_CONFIG_KEY_" + index:   "receive.autogc",
+		"GIT_CONFIG_VALUE_" + index: "false",
+		"GIT_CONFIG_COUNT":          strconv.FormatUint(next+1, 10),
+	}, nil
 }
 
 // passOn gives git-shell the command as it came, with no lock: nothing was
