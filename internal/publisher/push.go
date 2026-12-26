@@ -53,6 +53,18 @@ type pusher struct {
 	timeout   time.Duration // for the upstream push; 0 is 120 s
 	extraEnv  []string      // added to git's environment; only tests set it
 	gitPath   string        // "" is git from PATH; only tests set it
+	limit     timeLimit
+}
+
+// timeLimit is context.WithTimeout when nil; only tests set it, to start the
+// clock later.
+type timeLimit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+
+func (l timeLimit) of(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if l == nil {
+		return context.WithTimeout(ctx, d)
+	}
+	return l(ctx, d)
 }
 
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
@@ -88,7 +100,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	if timeout == 0 {
 		timeout = pushTimeout
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := p.limit.of(ctx, timeout)
 	defer cancel()
 	if err := fastForwards(ctx, p.gitPath, env, pubs); err != nil {
 		if ctx.Err() != nil {

@@ -200,18 +200,16 @@ func TestFetchTimesOut(t *testing.T) {
 	listing := filepath.Join(t.TempDir(), "listing")
 	// The trailing command keeps the shell from replacing itself with sleep.
 	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
+	r.withTimeout = relaytest.ClockFrom(relaytest.Appears(t, listing))
 
-	start := time.Now()
 	_, err := r.Mirror(anonymous).Fetch(context.Background())
 
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("error = %v, want ErrUnreachable", err)
 	}
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("returned after %v", elapsed)
-	}
-	if _, err := os.Stat(listing); err != nil {
-		t.Errorf("the time ran out before ls-remote: %v", err)
+	// A helper left running would hold git's pipes until gitWaitDelay closes them.
+	if late := relaytest.Since(t, listing) - r.fetchTimeout; late >= gitWaitDelay/2 {
+		t.Errorf("returned %v after the time ran out", late)
 	}
 }
 
@@ -238,16 +236,15 @@ func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
 			r.fetchTimeout = time.Second
 			dir := t.TempDir()
 			stalled := filepath.Join(dir, "stalled")
-			fakeGit(t, r, fake(": > '"+stalled+"'; sleep 5; exit 128", dir))
+			fakeGit(t, r, fake(": > '"+stalled+"'; sleep 60; exit 128", dir))
+			r.withTimeout = relaytest.ClockFrom(relaytest.Appears(t, stalled))
 
 			_, err := r.Mirror(anonymous).Fetch(context.Background())
 
 			if !errors.Is(err, relay.ErrUnreachable) {
 				t.Errorf("error = %v, want ErrUnreachable", err)
 			}
-			if _, err := os.Stat(stalled); err != nil {
-				t.Fatalf("the time ran out before the %s: %v", step, err)
-			}
+			relaytest.Since(t, stalled)
 			calls := filepath.Join(dir, "calls")
 			fakeGit(t, r, "printf '%s\\n' \"$*\" >> '"+calls+"'")
 			if _, err := r.Mirror(anonymous).Fetch(context.Background()); !errors.Is(err, relay.ErrUnreachable) {
@@ -485,16 +482,14 @@ func untilEnded(ctx context.Context, _ string) (string, error) {
 func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
 	r := newRepo(t)
 	r.fetchTimeout = 100 * time.Millisecond
-	asked := false
+	asked := make(chan struct{})
+	r.withTimeout = relaytest.ClockFrom(asked)
 
 	err := fetchWithToken(t, context.Background(), r, func(limit context.Context, url string) (string, error) {
-		asked = true
+		close(asked)
 		return untilEnded(limit, url)
 	})
 
-	if !asked {
-		t.Error("the time ran out before the token was asked for")
-	}
 	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want ErrUnreachable and the deadline's", err)
 	}
@@ -540,7 +535,7 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	newUpstream(t, r)
 	listing := filepath.Join(t.TempDir(), "listing")
 	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, listing))(context.Background(), time.Second)
 	defer cancel()
 
 	_, err := r.Mirror(anonymous).Fetch(ctx)
@@ -551,9 +546,7 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
 		t.Errorf("no outage is marked: %v", err)
 	}
-	if _, err := os.Stat(listing); err != nil {
-		t.Errorf("the time ran out before ls-remote: %v", err)
-	}
+	relaytest.Since(t, listing)
 }
 
 func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {

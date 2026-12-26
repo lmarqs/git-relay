@@ -79,21 +79,18 @@ func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
 	hanging := filepath.Join(t.TempDir(), "hanging")
 	// The trailing command keeps the shell from replacing itself with sleep.
 	relaytest.Git(t, r.Path(), "config", "alias.hang", "!: > '"+hanging+"'; sleep 30; :")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	const limit = 300 * time.Millisecond
+	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, hanging))(context.Background(), limit)
 	defer cancel()
 
-	start := time.Now()
 	_, err := r.git(ctx, "hang")
 
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("error = %v, want context.DeadlineExceeded", err)
 	}
 	// A surviving grandchild would hold the output pipe until the wait delay passes.
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
-		t.Errorf("returned after %v", elapsed)
-	}
-	if _, err := os.Stat(hanging); err != nil {
-		t.Errorf("the time ran out before the alias ran: %v", err)
+	if late := relaytest.Since(t, hanging) - limit; late >= gitWaitDelay/2 {
+		t.Errorf("returned %v after the time ran out", late)
 	}
 }
 

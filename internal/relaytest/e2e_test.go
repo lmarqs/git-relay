@@ -1459,11 +1459,13 @@ func TestServeStopsWaitingForTheLockWhenToldTo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
+	reads, path := s.countingReads()
+	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell(), path)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
+	// Once serve has twice found the repo switched, it can only wait for the lock.
+	reads(2)
 	stopped := time.Now()
 	cmd.Process.Signal(syscall.SIGTERM)
 	cmd.Wait()
@@ -1517,6 +1519,33 @@ func TestServeStoppedDuringTheRefresh(t *testing.T) {
 			}
 		})
 	}
+}
+
+// countingReads returns the setting that puts first on PATH a git that records
+// each read of relay.enabled once it is done, and a wait for that many of them.
+func (s *server) countingReads() (wait func(n int), setting string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	read := s.path("read")
+	relaytest.WriteScript(s.t, s.path("bin", "git"), quote(git)+` "$@"
+status=$?
+case "$*" in *relay.enabled*) echo >> `+quote(read)+` ;; esac
+exit $status`)
+	wait = func(n int) {
+		s.t.Helper()
+		for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+			if reads, _ := os.ReadFile(read); len(reads) >= n {
+				return
+			}
+			if time.Now().After(deadline) {
+				s.t.Fatalf("relay.enabled was not read %d times", n)
+			}
+		}
+	}
+	return wait, "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
 // What follows is how a server takes to git-relay one repo at a time.

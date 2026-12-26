@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
 )
 
 const (
@@ -449,9 +450,9 @@ func TestPublishTimesOutInTheWalk(t *testing.T) {
 			ran := hang(f, "cat-file")
 			p := f.pusher()
 			p.timeout = limit.push
-			ctx, cancel := context.WithTimeout(context.Background(), limit.caller)
+			p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
+			ctx, cancel := p.limit(context.Background(), limit.caller)
 			defer cancel()
-			started := time.Now()
 
 			got, err := p.publish(ctx, f.session(), pubs)
 
@@ -459,11 +460,8 @@ func TestPublishTimesOutInTheWalk(t *testing.T) {
 			if got != (relay.Outcome{}) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("publish = %+v, %v, want no outcome and the deadline", got, err)
 			}
-			if took := time.Since(started); took >= pipeWait {
-				t.Errorf("took %s", took)
-			}
-			if _, err := os.Stat(ran); err != nil {
-				t.Errorf("the walk never ran: %v", err)
+			if late := relaytest.Since(t, ran) - min(limit.push, limit.caller); late >= pipeWait {
+				t.Errorf("returned %s after the time ran out", late)
 			}
 		})
 	}
@@ -477,16 +475,13 @@ func TestPublishTimesOutListingRefs(t *testing.T) {
 	ran := hang(f, "ls-remote")
 	p := f.pusher()
 	p.timeout = 3 * time.Second
-	started := time.Now()
+	p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
 
 	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
-	if took := time.Since(started); took >= p.timeout+pipeWait {
-		t.Errorf("took %s", took)
-	}
-	if _, err := os.Stat(ran); err != nil {
-		t.Errorf("the refs were never listed: %v", err)
+	if late := relaytest.Since(t, ran) - p.timeout; late >= pipeWait {
+		t.Errorf("returned %s after the time ran out", late)
 	}
 }
 
@@ -741,21 +736,18 @@ func TestPublishTimesOut(t *testing.T) {
 	f.hook(f.upstream, "pre-receive", ": > '"+ran+"'; sleep 30")
 	p := f.pusher()
 	p.timeout = time.Second
+	p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
-	started := time.Now()
 
 	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
 	// A helper left running would hold git's pipes until pipeWait closes them.
-	if took := time.Since(started); took >= pipeWait {
-		t.Errorf("took %s", took)
+	if late := relaytest.Since(t, ran) - p.timeout; late >= pipeWait {
+		t.Errorf("returned %s after the time ran out", late)
 	}
 	if at := f.ref(branch); at != "" {
 		t.Errorf("upstream has %q", at)
-	}
-	if _, err := os.Stat(ran); err != nil {
-		t.Errorf("the upstream's hook never ran: %v", err)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
 )
 
 // localFault is how a Token says that it failed before asking anything.
@@ -61,7 +62,10 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 				hung = hang(f, c.hangs)
 			}
 			s := f.server()
-			s.PublishTimeout = time.Second
+			if hung != "" {
+				s.PublishTimeout = time.Second
+				s.limit = relaytest.ClockFrom(relaytest.Appears(t, hung))
+			}
 			var asked atomic.Int32
 			s.PushToken = func(context.Context, string) (string, error) {
 				asked.Add(1)
@@ -79,9 +83,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
 			}
 			if hung != "" {
-				if _, err := os.Stat(hung); err != nil {
-					t.Errorf("git %s never ran: %v", c.hangs, err)
-				}
+				relaytest.Since(t, hung)
 			}
 			if asked.Load() != c.asked {
 				t.Errorf("the token function ran %d times, want %d", asked.Load(), c.asked)

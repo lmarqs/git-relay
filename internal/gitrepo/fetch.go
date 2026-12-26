@@ -51,7 +51,7 @@ func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	if m.recentOutage() {
 		return relay.Snapshot{}, fmt.Errorf("%w: it failed less than %v ago", relay.ErrUnreachable, outageMemory)
 	}
-	limit, cancel := context.WithTimeout(caller, m.fetchTimeout)
+	limit, cancel := m.withTimeout(caller, m.fetchTimeout)
 	defer cancel()
 
 	s, unreached, err := m.read(limit)

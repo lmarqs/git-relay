@@ -75,6 +75,7 @@ type Server struct {
 	writeTimeout    time.Duration // for a response to leave; 0 is 10 s
 	shutdownTimeout time.Duration // for requests to end on a stop; 0 is 10 s
 	gitPath         string        // "" is git from PATH; only tests set it
+	limit           timeLimit     // of a publish
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
@@ -185,7 +186,9 @@ func listen(socket string) (*net.UnixListener, error) {
 }
 
 func (s *Server) handler(scratch string) http.Handler {
-	p := pusher{root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath}
+	p := pusher{
+		root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath, limit: s.limit,
+	}
 	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
 	handle := func(path string, serve http.HandlerFunc) {
@@ -202,7 +205,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			reply(w, report(session.Repo, refused(err.Error())))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
+		ctx, cancel := s.limit.of(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
 		var failed error
