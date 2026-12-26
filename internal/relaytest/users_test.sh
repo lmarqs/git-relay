@@ -175,18 +175,28 @@ denied git "$key"
 denied git-relay "$key"
 denied git-relay /srv/git/.ssh/authorized_keys
 
-# Back to the Bash server: switch runs as git, and leaves receipts that the
-# publisher reads and replaces, and that the hook takes a worker's tag on.
+# Back to the Bash server: switch runs as git, queues what the upstream has and
+# leaves the receipts to the publisher, whose directories git cannot write.
+# As git-publish makes it on its first run.
+as publisher mkdir -p /var/lib/git-publish/marks
 install -m 755 "$here/git-serve" /usr/local/bin/git-serve-bash
 install -m 755 "$here/git-sync" /usr/local/bin/git-sync
 as git env HOME=/srv/git git-relay switch o/r off > /dev/null || fail "switch off as git failed"
+[[ "$(as git git --git-dir="$relay" rev-parse refs/vetted/heads/x)" == "$head" ]] || fail "switch off did not queue x"
+for dir in /var/lib/git-publish /var/lib/git-publish/marks /var/lib/git-publish/read-tokens; do
+  [[ -d "$dir" ]] || fail "$dir is missing, so that git cannot write it proves nothing"
+  if out="$(as git touch "$dir/planted" 2>&1)"; then
+    fail "git can write $dir"
+  fi
+  [[ "$out" == *"Permission denied"* ]] || fail "git writing $dir: $out"
+done
+echo "ok: git cannot write the publisher's directories"
+# As git-publish writes a receipt.
 mark="/var/lib/git-publish/marks/$(printf '%s %s' "$relay" x | sha1sum | cut -d' ' -f1)"
-[[ "$(as publisher cat "$mark")" == "$head" ]] || fail "publisher cannot read the receipt of x"
-# As git-publish writes one.
 as publisher sh -c 'printf "%s\n" "$2" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$mark" "$head" ||
-  fail "publisher cannot replace the receipt switch off wrote"
+  fail "the publisher cannot write a receipt"
 as git git config --file "$relay/publish-policy" worker.publishRef refs/tags/
 worker git -C /home/worker/r push -q origin "$head:refs/tags/v1" || fail "the Bash hook refused a tag on a published commit"
-echo "ok: after switch off the Bash server knows what was published"
+echo "ok: after switch off the Bash server takes a tag the publisher has a receipt for"
 
 echo "all checks passed"

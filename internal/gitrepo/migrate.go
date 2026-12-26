@@ -206,7 +206,9 @@ func free(refs map[string]refValue, target string) bool {
 
 // SwitchOff gives the repository back to the Bash scripts. Where it has an
 // upstream, it leaves their records matching what that holds now, and changes
-// nothing when it cannot be read. It keeps refs/legacy.
+// nothing when it cannot be read. It keeps refs/legacy. The publisher's next run
+// pushes what it finds queued, which the upstream has already, and writes the
+// receipts.
 func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 	lock, err := r.locked(ctx)
 	if err != nil {
@@ -245,9 +247,6 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if err := r.restoreBashRecords(ctx, s); err != nil {
 		return err
 	}
-	if err := r.restorePublisherRecords(ctx, s); err != nil {
-		return err
-	}
 	if err := os.RemoveAll(filepath.Join(r.dir, intentsDir)); err != nil {
 		return err
 	}
@@ -264,7 +263,8 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 }
 
 // restoreBashRecords makes refs/upstream and refs/mirrored what git-sync would
-// have recorded of s.
+// have recorded of s, and queues exactly the worker branches s has, in place of
+// what the Bash server had still to publish.
 func (r *Repo) restoreBashRecords(ctx context.Context, s relay.Snapshot) error {
 	want := map[string]string{}
 	for name, object := range s.Heads {
@@ -273,13 +273,16 @@ func (r *Repo) restoreBashRecords(ctx context.Context, s relay.Snapshot) error {
 	for name, object := range s.Tags {
 		want[upstreamTags+name] = object
 	}
+	for name, object := range s.Agents {
+		want[queuedHeads+name] = object
+	}
 	for ref, object := range relay.ViewOf(s).Refs {
 		// git-sync takes over a Dolt ref only where it holds what was mirrored.
 		if name, dolt := strings.CutPrefix(ref, doltPatternPrefix); dolt {
 			want[upstreamDolt+name], want[mirroredDolt+name] = object, object
 		}
 	}
-	current, err := r.refs(ctx, upstreamHeads, upstreamTags, upstreamDolt, mirroredDolt)
+	current, err := r.refs(ctx, upstreamHeads, upstreamTags, upstreamDolt, mirroredDolt, queuePrefix)
 	if err != nil {
 		return err
 	}

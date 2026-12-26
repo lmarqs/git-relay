@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -155,21 +157,36 @@ func (s *server) accepted(actor, refspec string) {
 	}
 }
 
-// receipts returns the commits the publisher's branch receipts hold.
-func (s *server) receipts() []string {
+// receipts returns what each of the publisher's branch receipts holds, by the
+// name of its file.
+func (s *server) receipts() map[string]string {
 	s.t.Helper()
 	files, err := filepath.Glob(filepath.Join(s.publisher, "marks", "*"))
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	var objects []string
+	receipts := map[string]string{}
 	for _, file := range files {
-		if !strings.HasPrefix(filepath.Base(file), "ref-") {
-			objects = append(objects, strings.TrimSpace(readFile(s.t, file)))
+		if name := filepath.Base(file); !strings.HasPrefix(name, "ref-") {
+			receipts[name] = strings.TrimSpace(readFile(s.t, file))
 		}
 	}
-	slices.Sort(objects)
-	return objects
+	return receipts
+}
+
+// receiptsOf is receipts() where git-publish has these branches, at these commits.
+func (s *server) receiptsOf(branches map[string]string) map[string]string {
+	s.t.Helper()
+	// The repository's physical path, which git-publish names them after.
+	dir, err := filepath.EvalSymlinks(s.r.Path())
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	receipts := map[string]string{}
+	for branch, object := range branches {
+		receipts[fmt.Sprintf("%x", sha1.Sum([]byte(dir+" "+branch)))] = object
+	}
+	return receipts
 }
 
 // wantKept checks that ref holds object.
@@ -645,6 +662,7 @@ func TestSwitchKeepsPublishedWorkRecognized(t *testing.T) {
 				relayed = s.commit(main, "relayed", map[string]string{"a": "4"})
 				s.u.push(t, relayed+":refs/heads/agents/relayed")
 				s.switchOff()
+				s.publish()
 			}
 
 			const refused = "requires a new lightweight tag on a published worker commit"
@@ -659,7 +677,7 @@ func TestSwitchKeepsPublishedWorkRecognized(t *testing.T) {
 	}
 }
 
-func TestSwitchOffRebuildsThePublisherRecords(t *testing.T) {
+func TestSwitchOffLeavesTheReceiptsToThePublisher(t *testing.T) {
 	t.Parallel()
 	for name, interrupted := range map[string]bool{"at once": false, "after an interrupted off": true} {
 		t.Run(name, func(t *testing.T) {
@@ -675,9 +693,12 @@ func TestSwitchOffRebuildsThePublisherRecords(t *testing.T) {
 			s.publish()
 			s.accepted("worker-1", s.commit(main, "queued", map[string]string{"a": "4"})+":refs/heads/queued")
 			s.switchOn()
+			policy := filepath.Join(s.r.Path(), "publish-policy")
+			relaytest.Git(t, s.r.Path(), "config", "--file", policy, "worker.publishRef", "refs/tags/")
 			after := s.commit(moved, "after", map[string]string{"a": "5"})
 			added := s.commit(main, "added", map[string]string{"a": "6"})
 			s.u.push(t, ":refs/heads/agents/gone", after+":refs/heads/agents/moved", added+":refs/heads/agents/added")
+			receipts := s.receipts()
 			if interrupted {
 				held := filepath.Join(s.r.Path(), "config.lock")
 				relaytest.WriteScript(t, held, "")
@@ -695,14 +716,23 @@ func TestSwitchOffRebuildsThePublisherRecords(t *testing.T) {
 			if got := refsIn(t, s.r.Path(), "refs/vetted"); !maps.Equal(got, want) {
 				t.Errorf("the queue is %v, want %v", got, want)
 			}
-			if got, want := s.receipts(), slices.Sorted(slices.Values([]string{after, added})); !slices.Equal(got, want) {
-				t.Errorf("the receipts hold %v, want %v", got, want)
+			if got := s.receipts(); !maps.Equal(got, receipts) {
+				t.Errorf("SwitchOff changed the receipts from %v to %v", receipts, got)
 			}
 			before := refsIn(t, s.u.dir)
+
 			s.publish()
+
 			if got := refsIn(t, s.u.dir); !maps.Equal(got, before) {
 				t.Errorf("the publisher changed the upstream from %v to %v", before, got)
 			}
+			// That of the branch the upstream deleted stays, as when the Bash
+			// server deletes one.
+			published := s.receiptsOf(map[string]string{"moved": after, "added": added, "gone": gone})
+			if got := s.receipts(); !maps.Equal(got, published) {
+				t.Errorf("the receipts are %v, want %v", got, published)
+			}
+			s.accepted("worker-1", after+":refs/tags/v1")
 		})
 	}
 }
