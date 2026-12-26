@@ -1,0 +1,445 @@
+package publisher
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
+)
+
+func TestClientPublishes(t *testing.T) {
+	t.Run("a publication is accepted", func(t *testing.T) {
+		f := newFixture(t)
+		d := start(t, f.server(), shortSocket(t))
+		tip := f.quarantined("tip", f.shared("base"))
+
+		got, err := d.client.Publish(f.session())(context.Background(), []relay.Publication{{Ref: branch, New: tip}})
+
+		if err != nil || got != (relay.Outcome{Result: relay.Accepted}) {
+			t.Fatalf("outcome = %+v, %v", got, err)
+		}
+		if at := f.ref(branch); at != tip {
+			t.Errorf("upstream has %q, want %q", at, tip)
+		}
+	})
+	t.Run("a refusal comes with its detail", func(t *testing.T) {
+		f := newFixture(t)
+		d := start(t, f.server(), shortSocket(t))
+		pubs := []relay.Publication{{Ref: "refs/heads/main", New: f.quarantined("tip")}}
+
+		got, err := d.client.Publish(f.session())(context.Background(), pubs)
+
+		want := relay.Outcome{Result: relay.Refused, Detail: `"refs/heads/main" cannot be published`}
+		if err != nil || got != want {
+			t.Errorf("outcome = %+v, %v, want %+v", got, err, want)
+		}
+	})
+	t.Run("a moved ref comes without detail", func(t *testing.T) {
+		f := newFixture(t)
+		d := start(t, f.server(), shortSocket(t))
+		f.setRef(branch, f.shared("elsewhere"))
+
+		got, err := d.client.Publish(f.session())(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+
+		if err != nil || got != (relay.Outcome{Result: relay.Moved}) {
+			t.Errorf("outcome = %+v, %v", got, err)
+		}
+	})
+	t.Run("an unreachable upstream is an outcome without detail", func(t *testing.T) {
+		f := newFixture(t)
+		d := start(t, f.server(), shortSocket(t))
+		session := f.session()
+		session.URL = "file://" + filepath.Join(f.base, "absent.git")
+
+		got, err := d.client.Publish(session)(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+
+		if err != nil || got != (relay.Outcome{Result: relay.Unreachable}) {
+			t.Errorf("outcome = %+v, %v", got, err)
+		}
+	})
+}
+
+func TestClientReadsToken(t *testing.T) {
+	const url = "https://github.com/o/r.git"
+	f := newFixture(t)
+	s := f.server()
+	s.ReadToken = func(_ context.Context, asked string) (string, error) { return "fake-token-for " + asked, nil }
+	d := start(t, s, shortSocket(t))
+
+	got, err := d.client.ReadToken(context.Background(), url)
+
+	if want := "fake-token-for " + url; err != nil || got != want {
+		t.Errorf("ReadToken = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestReadTokenError(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	s.ReadToken = func(context.Context, string) (string, error) { return "", errors.New("GitHub answered 503") }
+	d := start(t, s, shortSocket(t))
+
+	got, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
+
+	if got != "" || err == nil || !strings.Contains(err.Error(), "GitHub answered 503") {
+		t.Errorf("ReadToken = %q, %v", got, err)
+	}
+}
+
+func TestDaemonNotAnswering(t *testing.T) {
+	client := Client{Socket: shortSocket(t)}
+
+	got, err := client.Publish(Session{})(context.Background(), nil)
+	if err == nil || got != (relay.Outcome{}) {
+		t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
+	}
+	if token, err := client.ReadToken(context.Background(), "https://github.com/o/r.git"); err == nil || token != "" {
+		t.Errorf("ReadToken = %q, %v, want an error", token, err)
+	}
+}
+
+func TestUnusableAnswerIsNoOutcome(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+	}{
+		"a failure":            {http.StatusInternalServerError, `{"Result":1}`},
+		"another success code": {http.StatusAccepted, `{"Result":1}`},
+		"not JSON":             {http.StatusOK, "no"},
+		"cut short":            {http.StatusOK, `{"Result":1`},
+		"no result":            {http.StatusOK, `{}`},
+		"an unknown result":    {http.StatusOK, `{"Result":5,"Detail":"x"}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			socket := shortSocket(t)
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				w.WriteHeader(c.status)
+				io.WriteString(w, c.body)
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() { server.Close() })
+
+			got, err := Client{Socket: socket}.Publish(Session{})(context.Background(), nil)
+
+			if err == nil || got != (relay.Outcome{}) {
+				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
+			}
+		})
+	}
+}
+
+func TestClientGone(t *testing.T) {
+	f := newFixture(t)
+	d := start(t, f.server(), shortSocket(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pid, returned := f.publishIntoHang(ctx, d)
+
+	cancel()
+
+	wantGone(t, pid)
+	if err := <-returned; err == nil {
+		t.Error("a cancelled call returned no error")
+	}
+	if at := f.ref(branch); at != "" {
+		t.Errorf("upstream has %q", at)
+	}
+}
+
+func TestStopKillsRunningPush(t *testing.T) {
+	f := newFixture(t)
+	d := start(t, f.server(), shortSocket(t))
+	pid, returned := f.publishIntoHang(context.Background(), d)
+
+	d.stop()
+
+	wantStopped(t, d)
+	if d.err != nil {
+		t.Errorf("ListenAndServe = %v", d.err)
+	}
+	wantGone(t, pid)
+	<-returned
+	if at := f.ref(branch); at != "" {
+		t.Errorf("upstream has %q", at)
+	}
+}
+
+func TestDaemonFilesArePrivate(t *testing.T) {
+	f := newFixture(t)
+	s, socket := f.server(), shortSocket(t)
+	planted := filepath.Join(s.State, "push.git", "hooks", "pre-push")
+	f.writeScript(planted, "exit 1")
+	if err := os.Chmod(s.State, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	stale.Close()
+
+	start(t, s, socket)
+
+	for path, want := range map[string]fs.FileMode{s.State: fs.ModeDir | 0o700, socket: fs.ModeSocket | 0o660} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode() & (fs.ModeType | fs.ModePerm); got != want {
+			t.Errorf("%s is %s, want %s", path, got, want)
+		}
+	}
+	if _, err := os.Lstat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the planted hook survived: %v", err)
+	}
+}
+
+func TestRejectsBadRequests(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	started := func(context.Context, string) (string, error) {
+		t.Error("work started on a bad request")
+		return "", nil
+	}
+	s.PushToken, s.ReadToken = started, started
+	d := start(t, s, shortSocket(t))
+	// Valid but for its size, so that only the limit can stop it.
+	oversized := `{"repo":"` + f.relayRepo + `","url":"file://` + f.upstream + `","quarantine":"` + f.quarantine +
+		`","publications":[{"Ref":"` + branch + `","New":"` + f.quarantined("tip") + `"}]` +
+		strings.Repeat(" ", 1<<20) + `}`
+
+	for _, path := range []string{"/publish", "/read-token"} {
+		for name, body := range map[string]string{"invalid JSON": `{"url":`, "over 1 MiB": oversized} {
+			response, err := unixHTTP(d.client.Socket).Post("http://publisher"+path, "application/json", strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("%s, %s: %v", path, name, err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusBadRequest {
+				t.Errorf("%s, %s: status %d, want 400", path, name, response.StatusCode)
+			}
+		}
+	}
+	if at := f.ref(branch); at != "" {
+		t.Errorf("upstream has %q", at)
+	}
+}
+
+func TestDaemonLogsWhatIsNotAccepted(t *testing.T) {
+	const token = "fake-push-token"
+	logged := captureLog(t)
+	f := newFixture(t)
+	s := f.server()
+	s.PushToken = fixedToken(token)
+	d := start(t, s, shortSocket(t))
+	publish := func() relay.Outcome {
+		t.Helper()
+		got, err := d.client.Publish(f.session())(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	f.hook(f.upstream, "pre-receive", "echo see https://example.test/why, "+token+" >&2; exit 1")
+	refusal := publish()
+	if refusal.Result != relay.Refused || !strings.Contains(refusal.Detail, "https://example.test/why") {
+		t.Errorf("outcome = %+v", refusal)
+	}
+	for _, want := range []string{strconv.Quote(f.relayRepo), "refused", "pre-receive hook declined", "see "} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, logged)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(f.upstream, "hooks", "pre-receive")); err != nil {
+		t.Fatal(err)
+	}
+	logged.reset()
+	if got := publish(); got.Result != relay.Accepted {
+		t.Fatalf("outcome = %+v", got)
+	}
+	if said := logged.String(); said != "" {
+		t.Errorf("an accepted publication was logged:\n%s", said)
+	}
+
+	for _, unwanted := range []string{token, "://"} {
+		if strings.Contains(logged.all(), unwanted) {
+			t.Errorf("log holds %q:\n%s", unwanted, logged.all())
+		}
+	}
+}
+
+// server is a daemon of the fixture's git root that has yet to start.
+func (f *fixture) server() *Server {
+	return &Server{
+		Root:      f.root,
+		State:     filepath.Join(f.base, "state"),
+		PushToken: fixedToken(""),
+		ReadToken: fixedToken("fake-read-token"),
+		Protocols: "https:file",
+	}
+}
+
+// publishIntoHang starts a publication and returns once the upstream's hook,
+// whose process is pid, hangs on it.
+func (f *fixture) publishIntoHang(ctx context.Context, d *daemon) (pid int, returned <-chan error) {
+	f.t.Helper()
+	file := filepath.Join(f.base, "hook.pid")
+	f.hook(f.upstream, "pre-receive", "echo $$ > '"+file+".new' && mv '"+file+".new' '"+file+"'\nsleep 30")
+	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.client.Publish(f.session())(ctx, pubs)
+		done <- err
+	}()
+	eventually(f.t, 10*time.Second, "the upstream's hook did not run", func() bool {
+		written, err := os.ReadFile(file)
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(written)))
+		return err == nil
+	})
+	return pid, done
+}
+
+func eventually(t *testing.T, within time.Duration, failure string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(within); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(failure)
+		}
+	}
+}
+
+func wantGone(t *testing.T, pid int) {
+	t.Helper()
+	eventually(t, 5*time.Second, "the upstream's hook still runs", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+}
+
+// daemon is a Server that is serving.
+type daemon struct {
+	client Client
+	stop   context.CancelFunc
+	done   chan struct{}
+	err    error // of ListenAndServe, once done is closed
+}
+
+func start(t *testing.T, s *Server, socket string) *daemon {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &daemon{client: Client{Socket: socket}, stop: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(d.done)
+		d.err = s.ListenAndServe(ctx, socket)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		wantStopped(t, d)
+	})
+	eventually(t, 10*time.Second, "the daemon did not answer", func() bool {
+		select {
+		case <-d.done:
+			t.Fatalf("ListenAndServe = %v", d.err)
+		default:
+		}
+		response, err := unixHTTP(socket).Get("http://publisher/")
+		if err != nil {
+			return false
+		}
+		response.Body.Close()
+		return true
+	})
+	return d
+}
+
+func wantStopped(t *testing.T, d *daemon) {
+	t.Helper()
+	select {
+	case <-d.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon did not stop")
+	}
+}
+
+// shortSocket is a path for a socket: t.TempDir's can be too long for one.
+func shortSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "gr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, "p.sock")
+}
+
+func unixHTTP(socket string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", socket)
+		},
+	}}
+}
+
+type logBuffer struct {
+	mu            sync.Mutex
+	since, before strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.since.Write(p)
+}
+
+// String is what was logged since the last reset.
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.since.String()
+}
+
+func (l *logBuffer) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.before.WriteString(l.since.String())
+	l.since.Reset()
+}
+
+func (l *logBuffer) all() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.before.String() + l.since.String()
+}
+
+func captureLog(t *testing.T) *logBuffer {
+	logged := &logBuffer{}
+	previous := log.Writer()
+	log.SetOutput(logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	return logged
+}

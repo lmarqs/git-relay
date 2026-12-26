@@ -1,0 +1,24 @@
+[Unit]
+Description=Push vetted publications upstream for git-relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=publisher
+Group=git
+SupplementaryGroups=publisher
+ExecStart=/usr/local/bin/git-relay publisher
+RuntimeDirectory=git-relay
+RuntimeDirectoryMode=0750
+StateDirectory=git-relay
+# The primary group is git: a more open mode would let the git user plant a hook
+# or config in the repository the daemon pushes from.
+StateDirectoryMode=0700
+UMask=0007
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

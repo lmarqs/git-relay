@@ -1,0 +1,82 @@
+package publisher
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+
+	"github.com/lmarqs/worker/internal/relay"
+)
+
+// Client is what the git user asks the daemon with. It sets no time limit of
+// its own: ctx does.
+type Client struct{ Socket string }
+
+// Publish publishes what the session s pushed. An error, with a zero Outcome,
+// means the daemon did not answer; an unreachable upstream is an Outcome.
+func (c Client) Publish(s Session) relay.Publish {
+	return func(ctx context.Context, pubs []relay.Publication) (relay.Outcome, error) {
+		var outcome relay.Outcome
+		request := publishRequest{Repo: s.Repo, URL: s.URL, Quarantine: s.Quarantine, Publications: pubs}
+		if err := c.call(ctx, publishPath, request, &outcome); err != nil {
+			return relay.Outcome{}, err
+		}
+		if outcome.Result < relay.Accepted || outcome.Result > relay.Refused {
+			return relay.Outcome{}, fmt.Errorf("publisher daemon: unknown result %d", outcome.Result)
+		}
+		return outcome, nil
+	}
+}
+
+// ReadToken returns a token that reads the repository at url, or "" when url
+// gets none.
+func (c Client) ReadToken(ctx context.Context, url string) (string, error) {
+	var reply tokenReply
+	if err := c.call(ctx, readTokenPath, tokenRequest{URL: url}, &reply); err != nil {
+		return "", err
+	}
+	return reply.Token, nil
+}
+
+// call asks the daemon on a connection of its own, so that ending ctx closes it
+// and the daemon stops working on the request.
+func (c Client) call(ctx context.Context, path string, request, reply any) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, "unix", c.Socket)
+		},
+	}
+	// The host is not used: every connection goes to the socket.
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://publisher"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	post.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Transport: transport}).Do(post)
+	if err != nil {
+		return fmt.Errorf("publisher daemon: %w", err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("publisher daemon: %w", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return errors.New("publisher daemon: " + strings.TrimSpace(string(answer)))
+	}
+	if err := json.Unmarshal(answer, reply); err != nil {
+		return fmt.Errorf("publisher daemon: %w", err)
+	}
+	return nil
+}
