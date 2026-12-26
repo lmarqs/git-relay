@@ -37,29 +37,20 @@ const (
 	maxStdout = 1 << 20
 )
 
+// Every push takes both namespaces by wildcard, which leaves each name as it is.
+var refspecs = []string{"refs/heads/agents/*:refs/heads/agents/*", "refs/dolt/*:refs/dolt/*"}
+
 // The shell reads the token from the environment when git runs the helper, so
 // the token never appears in an argument list.
 const credentialHelper = `credential.https://github.com.helper=!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$GIT_RELAY_TOKEN"; fi; }; f`
 
 type pusher struct {
 	root      string // git root: the session's paths lie inside it
-	gitDir    string // the daemon's own empty bare repo
+	scratch   string // the daemon's own directory, where each push's repository is made
 	token     Token
 	protocols string        // value of GIT_RELAY_PROTOCOLS
 	timeout   time.Duration // for the upstream push; 0 is 120 s
 	extraEnv  []string      // added to git's environment; only tests set it
-}
-
-// initRepo makes dir an empty bare repository, whatever it held before.
-func initRepo(ctx context.Context, dir string) error {
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	_, stderr, err := runGit(ctx, cleanEnv(dir), "init", "--bare", "--quiet", "--template=", dir)
-	if err != nil {
-		return fmt.Errorf("git init %s: %w: %s", dir, err, strings.TrimSpace(stderr))
-	}
-	return nil
 }
 
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
@@ -71,17 +62,22 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	if err != nil {
 		return refused(err.Error()), nil
 	}
-	env := append(cleanEnv(p.gitDir), "GIT_DIR="+p.gitDir)
+	repo, err := stage(p.scratch, pubs)
+	if err != nil {
+		return relay.Outcome{}, fmt.Errorf("cannot make the repository to push from: %w", err)
+	}
+	// The views go with it.
+	defer os.RemoveAll(repo)
+	env := append(cleanEnv(repo), "GIT_DIR="+repo)
 	var views []string
 	for _, borrowed := range []struct{ variable, dir string }{
 		{"GIT_OBJECT_DIRECTORY", quarantine},
 		{"GIT_ALTERNATE_OBJECT_DIRECTORIES", objects},
 	} {
-		view, err := viewObjects(p.gitDir, borrowed.dir)
+		view, err := viewObjects(repo, borrowed.dir)
 		if err != nil {
 			return relay.Outcome{}, fmt.Errorf("cannot show git the pushed objects: %w", err)
 		}
-		defer os.RemoveAll(view)
 		views = append(views, filepath.Base(view))
 		env = append(env, borrowed.variable+"="+view)
 	}
@@ -127,7 +123,7 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 	listed := map[string]bool{}
 	for _, pub := range pubs {
 		switch {
-		case !relay.Publishable(pub.Ref):
+		case !relay.Publishable(pub.Ref) || !wellFormed(pub.Ref):
 			return "", "", fmt.Errorf("%q cannot be published", pub.Ref)
 		case listed[pub.Ref]:
 			return "", "", fmt.Errorf("%s is listed twice", pub.Ref)
@@ -154,6 +150,17 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 		return "", "", err
 	}
 	return quarantine, objects, nil
+}
+
+// wellFormed applies what git check-ref-format refuses and relay.Publishable
+// lets through. Git skips such a name in packed-refs without a word.
+func wellFormed(ref string) bool {
+	if strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.HasSuffix(ref, ".") {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(ref, "/"), func(part string) bool {
+		return strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock")
+	})
 }
 
 func checkCount(pubs []relay.Publication) error {
@@ -292,12 +299,12 @@ func (u upload) push(ctx context.Context) (relay.Outcome, error) {
 	for _, pub := range u.pubs {
 		args = append(args, "--force-with-lease="+pub.Ref+":"+pub.Old)
 	}
-	args = append(args, "--", u.url)
-	for _, pub := range u.pubs {
-		args = append(args, pub.New+":"+pub.Ref)
-	}
+	args = append(append(args, "--", u.url), refspecs...)
 	stdout, stderr, err := u.git(ctx, args...)
 	if err == nil {
+		if ref, found := u.leftOut(stdout); found {
+			return refused("git did not push " + ref), nil
+		}
 		return relay.Outcome{Result: relay.Accepted}, nil
 	}
 	var unrun notStarted
@@ -337,6 +344,21 @@ func refReport(line string, pubs []relay.Publication) (flag, summary string, ok 
 		return "", "", false
 	}
 	return fields[0], fields[2], true
+}
+
+// leftOut names a publication that a successful push does not report. Git skips
+// a ref it cannot read and succeeds with the others.
+func (u upload) leftOut(report string) (ref string, found bool) {
+	lines := strings.Split(report, "\n")
+	for _, pub := range u.pubs {
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			flag, _, ok := refReport(line, []relay.Publication{pub})
+			return ok && flag != "!"
+		}) {
+			return pub.Ref, true
+		}
+	}
+	return "", false
 }
 
 // classify reads what a failed push reported for each ref. settled is false when

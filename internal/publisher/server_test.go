@@ -369,7 +369,7 @@ func TestServeFailureEndsTheRequests(t *testing.T) {
 func TestDaemonFilesArePrivate(t *testing.T) {
 	f := newFixture(t)
 	s, socket := f.server(), shortSocket(t)
-	planted := filepath.Join(s.State, "push.git", "hooks", "pre-push")
+	planted := filepath.Join(s.State, "publishing", "publish-killed", "hooks", "pre-push")
 	f.writeScript(planted, "exit 1")
 	if err := os.Chmod(s.State, 0o755); err != nil {
 		t.Fatal(err)
@@ -393,7 +393,7 @@ func TestDaemonFilesArePrivate(t *testing.T) {
 		}
 	}
 	if _, err := os.Lstat(planted); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the planted hook survived: %v", err)
+		t.Errorf("a killed daemon's repository survived: %v", err)
 	}
 }
 

@@ -27,12 +27,12 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 		asked   int32 // calls of the token function
 		logged  string
 	}{
-		"no room for a view": {func(f *fixture, _ *Server) []relay.Publication {
-			gitDir := filepath.Join(f.base, "state", "push.git")
-			if err := os.RemoveAll(gitDir); err != nil {
+		"no room for the repository": {func(f *fixture, _ *Server) []relay.Publication {
+			scratch := filepath.Join(f.base, "state", "publishing")
+			if err := os.RemoveAll(scratch); err != nil {
 				t.Fatal(err)
 			}
-			f.write(gitDir, nil)
+			f.write(scratch, nil)
 			return []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 		}, 0, "not a directory"},
 		"the history walk runs out of time": {func(f *fixture, _ *Server) []relay.Publication {

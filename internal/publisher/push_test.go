@@ -544,12 +544,12 @@ func TestPublishEchoesNoFileTheGitUserLinksTo(t *testing.T) {
 	}
 }
 
-func TestPublishRemovesItsViews(t *testing.T) {
+func TestPublishRemovesItsRepository(t *testing.T) {
 	f := newFixture(t)
 	base := f.shared("base")
 	tip := f.quarantined("tip", base)
 	entries := func() (names []string) {
-		found, err := os.ReadDir(f.gitDir)
+		found, err := os.ReadDir(f.scratch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -940,23 +940,5 @@ func TestClassifyLostReply(t *testing.T) {
 
 	if !settled || got != relay.Unreachable {
 		t.Errorf("classify = %d, %t, want %d, true", got, settled, relay.Unreachable)
-	}
-}
-
-func TestInitRepoStartsEmpty(t *testing.T) {
-	f := newFixture(t)
-	f.hook(f.gitDir, "pre-push", "exit 1")
-	f.git(f.gitDir, "config", "credential.helper", "planted")
-
-	if err := initRepo(context.Background(), f.gitDir); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := os.Stat(filepath.Join(f.gitDir, "hooks")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("hooks survived: %v", err)
-	}
-	config := f.git(f.gitDir, "config", "--list", "--local")
-	if strings.Contains(config, "planted") || !strings.Contains(config, "core.bare=true") {
-		t.Errorf("config:\n%s", config)
 	}
 }

@@ -76,7 +76,7 @@ type Server struct {
 // under way, and returns once their requests have finished, or after 10 s,
 // closing the connections of those that have not.
 func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
-	gitDir, err := s.prepareState(ctx)
+	scratch, err := s.prepareState()
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 	if err != nil {
 		return err
 	}
-	return s.serve(ctx, listener, s.handler(gitDir))
+	return s.serve(ctx, listener, s.handler(scratch))
 }
 
 // serve serves handler on listener until ctx ends or serving fails, and returns
@@ -146,16 +146,20 @@ func (c boundedConn) Write(p []byte) (int, error) {
 }
 
 // prepareState makes the daemon's directory, closed to the git group it runs
-// in, and an empty repository to push from.
-func (s *Server) prepareState(ctx context.Context) (gitDir string, err error) {
+// in, and in it an empty one for the repositories pushes are made from.
+func (s *Server) prepareState() (scratch string, err error) {
 	if err := os.MkdirAll(s.State, 0o700); err != nil {
 		return "", err
 	}
 	if err := os.Chmod(s.State, 0o700); err != nil {
 		return "", err
 	}
-	gitDir = filepath.Join(s.State, "push.git")
-	return gitDir, initRepo(ctx, gitDir)
+	scratch = filepath.Join(s.State, "publishing")
+	// A daemon that was killed leaves its repositories behind.
+	if err := os.RemoveAll(scratch); err != nil {
+		return "", err
+	}
+	return scratch, os.Mkdir(scratch, 0o700)
 }
 
 // listen opens socket, open to the daemon's group.
@@ -174,8 +178,8 @@ func listen(socket string) (*net.UnixListener, error) {
 	return listener, nil
 }
 
-func (s *Server) handler(gitDir string) http.Handler {
-	p := pusher{root: s.Root, gitDir: gitDir, token: s.PushToken, protocols: s.Protocols}
+func (s *Server) handler(scratch string) http.Handler {
+	p := pusher{root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols}
 	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
 	handle := func(path string, serve http.HandlerFunc) {

@@ -17,8 +17,8 @@ import (
 // fixture is a relay repository inside the git root, the upstream it publishes
 // to outside of it, and the quarantine a push under way leaves its objects in.
 type fixture struct {
-	t                                                   *testing.T
-	base, root, relayRepo, upstream, quarantine, gitDir string
+	t                                                    *testing.T
+	base, root, relayRepo, upstream, quarantine, scratch string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -29,16 +29,14 @@ func newFixture(t *testing.T) *fixture {
 		base:     base,
 		root:     filepath.Join(base, "git"),
 		upstream: filepath.Join(base, "o", "r.git"),
-		gitDir:   filepath.Join(base, "publisher.git"),
+		scratch:  filepath.Join(base, "publishing"),
 	}
 	f.relayRepo = filepath.Join(f.root, "Owner", "Repo.git")
 	f.quarantine = filepath.Join(f.relayRepo, "objects", "incoming-test")
 	f.initBare(f.relayRepo)
 	f.initBare(f.upstream)
 	f.mkdir(f.quarantine)
-	if err := initRepo(context.Background(), f.gitDir); err != nil {
-		t.Fatal(err)
-	}
+	f.mkdir(f.scratch)
 	return f
 }
 
@@ -179,7 +177,7 @@ func (f *fixture) session() Session {
 }
 
 func (f *fixture) pusher() pusher {
-	return pusher{root: f.root, gitDir: f.gitDir, token: fixedToken(""), protocols: "https:file"}
+	return pusher{root: f.root, scratch: f.scratch, token: fixedToken(""), protocols: "https:file"}
 }
 
 func (f *fixture) publish(pubs ...relay.Publication) relay.Outcome {

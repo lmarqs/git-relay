@@ -122,7 +122,7 @@ func TestPublishesFourAtOnce(t *testing.T) {
 	if got := g.entered.Load(); got != 4 {
 		t.Errorf("%d publishes are under way", got)
 	}
-	views, err := filepath.Glob(filepath.Join(f.base, "state", "push.git", "objects-*"))
+	views, err := filepath.Glob(filepath.Join(f.base, "state", "publishing", "*", "objects-*"))
 	if err != nil || len(views) != 8 {
 		t.Errorf("%d views of two per publish, %v", len(views), err)
 	}
