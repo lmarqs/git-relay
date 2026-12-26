@@ -177,7 +177,7 @@ func TestAcceptCheckOrder(t *testing.T) {
 		fix  func()
 	}{
 		{"refs/heads/x requires a commit", func() { f.kind = PlainCommit }},
-		{"non-fast-forward push to x refused", func() { f.ancestor = true }},
+		{"non-f-ast-forward push to x refused", func() { f.ancestor = true }},
 		{"push refused: x has an octopus merge; workers may merge two parents at most", func() { f.octopus = false }},
 		{"push refused: x changes .github/; workers may not change workflows", func() { f.touches = false }},
 		{"push refused: x adds big.bin, over 5 MiB", func() { f.blob = "" }},
@@ -226,7 +226,7 @@ func TestAcceptContentRules(t *testing.T) {
 		{"secrets without fingerprints", branchUpdate, func(f *fakePush) { f.findings = Findings{Found: true} },
 			"push refused: x carries a secret gitleaks found; remove it from history"},
 		{"not a fast-forward", branchUpdate, func(f *fakePush) { f.ancestor = false },
-			"non-fast-forward push to x refused"},
+			"non-f-ast-forward push to x refused"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -381,6 +381,58 @@ func TestAcceptOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Names, paths, fingerprints and Git's messages all reach the refusal, and each
+// may hold words bd sync would retry on.
+func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
+	behind := Update{"refs/heads/behind", "old", "new"}
+	const scanFailed = "push refused: x secret scanner unavailable; rerun mise run git-server:up\n  "
+	tests := []struct {
+		name, actor string
+		u           Update
+		fail        func(*fakePush)
+		want        string
+	}{
+		{"actor", "stale info", branchUpdate, func(*fakePush) {},
+			"push refused: unknown git actor 's-tale info'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)"},
+		{"name rule", "worker-122", Update{"refs/heads/behind", "old", ""}, func(*fakePush) {},
+			"workers cannot delete branches: b-ehind"},
+		{"ref", "worker-122", behind, func(f *fakePush) { f.kind = NotCommit },
+			"refs/heads/b-ehind requires a commit"},
+		{"blob path", "worker-122", branchUpdate, func(f *fakePush) { f.blob = "fetch first.bin" },
+			"push refused: x adds f-etch first.bin, over 5 MiB"},
+		{"fingerprint", "worker-122", branchUpdate, func(f *fakePush) {
+			f.findings = Findings{Found: true, Fingerprints: []string{"c1:behind.txt:rule:1"}}
+		}, "push refused: x carries a secret gitleaks found; remove it from history\n  c1:b-ehind.txt:rule:1"},
+		{"scanner's error", "worker-122", branchUpdate, func(f *fakePush) {
+			f.errs = map[string]error{"Scan": errors.New("fatal: not an ancestor")}
+		}, scanFailed + "fatal: n-ot an ancestor"},
+		{"Git's error", "worker-122", branchUpdate, func(f *fakePush) {
+			f.errs = map[string]error{"HasOctopus": errors.New("stale info")}
+		}, "push refused: x: cannot check the commits: s-tale info"},
+		{"unconfirmed push", "worker-122", behind, func(f *fakePush) { f.publishErr = errors.New("socket closed") },
+			"push refused: refs/heads/b-ehind: the upstream did not confirm the push; push again later"},
+		{"upstream's refusal", "worker-122", behind, func(f *fakePush) { f.outcome = Outcome{Result: Refused, Detail: "behind"} },
+			"push refused: refs/heads/b-ehind: the upstream refused it: b-ehind"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := passingPush()
+			tt.fail(f)
+			got := f.accept(t, tt.actor, pushSnapshot(), tt.u)
+			checkRefusal(t, got, tt.want)
+			if bdRetries.MatchString(got) {
+				t.Errorf("refusal %q makes bd sync retry", got)
+			}
+		})
+	}
+	t.Run("moved ref is left as it is", func(t *testing.T) {
+		f := passingPush()
+		f.outcome = Outcome{Result: Moved}
+		checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), behind),
+			"push refused: refs/heads/behind: the upstream changed (non-fast-forward); fetch, merge and push again")
+	})
 }
 
 func TestAcceptUserWithoutUpstreamSkipsChecks(t *testing.T) {

@@ -88,15 +88,17 @@ const (
 )
 
 // AcceptPush judges and vets every ref of a push, then publishes them together.
-// An empty refusal accepts the push.
+// An empty refusal accepts the push. bd sync retries on the refusal of a ref
+// that moved upstream and on no other, whatever names, paths or messages of Git
+// a refusal carries.
 func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d PushDeps) (refusal string) {
 	// Every ref is judged before any is vetted: vetting is what costs.
 	decisions, refusal := judgeAll(actor, s, us)
-	if refusal != "" {
-		return refusal
+	if refusal == "" {
+		refusal = vetAll(ctx, s, us, decisions, d)
 	}
-	if refusal := vetAll(ctx, s, us, decisions, d); refusal != "" {
-		return refusal
+	if refusal != "" {
+		return withoutRetryPhrases(refusal)
 	}
 	return publishTogether(ctx, d.Publish, us, publications(decisions))
 }
@@ -270,11 +272,12 @@ func outcomeRefusal(o Outcome, refs string) string {
 	case Accepted:
 		return ""
 	case Moved:
+		// A pull and another push can win this one, so bd sync has to retry it.
 		return prefix + "the upstream changed (non-fast-forward); fetch, merge and push again"
 	case Refused:
-		return prefix + "the upstream refused it: " + withoutRetryPhrases(o.Detail)
+		return withoutRetryPhrases(prefix + "the upstream refused it: " + o.Detail)
 	}
-	return prefix + "the upstream did not confirm the push; push again later"
+	return withoutRetryPhrases(prefix + "the upstream did not confirm the push; push again later")
 }
 
 // pushRacePattern is the pattern of bd 1.4.0 (cmd/bd/sync.go) by which bd sync
