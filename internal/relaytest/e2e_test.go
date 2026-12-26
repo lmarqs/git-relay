@@ -691,14 +691,31 @@ func TestThirtyTwoRetriesAreFast(t *testing.T) {
 	push := func() { c.refused(unreachablePush, "push", "origin", "HEAD:refs/heads/x") }
 
 	push()
-	if _, err := os.Stat(filepath.Join(s.repo, "relay-outage")); err != nil {
+	mark := filepath.Join(s.repo, "relay-outage")
+	recorded, err := os.ReadFile(mark)
+	if err != nil {
 		t.Fatalf("the first push recorded no outage: %v", err)
 	}
+
+	// Dolt's retries follow one another, against the mark the first push left.
+	// A slowed machine needs a few seconds for each.
+	const retries, within = 4, 25 * time.Second
+	started := time.Now()
+	for range retries {
+		push()
+	}
+	if took := time.Since(started); took > within {
+		t.Errorf("%d retries in a row took %v", retries, took)
+	}
+	if left, err := os.ReadFile(mark); string(left) != string(recorded) {
+		t.Errorf("the retries left the mark %q, %v; want %q", left, err, recorded)
+	}
+
 	repo, err := gitrepo.Find(s.root, "o/r")
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
+	started = time.Now()
 	for range 31 {
 		// The outage is remembered for 30 s, which a slow machine's retries can
 		// outlast together.
