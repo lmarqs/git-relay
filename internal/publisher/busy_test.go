@@ -136,7 +136,7 @@ func TestWaitingTooLongIsNoOutcome(t *testing.T) {
 	logged := captureLog(t)
 	f := newFixture(t)
 	s := f.server()
-	s.publishTimeout = time.Second
+	s.PublishTimeout = time.Second
 	d, g, tip, held := busyDaemon(t, f, s)
 
 	got := wantPublished(t, f.publishNew(context.Background(), d, tip, 4))

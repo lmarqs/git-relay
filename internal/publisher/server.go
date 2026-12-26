@@ -63,15 +63,15 @@ type tokenReply struct {
 
 // Server is the publisher daemon.
 type Server struct {
-	Root      string // git root the sessions' paths must lie in
-	State     string // the daemon's own directory
-	PushToken Token
-	ReadToken Token
-	Protocols string // value of GIT_RELAY_PROTOCOLS
+	Root           string // git root the sessions' paths must lie in
+	State          string // the daemon's own directory
+	PushToken      Token
+	ReadToken      Token
+	Protocols      string        // value of GIT_RELAY_PROTOCOLS
+	PublishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
 
 	readTimeout     time.Duration // for a request to arrive; 0 is 10 s
 	tokenTimeout    time.Duration // for ReadToken; 0 is 20 s
-	publishTimeout  time.Duration // for a publish, waiting included; 0 is 120 s
 	writeTimeout    time.Duration // for a response to leave; 0 is 10 s
 	shutdownTimeout time.Duration // for requests to end on a stop; 0 is 10 s
 	gitPath         string        // "" is git from PATH; only tests set it
@@ -202,7 +202,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			reply(w, report(session.Repo, refused(err.Error())))
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.publishTimeout, pushTimeout))
+		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
 		var failed error

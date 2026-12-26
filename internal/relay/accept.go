@@ -98,7 +98,7 @@ func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d Pu
 		refusal = vetAll(ctx, s, us, decisions, d)
 	}
 	if refusal != "" {
-		return withoutRetryPhrases(refusal)
+		return WithoutRetryPhrases(refusal)
 	}
 	return publishTogether(ctx, d.Publish, us, publications(decisions))
 }
@@ -275,9 +275,9 @@ func outcomeRefusal(o Outcome, refs string) string {
 		// A pull and another push can win this one, so bd sync has to retry it.
 		return prefix + "the upstream changed (non-fast-forward); fetch, merge and push again"
 	case Refused:
-		return withoutRetryPhrases(prefix + "the upstream refused it: " + o.Detail)
+		return WithoutRetryPhrases(prefix + "the upstream refused it: " + o.Detail)
 	}
-	return withoutRetryPhrases(prefix + "the upstream did not confirm the push; push again later")
+	return WithoutRetryPhrases(prefix + "the upstream did not confirm the push; push again later")
 }
 
 // pushRacePattern is the pattern of bd 1.4.0 (cmd/bd/sync.go) by which bd sync
@@ -285,8 +285,8 @@ func outcomeRefusal(o Outcome, refs string) string {
 var pushRacePattern = regexp.MustCompile(
 	`(?i)behind|fast.?forward|not\s+(an\s+)?ancestor|stale\s+info|fetch\s+first|contains\s+work\s+that\s+you\s+do\s+not\s+have`)
 
-// withoutRetryPhrases splits each phrase bd would retry on, leaving it readable.
-func withoutRetryPhrases(text string) string {
+// WithoutRetryPhrases splits each phrase bd would retry on, leaving it readable.
+func WithoutRetryPhrases(text string) string {
 	for pushRacePattern.MatchString(text) {
 		text = pushRacePattern.ReplaceAllStringFunc(text, hyphenated)
 	}

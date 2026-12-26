@@ -61,7 +61,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 				hung = hang(f, c.hangs)
 			}
 			s := f.server()
-			s.publishTimeout = time.Second
+			s.PublishTimeout = time.Second
 			var asked atomic.Int32
 			s.PushToken = func(context.Context, string) (string, error) {
 				asked.Add(1)

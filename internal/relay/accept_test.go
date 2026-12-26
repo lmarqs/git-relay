@@ -470,8 +470,8 @@ func TestNoFixedTextButTheMovedOneHoldsARetryPhrase(t *testing.T) {
 				t.Fatalf("%s: %s: %v", source, literal.Value, err)
 			case text == moved:
 				sawMoved = true
-			case text != pushRacePattern.String() && withoutRetryPhrases(text) != text:
-				t.Errorf("%s: %q is changed by withoutRetryPhrases", source, text)
+			case text != pushRacePattern.String() && WithoutRetryPhrases(text) != text:
+				t.Errorf("%s: %q is changed by WithoutRetryPhrases", source, text)
 			}
 			return true
 		})
