@@ -123,7 +123,7 @@ func TestScanFindsSecrets(t *testing.T) {
 		t.Errorf("findings = %+v, want %+v", got, oneLeak)
 	}
 	want := "git --no-banner --no-color --log-level error --redact --ignore-gitleaks-allow --exit-code 3 " +
-		"--report-format json --report-path - --log-opts=--diff-merges=remerge " + leak +
+		"--report-format json --report-path - --log-opts=--root --diff-merges=remerge " + leak +
 		" --not --glob=refs/relay/heads/* .\n"
 	if got := read(t, log); got != want {
 		t.Errorf("arguments = %q, want %q", got, want)
@@ -162,6 +162,22 @@ func TestScanFindsASecretOnlyAMergeResolutionAdds(t *testing.T) {
 	resolved := s.commit(t, map[string]string{"c.txt": "FAKESECRET"})
 
 	if got := scan(t, bin, s.repo, branchRange(resolved)); !reflect.DeepEqual(got, oneLeak) {
+		t.Errorf("findings = %+v, want %+v", got, oneLeak)
+	}
+}
+
+// git log shows no patch for a root commit when log.showRoot is off, which the
+// server's configuration may set.
+func TestScanFindsASecretInARootCommitWhateverShowRootSays(t *testing.T) {
+	s := newFixture(t)
+	bin := fake(t, findsSecrets)
+	logged(t)
+	s.work.Git(t, "checkout", "--quiet", "--orphan", "unrelated")
+	s.work.Git(t, "rm", "--quiet", "-r", "--force", ".")
+	root := s.commit(t, map[string]string{"s.txt": "FAKESECRET"})
+	relaytest.Git(t, s.repo, "config", "log.showRoot", "false")
+
+	if got := scan(t, bin, s.repo, branchRange(root)); !reflect.DeepEqual(got, oneLeak) {
 		t.Errorf("findings = %+v, want %+v", got, oneLeak)
 	}
 }

@@ -88,8 +88,8 @@ func arguments(r relay.Range) []string {
 		"--ignore-gitleaks-allow",
 		"--exit-code", strconv.Itoa(leaksExit), "--report-format", "json", "--report-path", "-",
 		// git log shows no diff for a merge, which would hide a secret typed into
-		// a conflict resolution.
-		"--log-opts=--diff-merges=remerge " + strings.Join(revisions(r), " "),
+		// a conflict resolution, nor for a root commit when log.showRoot is off.
+		"--log-opts=--root --diff-merges=remerge " + strings.Join(revisions(r), " "),
 		".",
 	}
 }
