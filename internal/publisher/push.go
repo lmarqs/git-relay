@@ -147,7 +147,7 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 	return quarantine, objects, nil
 }
 
-var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // The zero ID stands for no object.
 func isObjectID(id string) bool { return objectID.MatchString(id) && strings.Trim(id, "0") != "" }

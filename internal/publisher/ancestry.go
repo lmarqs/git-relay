@@ -5,11 +5,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"strconv"
 	"strings"
@@ -80,7 +78,7 @@ func (h *history) parents(id string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parentsOf(commit, len(id))
+	return parentsOf(commit)
 }
 
 // commit returns the content of the commit id, verified against its ID.
@@ -107,19 +105,15 @@ func (h *history) commit(id string) ([]byte, error) {
 		return nil, err
 	}
 	content = content[:size]
-	if objectHash(content, len(id)) != id {
+	if commitID(content) != id {
 		return nil, fmt.Errorf("%s does not hash to its ID", id)
 	}
 	return content, nil
 }
 
-// objectHash is the ID of a commit holding content, of the kind that is
-// idLength hex digits long.
-func objectHash(content []byte, idLength int) string {
-	var h hash.Hash = sha1.New()
-	if idLength == hex.EncodedLen(sha256.Size) {
-		h = sha256.New()
-	}
+// commitID is the ID of a commit holding content.
+func commitID(content []byte) string {
+	h := sha1.New()
 	fmt.Fprintf(h, "commit %d\x00", len(content))
 	h.Write(content)
 	return hex.EncodeToString(h.Sum(nil))
@@ -127,7 +121,7 @@ func objectHash(content []byte, idLength int) string {
 
 // parentsOf returns the parents Git honours: the parent lines directly after the
 // tree line. To Git, and so to the upstream, a later one means nothing.
-func parentsOf(commit []byte, idLength int) ([]string, error) {
+func parentsOf(commit []byte) ([]string, error) {
 	tree, rest, _ := bytes.Cut(commit, []byte("\n"))
 	if !bytes.HasPrefix(tree, []byte("tree ")) {
 		return nil, errors.New("commit without a tree")
@@ -141,7 +135,7 @@ func parentsOf(commit []byte, idLength int) ([]string, error) {
 			return parents, nil
 		}
 		// Anything but an ID would be read by cat-file as a revision expression.
-		if len(parent) != idLength || !isObjectID(string(parent)) {
+		if !isObjectID(string(parent)) {
 			return nil, errors.New("malformed parent")
 		}
 		parents = append(parents, string(parent))

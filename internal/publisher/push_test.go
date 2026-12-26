@@ -227,6 +227,8 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 		"a New that is a ref": newID(strings.Repeat("g", 40)),
 		"a short Old":         oldID("abc123"),
 		"a zero Old":          oldID(zeros),
+		"a SHA-256 New":       newID(strings.Repeat("1", 64)),
+		"a SHA-256 Old":       oldID(strings.Repeat("1", 64)),
 		"101 publications": func(_ *fixture, a *attempt) {
 			for i := range 100 {
 				a.pubs = append(a.pubs, relay.Publication{Ref: fmt.Sprintf("%s-%d", branch, i), New: a.pubs[0].New})
@@ -396,25 +398,6 @@ func TestPublishFollowsOnlyTheParentsGitHonours(t *testing.T) {
 				t.Errorf("upstream has %q, want %q", at, old)
 			}
 		})
-	}
-}
-
-func TestFastForwardsHashesSHA256Commits(t *testing.T) {
-	f := newFixture(t)
-	repo := filepath.Join(f.base, "sha256.git")
-	f.run(nil, "", "init", "--bare", "--quiet", "--template=", "--object-format=sha256", repo)
-	base := f.commit(repo, nil, "base", nil)
-	tip := f.commit(repo, nil, "tip", []string{base})
-	env := append(cleanEnv(repo), "GIT_DIR="+repo)
-	check := func(old, id string) error {
-		return fastForwards(context.Background(), env, []relay.Publication{{Ref: branch, Old: old, New: id}})
-	}
-
-	if err := check(base, tip); err != nil {
-		t.Errorf("a fast-forward: %v", err)
-	}
-	if err, want := check(tip, base), branch+" would rewrite history"; err == nil || err.Error() != want {
-		t.Errorf("a rewind: %v, want %s", err, want)
 	}
 }
 
