@@ -31,12 +31,12 @@ func fetch(t *testing.T, r *Repo) relay.Snapshot {
 // exits, hands the call to the real Git.
 func fakeGit(t *testing.T, script string) {
 	t.Helper()
-	real, err := exec.LookPath("git")
+	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	content := "#!/bin/sh\n" + script + "\nexec '" + real + "' \"$@\"\n"
+	content := "#!/bin/sh\n" + script + "\nexec '" + realGit + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +161,31 @@ func TestFetchFailureChangesNothing(t *testing.T) {
 	}
 }
 
+func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/main", main+":refs/heads/dev")
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+		t.Fatal(err)
+	}
+	refs := managedRefs(t, r)
+	u.push(t, ":refs/heads/dev")
+	fakeGit(t, on("fetch", "exit 128"))
+
+	_, err := relay.Refresh(context.Background(), r.Mirror(anonymous))
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("error = %v, want ErrUnreachable", err)
+	}
+	if got := managedRefs(t, r); !maps.Equal(got, refs) {
+		t.Errorf("refs = %v, want %v", got, refs)
+	}
+	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
+		t.Errorf("no outage is marked: %v", err)
+	}
+}
+
 func TestFetchTimesOut(t *testing.T) {
 	r := newRepo(t)
 	if r.fetchTimeout != 30*time.Second {
@@ -187,18 +212,8 @@ func TestFetchCancelledRecordsNoOutage(t *testing.T) {
 	newUpstream(t, r)
 	started := filepath.Join(t.TempDir(), "started")
 	fakeGit(t, on("ls-remote", ": > '"+started+"'; sleep 60; exit 1"))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		for ctx.Err() == nil {
-			if _, err := os.Stat(started); err == nil {
-				cancel()
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}()
 
-	_, err := r.Mirror(anonymous).Fetch(ctx)
+	_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
 
 	if !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("error = %v, want context.Canceled alone", err)
@@ -251,6 +266,19 @@ func TestRecentOutage(t *testing.T) {
 	if calls() != before {
 		t.Errorf("after MarkOutage Git ran: %s", readFile(t, log))
 	}
+}
+
+// A clock set back leaves the mark in the future, where it would never age.
+func TestOutageMarkedInTheFutureIsNotRecent(t *testing.T) {
+	r := newRepo(t)
+	newUpstream(t, r)
+	if err := r.MarkOutage(time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	fetch(t, r)
+
+	wantNoMark(t, r)
 }
 
 func TestTokenStaysHidden(t *testing.T) {

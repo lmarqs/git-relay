@@ -53,7 +53,9 @@ func Find(root, name string) (*Repo, error) {
 // Path is the bare repository's directory.
 func (r *Repo) Path() string { return r.dir }
 
-// Snapshot returns what the last fetch saw, without contacting the upstream.
+// Snapshot returns what the last fetch saw, without contacting the upstream. A
+// fetch that failed after listing the upstream has already dropped the refs the
+// upstream no longer lists.
 func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	url, err := r.upstreamURL(ctx)
 	if err != nil {

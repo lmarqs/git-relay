@@ -125,6 +125,66 @@ func TestGitKillsWhatKeepsItsOutputOpen(t *testing.T) {
 	}
 }
 
+// cancelOnce returns a context that is cancelled as soon as the file exists.
+func cancelOnce(t *testing.T, file string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(file); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	return ctx
+}
+
+func TestGitAsksItsProcessGroupToStopAndGivesItTime(t *testing.T) {
+	r := newRepo(t)
+	dir := t.TempDir()
+	started, leader, helper := filepath.Join(dir, "started"), filepath.Join(dir, "leader"), filepath.Join(dir, "helper")
+	// The shells wait for their sleeps, so that a signal runs their traps at once.
+	// The helper holds no output open and is slower to leave than Git.
+	fakeGit(t, "trap \": > '"+leader+"'; exit 1\" TERM\n"+
+		"(trap \"sleep 0.5; : > '"+helper+"'; exit 1\" TERM; : > '"+started+"'; sleep 30 & wait) >/dev/null 2>&1 &\n"+
+		"wait\nexit 1")
+
+	_, err := r.git(cancelOnce(t, started), "version")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	for _, mark := range []string{leader, helper} {
+		if _, err := os.Stat(mark); err != nil {
+			t.Errorf("no time to stop on SIGTERM: %v", err)
+		}
+	}
+}
+
+func TestGitKillsAGrandchildThatIgnoresTheRequestToStop(t *testing.T) {
+	r := newRepo(t)
+	dir := t.TempDir()
+	started, survived := filepath.Join(dir, "started"), filepath.Join(dir, "survived")
+	fakeGit(t, "(trap '' TERM; : > '"+started+"'; sleep 3; : > '"+survived+"') &\nwait\nexit 1")
+
+	start := time.Now()
+	_, err := r.git(cancelOnce(t, started), "version")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("returned after %v", elapsed)
+	}
+	// Long enough for a surviving grandchild to leave its file.
+	time.Sleep(time.Until(start.Add(4 * time.Second)))
+	if _, err := os.Stat(survived); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the grandchild outlived the call: %v", err)
+	}
+}
+
 func TestIsolateHidesGitFromTheUsersSettings(t *testing.T) {
 	inherited := []string{"GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE"}
 	for _, name := range inherited {

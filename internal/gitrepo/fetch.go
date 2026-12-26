@@ -217,7 +217,12 @@ func (r *Repo) recentOutage() bool {
 	}
 	// A mark that cannot be read costs one more attempt, which rewrites it.
 	marked, err := time.Parse(time.RFC3339Nano, string(content))
-	return err == nil && time.Since(marked) < outageMemory
+	if err != nil {
+		return false
+	}
+	// A clock set back leaves the mark in the future, where it would never age.
+	age := time.Since(marked)
+	return age < outageMemory && age > -outageMemory
 }
 
 func (r *Repo) outagePath() string { return filepath.Join(r.dir, outageFile) }

@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
-// How long a Git that was told to stop may keep its output open.
-const gitWaitDelay = 10 * time.Second
+const (
+	// How long a Git that was told to stop may keep its output open.
+	gitWaitDelay = 10 * time.Second
+	// How long a Git that is asked to stop has before it is killed.
+	gitStopGrace = 2 * time.Second
+	gitStopPoll  = 10 * time.Millisecond
+)
 
 // gitCommand is a Git call that has not run yet, so that its caller can add to
 // its environment or give it input.
@@ -30,7 +35,7 @@ func (r *Repo) command(ctx context.Context, args ...string) *gitCommand {
 	cmd.Env = gitEnvironment()
 	// Git starts helpers of its own: stopping only Git would leave them running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return killGroup(cmd) }
+	cmd.Cancel = func() error { return stopGroup(cmd) }
 	cmd.WaitDelay = gitWaitDelay
 	for len(args) > 2 && args[0] == "-c" {
 		args = args[2:]
@@ -63,8 +68,26 @@ func (r *Repo) git(ctx context.Context, args ...string) (string, error) {
 	return r.command(ctx, args...).run()
 }
 
-func killGroup(cmd *exec.Cmd) error {
-	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+// stopGroup sends SIGTERM first, on which Git removes its lock files, and kills
+// what is still running after the grace. A lock file left behind fails every
+// later change of its ref.
+func stopGroup(cmd *exec.Cmd) error {
+	if err := signalGroup(cmd, syscall.SIGTERM); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(gitStopGrace); time.Now().Before(deadline); time.Sleep(gitStopPoll) {
+		// Signal 0 only asks whether the group still has a process.
+		if signalGroup(cmd, 0) != nil {
+			return nil
+		}
+	}
+	return killGroup(cmd)
+}
+
+func killGroup(cmd *exec.Cmd) error { return signalGroup(cmd, syscall.SIGKILL) }
+
+func signalGroup(cmd *exec.Cmd, signal syscall.Signal) error {
+	return syscall.Kill(-cmd.Process.Pid, signal)
 }
 
 // gitEnvironment keeps the object and quarantine variables: a pre-receive hook's
