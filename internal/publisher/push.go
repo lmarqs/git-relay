@@ -403,9 +403,10 @@ func cleanEnv(home string) []string {
 // gitCommand is git in its own process group, so that cancelling ctx also kills
 // the helpers git started.
 func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
-	// Git echoes a line it cannot parse in the chain file of either index, which
-	// the git user could link to any file the daemon reads.
-	unindexed := []string{"-c", "core.multiPackIndex=false", "-c", "core.commitGraph=false"}
+	// The git user could link these files to any file the daemon reads. Git
+	// echoes a line it cannot parse in the chain file of either index, and bytes
+	// of a bitmap without naming it.
+	unindexed := []string{"-c", "core.multiPackIndex=false", "-c", "core.commitGraph=false", "-c", "pack.useBitmaps=false"}
 	cmd := exec.CommandContext(ctx, "git", append(unindexed, args...)...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

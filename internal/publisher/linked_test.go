@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,7 +33,9 @@ func linkedPayload(magic []byte) []byte {
 
 func wantNothingLinked(t *testing.T, got relay.Outcome) {
 	t.Helper()
-	for _, forbidden := range []string{linkedText, strconv.Itoa(linkedVersion), linkedToken} {
+	// Of a bitmap git reads the upper half alone, and names no file with it.
+	bitmapVersion := fmt.Sprintf("version '%d'", linkedVersion>>16)
+	for _, forbidden := range []string{linkedText, strconv.Itoa(linkedVersion), bitmapVersion, linkedToken} {
 		if strings.Contains(got.Detail, forbidden) {
 			t.Errorf("detail holds %q: %s", forbidden, got.Detail)
 		}
@@ -87,6 +90,7 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 		"text":             linkedPayload(nil),
 		"a pack's magic":   linkedPayload([]byte("PACK")),
 		"an index's magic": linkedPayload(linkedIndexMagic),
+		"a bitmap's magic": linkedPayload([]byte("BITM")),
 		"compressed text":  compressed.Bytes(),
 	}
 	targets := map[string]func(f *fixture, tip, base, secret string){
@@ -95,6 +99,18 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 		},
 		"a pack's index": func(f *fixture, tip, base, secret string) {
 			f.relink(f.pack(tip, base)+".idx", secret)
+		},
+		"a pack's bitmap": func(f *fixture, _, base, secret string) {
+			f.git(f.relayRepo, "update-ref", "refs/heads/base", base)
+			f.git(f.relayRepo, "repack", "-adfq", "--write-bitmap-index")
+			bitmaps, err := filepath.Glob(filepath.Join(f.relayRepo, "objects", "pack", "*.bitmap"))
+			if err != nil || len(bitmaps) != 1 {
+				f.t.Fatalf("bitmaps = %q, %v", bitmaps, err)
+			}
+			f.relink(bitmaps[0], secret)
+			// Git does without a broken bitmap, and a push that succeeds says
+			// nothing.
+			f.hook(f.upstream, "pre-receive", "exit 1")
 		},
 		"a fan-out directory": func(f *fixture, tip, _, secret string) {
 			elsewhere := filepath.Join(f.base, "elsewhere")
