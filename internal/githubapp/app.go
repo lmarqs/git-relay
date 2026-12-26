@@ -16,11 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -39,7 +36,8 @@ const (
 
 // App is the GitHub App installed for publishing.
 type App struct {
-	Dir string // holds the files app-id and key.pem
+	ID  string // the App's ID
+	Key []byte // its private key, in PEM; empty when no App is installed
 	API string // base URL of GitHub's REST API; "" is https://api.github.com
 
 	now func() time.Time
@@ -60,15 +58,15 @@ func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	jwt, err := a.jwt()
-	if errors.Is(err, fs.ErrNotExist) {
+	if len(a.Key) == 0 {
 		return "", nil
-	}
-	if err != nil {
-		return "", err
 	}
 	if token := a.cached(repo); token != "" {
 		return token, nil
+	}
+	jwt, err := a.jwt()
+	if err != nil {
+		return "", err
 	}
 	minted := a.clock()
 	token, err := a.mint(ctx, jwt, repo, "read")
@@ -89,10 +87,10 @@ func (a *App) PushToken(ctx context.Context, url string) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	jwt, err := a.jwt()
-	if errors.Is(err, fs.ErrNotExist) {
+	if len(a.Key) == 0 {
 		return "", refusal("no GitHub App on this server")
 	}
+	jwt, err := a.jwt()
 	if err != nil {
 		return "", err
 	}
@@ -154,25 +152,16 @@ func (a *App) remember(repo repository, token readToken) {
 	a.readTokens[repo.folded()] = token
 }
 
-// jwt signs the App's own credential. It reads both files each time, so a key
-// installed or replaced later works without a restart.
+// jwt signs the App's own credential.
 func (a *App) jwt() (string, error) {
-	id, err := os.ReadFile(filepath.Join(a.Dir, "app-id"))
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(filepath.Join(a.Dir, "key.pem"))
-	if err != nil {
-		return "", err
-	}
-	key, err := parseKey(data)
+	key, err := parseKey(a.Key)
 	if err != nil {
 		return "", err
 	}
 	// Not a refusal: GitHub would answer an empty issuer with a 401, which is one.
-	issuer := strings.TrimSpace(string(id))
+	issuer := strings.TrimSpace(a.ID)
 	if issuer == "" {
-		return "", errors.New("app-id is empty")
+		return "", errors.New("the App ID is empty")
 	}
 	now := a.clock().Unix()
 	claims, err := json.Marshal(struct {
@@ -205,7 +194,7 @@ func parseKey(data []byte) (*rsa.PrivateKey, error) {
 			}
 		}
 	}
-	return nil, errors.New("key.pem holds no RSA private key")
+	return nil, errors.New("the App key is not an RSA private key")
 }
 
 var errNotInstalled = errors.New("the GitHub App is not installed")

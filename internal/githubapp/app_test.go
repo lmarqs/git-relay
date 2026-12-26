@@ -15,8 +15,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -54,13 +52,6 @@ func pkcs8(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
-func write(t *testing.T, dir, name string, data []byte) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 type request struct{ method, path, body string }
 
 // fake is GitHub's API: it checks each request's credential and records it.
@@ -80,10 +71,7 @@ func newFake(t *testing.T) (*fake, *App) {
 	f := &fake{t: t, now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
-	dir := t.TempDir()
-	write(t, dir, "app-id", []byte("12345\n"))
-	write(t, dir, "key.pem", pkcs1())
-	return f, &App{Dir: dir, API: server.URL, now: f.clock}
+	return f, &App{ID: "12345\n", Key: pkcs1(), API: server.URL, now: f.clock}
 }
 
 func (f *fake) clock() time.Time {
@@ -295,36 +283,24 @@ func TestNotInstalled(t *testing.T) {
 
 func TestNoApp(t *testing.T) {
 	f, app := newFake(t)
-	for _, present := range [][]string{{}, {"app-id"}, {"key.pem"}} {
-		app.Dir = t.TempDir()
-		for _, name := range present {
-			write(t, app.Dir, name, []byte("12345"))
-		}
+	for _, id := range []string{"", "12345"} {
+		app.ID, app.Key = id, nil
 		mustToken(t, app.ReadToken, repoAB, "")
 		_, err := app.PushToken(context.Background(), repoAB)
 		if err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
-			t.Errorf("with %q: PushToken = %v", present, err)
+			t.Errorf("with ID %q and no key: PushToken = %v", id, err)
 		}
 	}
 	if got := f.seen(); len(got) != 0 {
 		t.Fatalf("asked the API: %q", got)
 	}
-
-	write(t, app.Dir, "app-id", []byte("12345"))
-	write(t, app.Dir, "key.pem", pkcs1())
-	mustToken(t, app.ReadToken, repoAB, "ghs_1")
-
-	if err := os.Remove(filepath.Join(app.Dir, "key.pem")); err != nil {
-		t.Fatal(err)
-	}
-	mustToken(t, app.ReadToken, repoAB, "")
 }
 
 // GitHub would answer an empty issuer with 401, which reads as a final refusal.
 func TestEmptyAppIDIsTransient(t *testing.T) {
 	for _, content := range []string{"", " \n\t\n"} {
 		f, app := newFake(t)
-		write(t, app.Dir, "app-id", []byte(content))
+		app.ID = content
 		for name, get := range methods(app) {
 			token, err := get(context.Background(), repoAB)
 			if token != "" || err == nil || refused(err) {
@@ -466,8 +442,8 @@ func TestAnAnswerIsNotUnreachable(t *testing.T) {
 		"429":             answer(429, ""),
 		"not JSON":        answer(200, "<html>"),
 		"no installation": answer(200, "{}"),
-		"a bad key":       func(t *testing.T, _ *fake, app *App) { write(t, app.Dir, "key.pem", []byte("no key")) },
-		"an empty app-id": func(t *testing.T, _ *fake, app *App) { write(t, app.Dir, "app-id", nil) },
+		"a bad key":       func(t *testing.T, _ *fake, app *App) { app.Key = []byte("no key") },
+		"an empty app-id": func(t *testing.T, _ *fake, app *App) { app.ID = "" },
 	}
 	for name, arrange := range cases {
 		f, app := newFake(t)
@@ -643,15 +619,15 @@ func TestReadsBothKeyFormats(t *testing.T) {
 	for name, key := range map[string][]byte{"PKCS#1": pkcs1(), "PKCS#8": pkcs8(t)} {
 		t.Run(name, func(t *testing.T) {
 			_, app := newFake(t)
-			write(t, app.Dir, "key.pem", key)
+			app.Key = key
 			mustToken(t, app.PushToken, repoAB, "ghs_1")
 		})
 	}
 	_, app := newFake(t)
-	write(t, app.Dir, "key.pem", []byte("not a key"))
+	app.Key = []byte("not a key")
 	for name, get := range methods(app) {
 		_, err := get(context.Background(), repoAB)
-		if err == nil || err.Error() != "key.pem holds no RSA private key" || refused(err) {
+		if err == nil || err.Error() != "the App key is not an RSA private key" || refused(err) {
 			t.Errorf("%s = %v", name, err)
 		}
 	}

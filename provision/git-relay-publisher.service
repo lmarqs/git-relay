@@ -4,9 +4,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=publisher
+User=git-relay
 Group=git
-SupplementaryGroups=publisher
+# The git user can point the daemon's git at any file the daemon may read, so
+# the daemon may not read the App key's: systemd opens it, and the daemon reads
+# it from standard input.
+StandardInput=file:/etc/git-publish/app/key.pem
+LoadCredential=app-id:/etc/git-publish/app/app-id
 ExecStart=/usr/local/bin/git-relay publisher
 RuntimeDirectory=git-relay
 RuntimeDirectoryMode=0750
