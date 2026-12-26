@@ -55,9 +55,9 @@ func (r *Repo) Relayed(ctx context.Context) (bool, error) {
 // what it holds.
 type Kept struct{ Ref, Legacy string }
 
-// SwitchOn hands the repository to git-relay, keeping under refs/legacy what the
-// upstream lacks, which it returns. It changes nothing when the upstream cannot
-// be read.
+// SwitchOn hands the repository to git-relay. Where it has an upstream, it keeps
+// under refs/legacy, and returns, what a refresh or SwitchOff would delete and
+// the upstream lacks. It hands nothing over when the upstream cannot be read.
 func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	lock, err := r.locked(ctx)
 	if err != nil {
@@ -69,24 +69,38 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	if on, err := r.Relayed(ctx); err != nil || on {
 		return nil, err
 	}
-	upstream, err := r.Mirror(t).Fetch(ctx)
+	url, err := r.upstreamURL(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var kept []Kept
-	// Before the first refresh, which deletes what the upstream lacks.
-	if upstream.Upstream != "" {
-		if kept, err = r.keepUnpublished(ctx, upstream); err != nil {
+	if url != "" {
+		if kept, err = r.keepBeforeMirroring(ctx, t); err != nil {
 			return nil, err
 		}
 	}
 	return kept, r.config(ctx, "--replace-all", relayedKey, "true")
 }
 
-// keepUnpublished copies under refs/legacy every branch, tag and Dolt ref that
-// upstream does not hold, in one transaction and over no ref.
-func (r *Repo) keepUnpublished(ctx context.Context, upstream relay.Snapshot) ([]Kept, error) {
-	local, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
+func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error) {
+	// Before the first fetch, which takes these names for its own records.
+	taken, err := r.keep(ctx, func(string, string) bool { return false }, relayPrefix)
+	if err != nil {
+		return nil, err
+	}
+	upstream, err := r.Mirror(t).Fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Before the first refresh, which deletes what the upstream lacks.
+	unpublished, err := r.keep(ctx, upstream.Holds, "refs/heads", "refs/tags", "refs/dolt")
+	return append(taken, unpublished...), err
+}
+
+// keep copies under refs/legacy every ref of namespaces that held does not report,
+// in one transaction and over no ref.
+func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, namespaces ...string) ([]Kept, error) {
+	local, err := r.refs(ctx, namespaces...)
 	if err != nil {
 		return nil, err
 	}
@@ -99,14 +113,14 @@ func (r *Repo) keepUnpublished(ctx context.Context, upstream relay.Snapshot) ([]
 	var creations strings.Builder
 	for _, ref := range slices.Sorted(maps.Keys(local)) {
 		object := local[ref].object
-		if upstream.Holds(ref, object) {
+		if held(ref, object) {
 			continue
 		}
-		target, held, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
+		target, there, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
 		if err != nil {
 			return nil, err
 		}
-		if !held {
+		if !there {
 			legacy[target] = refValue{object: object}
 			fmt.Fprintf(&creations, "create %s %s\n", target, object)
 		}
@@ -139,9 +153,9 @@ func free(refs map[string]refValue, target string) bool {
 	return true
 }
 
-// SwitchOff gives the repository back to the Bash scripts, with their records
-// matching what the upstream holds now. It changes nothing when the upstream
-// cannot be read, and keeps refs/legacy.
+// SwitchOff gives the repository back to the Bash scripts. Where it has an
+// upstream, it leaves their records matching what that holds now, and changes
+// nothing when it cannot be read. It keeps refs/legacy.
 func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 	lock, err := r.locked(ctx)
 	if err != nil {
@@ -153,8 +167,14 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 	if err != nil || !on {
 		return err
 	}
-	if err := r.handBack(ctx, t); err != nil {
+	url, err := r.upstreamURL(ctx)
+	if err != nil {
 		return err
+	}
+	if url != "" {
+		if err := r.handBack(ctx, t); err != nil {
+			return err
+		}
 	}
 	// Last, so that a SwitchOff that stopped halfway is run again.
 	return r.config(ctx, "--unset-all", relayedKey)
@@ -170,11 +190,8 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if err != nil {
 		return err
 	}
-	// Without an upstream the Bash server records nothing about one.
-	if s.Upstream != "" {
-		if err := r.restoreBashRecords(ctx, s); err != nil {
-			return err
-		}
+	if err := r.restoreBashRecords(ctx, s); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(filepath.Join(r.dir, intentsDir)); err != nil {
 		return err
@@ -184,7 +201,11 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 			return err
 		}
 	}
-	return r.dropRelayRefs(ctx)
+	// for-each-ref lists no symbolic ref whose target is gone.
+	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", relayHeadRef); err != nil {
+		return err
+	}
+	return r.drop(ctx, relayPrefix)
 }
 
 // restoreBashRecords makes refs/upstream and refs/mirrored what git-sync would
@@ -210,12 +231,9 @@ func (r *Repo) restoreBashRecords(ctx context.Context, s relay.Snapshot) error {
 	return r.makeRefs(ctx, current, want, func(string) bool { return true })
 }
 
-func (r *Repo) dropRelayRefs(ctx context.Context) error {
-	// for-each-ref lists no symbolic ref whose target is gone.
-	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", relayHeadRef); err != nil {
-		return err
-	}
-	held, err := r.refs(ctx, relayPrefix)
+// drop deletes every ref of namespaces.
+func (r *Repo) drop(ctx context.Context, namespaces ...string) error {
+	held, err := r.refs(ctx, namespaces...)
 	if err != nil {
 		return err
 	}

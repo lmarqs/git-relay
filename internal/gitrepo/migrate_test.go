@@ -80,6 +80,19 @@ func (s *server) sync() {
 	}
 }
 
+// push pushes refspec as a worker does to the Bash server.
+func (s *server) push(refspec string) (string, error) {
+	s.t.Helper()
+	shim := filepath.Join(s.t.TempDir(), "ssh")
+	relaytest.WriteScript(s.t, shim, `cd "$GIT_ROOT" || exit 1
+GIT_ACTOR=worker-1 SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(s.t, "git-serve")+`'`)
+	cmd := exec.Command("git", "push", "worker-1@server:Medprev/app.git", refspec)
+	cmd.Dir = s.u.work.Dir
+	cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
 // switchOn switches the repo, and returns where each ref it kept went.
 func (s *server) switchOn() map[string]string {
 	s.t.Helper()
@@ -283,6 +296,48 @@ func TestSwitchNeverOverwritesLegacy(t *testing.T) {
 	}
 }
 
+// What a mirror already holds under refs/relay is not git-relay's, and the first
+// fetch takes those names.
+func TestSwitchKeepsWhatWasUnderRefsRelay(t *testing.T) {
+	t.Parallel()
+	for name, interrupted := range map[string]bool{"a cycle": false, "a cycle whose on was interrupted": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			s.u.work.Git(t, "tag", "v1", main)
+			s.u.push(t, main+":refs/heads/main", "refs/tags/v1")
+			s.sync()
+			own := s.commit(main, "own", map[string]string{"a": "2"})
+			// Beside the fetch's names, on one of them and above one.
+			for _, ref := range []string{"refs/relay/mine", "refs/relay/heads/main", "refs/relay/tags/v1/sub"} {
+				s.put(ref, own)
+			}
+			if interrupted {
+				// git config cannot write while another holds its lock.
+				held := filepath.Join(s.r.Path(), "config.lock")
+				relaytest.WriteScript(t, held, "")
+				if _, err := s.r.SwitchOn(context.Background(), anonymous); err == nil {
+					t.Fatal("SwitchOn succeeded without writing the config")
+				}
+				if err := os.Remove(held); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s.switchOn()
+			s.switchOff()
+
+			for _, ref := range []string{"mine", "heads/main", "tags/v1/sub"} {
+				kept := "refs/legacy/relay/" + ref
+				if got := refsIn(t, s.r.Path(), kept); got[kept] != own {
+					t.Errorf("%s = %v, want %s", kept, got, own)
+				}
+			}
+		})
+	}
+}
+
 func TestSwitchOnNeedsUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -306,11 +361,20 @@ func TestSwitchWithoutUpstream(t *testing.T) {
 	commit := s.u.work.Commit(t, "one", nil)
 	s.put("refs/heads/x", commit)
 	s.put("refs/upstream/heads/old", commit)
+	// Names git-relay uses in a mirror, which here are a user's.
+	s.put("refs/relay/mine", commit)
+	s.put("refs/relay/heads/x", commit)
+	s.put("refs/vetted/heads/x", commit)
 	relaytest.Git(t, s.r.Path(), "config", "--unset", "remote.github.url")
 	refs := refsIn(t, s.r.Path())
 
-	s.switchOn()
+	if reported := s.switchOn(); len(reported) > 0 {
+		t.Errorf("SwitchOn reports %v", reported)
+	}
 	s.wantSwitched()
+	if got := refsIn(t, s.r.Path()); !maps.Equal(got, refs) {
+		t.Errorf("after SwitchOn refs = %v, want %v", got, refs)
+	}
 	s.switchOff()
 
 	s.wantRelayed(false)
@@ -481,26 +545,16 @@ func TestSwitchOffRestoresBash(t *testing.T) {
 	s.refresh()
 	s.switchOff()
 
-	shim := filepath.Join(t.TempDir(), "ssh")
-	relaytest.WriteScript(t, shim, `cd "$GIT_ROOT" || exit 1
-GIT_ACTOR=worker-1 SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(t, "git-serve")+`'`)
-	push := func(refspec string) (string, error) {
-		cmd := exec.Command("git", "push", "worker-1@server:Medprev/app.git", refspec)
-		cmd.Dir = s.u.work.Dir
-		cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
 	worker := s.commit(main, "worker", map[string]string{"a": "2"})
 
-	out, err := push(worker + ":refs/heads/x")
+	out, err := s.push(worker + ":refs/heads/x")
 	if err != nil || !strings.Contains(out, "publishing x to GitHub as agents/x") {
 		t.Fatalf("push = %v: %s", err, out)
 	}
 	if got := refsIn(t, s.r.Path(), "refs/vetted"); got["refs/vetted/heads/x"] != worker {
 		t.Errorf("post-receive recorded %v", got)
 	}
-	if out, err := push("+" + worker + ":refs/heads/main"); err == nil || !strings.Contains(out, "main belongs to GitHub") {
+	if out, err := s.push("+" + worker + ":refs/heads/main"); err == nil || !strings.Contains(out, "main belongs to GitHub") {
 		t.Errorf("push to a branch of the upstream's = %v: %s", err, out)
 	}
 }
