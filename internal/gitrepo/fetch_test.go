@@ -1,0 +1,388 @@
+package gitrepo
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
+)
+
+func fetch(t *testing.T, r *Repo) relay.Snapshot {
+	t.Helper()
+	s, err := r.Mirror(anonymous).Fetch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// fakeGit puts first in PATH a git that runs the shell script and, unless that
+// exits, hands the call to the real Git.
+func fakeGit(t *testing.T, script string) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	content := "#!/bin/sh\n" + script + "\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// on is a fakeGit script that runs commands for one subcommand alone.
+func on(subcommand, commands string) string {
+	return "for arg do\n\tif [ \"$arg\" = " + subcommand + " ]; then\n" + commands + "\n\tfi\ndone"
+}
+
+func wantNoMark(t *testing.T, r *Repo) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an outage is marked: %v", err)
+	}
+}
+
+func TestSnapshotReadsTheLastFetch(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/master")
+	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
+	u.work.Git(t, "tag", "-a", "-m", "release", "v1")
+	tag := u.work.Git(t, "rev-parse", "refs/tags/v1")
+	u.push(t, main+":refs/heads/master", main+":refs/heads/agents/fix", "refs/tags/v1", main+":refs/dolt/data")
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+
+	fetched := fetch(t, r)
+	u.push(t, main+":refs/heads/later", ":refs/tags/v1")
+	got, err := r.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := relay.Snapshot{
+		Upstream:   u.dir,
+		Head:       "master",
+		Heads:      map[string]string{"master": main},
+		Agents:     map[string]string{"fix": main},
+		Tags:       map[string]string{"v1": tag},
+		Dolt:       map[string]string{"data": main},
+		DoltPolicy: []string{"refs/dolt/data"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Snapshot = %+v, want %+v", got, want)
+	}
+	if !reflect.DeepEqual(fetched, want) {
+		t.Errorf("Fetch = %+v, want %+v", fetched, want)
+	}
+	if installed := managedRefs(t, r); len(installed) > 0 {
+		t.Errorf("Fetch changed the refs Install manages: %v", installed)
+	}
+}
+
+func TestFetchDropsDoltRefsThePolicyNoLongerOptsIn(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/main", main+":refs/dolt/data")
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+	fetch(t, r)
+
+	editPolicy(t, r, nil, []string{"refs/dolt/data"})
+	s := fetch(t, r)
+
+	if len(s.Dolt) > 0 {
+		t.Errorf("Dolt = %v, want none", s.Dolt)
+	}
+}
+
+func TestFetchWithoutUpstream(t *testing.T) {
+	r := newRepo(t)
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+
+	s := fetch(t, r)
+
+	if s.Upstream != "" || s.Head != "main" || !slices.Equal(s.DoltPolicy, []string{"refs/dolt/data"}) {
+		t.Errorf("Fetch = %+v", s)
+	}
+	if count := len(s.Heads) + len(s.Agents) + len(s.Tags) + len(s.Dolt); count != 0 {
+		t.Errorf("Fetch = %+v, want no refs", s)
+	}
+}
+
+func TestFetchEmptyUpstream(t *testing.T) {
+	r := newRepo(t)
+	newUpstream(t, r)
+
+	s := fetch(t, r)
+
+	if count := len(s.Heads) + len(s.Agents) + len(s.Tags) + len(s.Dolt); count != 0 {
+		t.Errorf("Fetch = %+v, want no refs", s)
+	}
+	if s.Head != "main" {
+		t.Errorf("Head = %q, want the local one, main", s.Head)
+	}
+}
+
+func TestFetchFailureChangesNothing(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/main")
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+		t.Fatal(err)
+	}
+	refs, head := refsIn(t, r.Path()), relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD")
+
+	missing := filepath.Join(t.TempDir(), "missing.git")
+	setUpstreamURL(t, r, missing)
+	_, err := r.Mirror(anonymous).Fetch(context.Background())
+
+	if !errors.Is(err, relay.ErrUnreachable) || !strings.Contains(err.Error(), "missing.git") {
+		t.Errorf("error = %v, want ErrUnreachable with Git's message", err)
+	}
+	if got := refsIn(t, r.Path()); !maps.Equal(got, refs) {
+		t.Errorf("refs = %v, want %v", got, refs)
+	}
+	if got := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); got != head {
+		t.Errorf("HEAD = %q, want %q", got, head)
+	}
+}
+
+func TestFetchTimesOut(t *testing.T) {
+	r := newRepo(t)
+	if r.fetchTimeout != 30*time.Second {
+		t.Fatalf("fetchTimeout = %v, want 30s", r.fetchTimeout)
+	}
+	newUpstream(t, r)
+	r.fetchTimeout = time.Second
+	// The trailing command keeps the shell from replacing itself with sleep.
+	fakeGit(t, on("ls-remote", "sleep 60; exit 1"))
+
+	start := time.Now()
+	_, err := r.Mirror(anonymous).Fetch(context.Background())
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("error = %v, want ErrUnreachable", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("returned after %v", elapsed)
+	}
+}
+
+func TestFetchCancelledRecordsNoOutage(t *testing.T) {
+	r := newRepo(t)
+	newUpstream(t, r)
+	started := filepath.Join(t.TempDir(), "started")
+	fakeGit(t, on("ls-remote", ": > '"+started+"'; sleep 60; exit 1"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+
+	_, err := r.Mirror(anonymous).Fetch(ctx)
+
+	if !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("error = %v, want context.Canceled alone", err)
+	}
+	wantNoMark(t, r)
+}
+
+func TestRecentOutage(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	log := filepath.Join(t.TempDir(), "calls")
+	fakeGit(t, "printf '%s\\n' \"$*\" >> '"+log+"'")
+	mirror := r.Mirror(anonymous)
+	ctx := context.Background()
+	calls := func() int { return strings.Count(readFile(t, log), "\n") }
+
+	setUpstreamURL(t, r, filepath.Join(t.TempDir(), "missing.git"))
+	if _, err := mirror.Fetch(ctx); !errors.Is(err, relay.ErrUnreachable) {
+		t.Fatalf("error = %v, want ErrUnreachable", err)
+	}
+	setUpstreamURL(t, r, u.dir)
+
+	before := calls()
+	if _, err := mirror.Fetch(ctx); !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("right after a failure: error = %v, want ErrUnreachable", err)
+	}
+	if calls() != before {
+		t.Errorf("right after a failure Git ran: %s", readFile(t, log))
+	}
+
+	if err := r.MarkOutage(time.Now().Add(-31 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before = calls()
+	if _, err := mirror.Fetch(ctx); err != nil {
+		t.Fatalf("after the outage was forgotten: %v", err)
+	}
+	if calls() == before {
+		t.Error("after the outage was forgotten Git did not run")
+	}
+	wantNoMark(t, r)
+
+	if err := r.MarkOutage(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before = calls()
+	if _, err := mirror.Fetch(ctx); !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("after MarkOutage: error = %v, want ErrUnreachable", err)
+	}
+	if calls() != before {
+		t.Errorf("after MarkOutage Git ran: %s", readFile(t, log))
+	}
+}
+
+func TestTokenStaysHidden(t *testing.T) {
+	cases := map[string]struct {
+		url, inherited, token string
+		asked                 bool
+	}{
+		"github.com":   {url: "https://github.com/o/r", token: "s3cret", asked: true},
+		"in any case":  {url: "HTTPS://GitHub.com/o/r", token: "s3cret", asked: true},
+		"another host": {url: "https://example.com/o/r", inherited: "ambient"},
+		"not https":    {url: "http://github.com/o/r", inherited: "ambient"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			setUpstreamURL(t, r, c.url)
+			if c.inherited != "" {
+				t.Setenv("GIT_RELAY_TOKEN", c.inherited)
+			}
+			dir := t.TempDir()
+			args, seen := filepath.Join(dir, "args"), filepath.Join(dir, "token")
+			fakeGit(t, on("ls-remote", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
+				"printf '%s' \"$GIT_RELAY_TOKEN\" > '"+seen+"'\n"+
+				"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
+				"exit 128"))
+			asked := false
+			token := func(_ context.Context, url string) (string, error) {
+				asked = true
+				if url != c.url {
+					t.Errorf("token asked for %q, want %q", url, c.url)
+				}
+				return "s3cret", nil
+			}
+
+			_, err := r.Mirror(token).Fetch(context.Background())
+
+			if !errors.Is(err, relay.ErrUnreachable) {
+				t.Fatalf("error = %v, want ErrUnreachable", err)
+			}
+			if asked != c.asked {
+				t.Errorf("token asked = %v, want %v", asked, c.asked)
+			}
+			logged := readFile(t, args)
+			if !strings.Contains(logged, "-c credential.helper= ") || strings.Contains(logged, "s3cret") {
+				t.Errorf("Git's arguments: %s", logged)
+			}
+			if got := readFile(t, seen); got != c.token {
+				t.Errorf("Git got the token %q, want %q", got, c.token)
+			}
+			redacted := "rejected token <>"
+			if c.asked {
+				redacted = "rejected token <***>"
+			}
+			if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), redacted) {
+				t.Errorf("error %q, want %q in it", err, redacted)
+			}
+		})
+	}
+}
+
+func TestTheFetchGetsTheTokenToo(t *testing.T) {
+	r := newRepo(t)
+	setUpstreamURL(t, r, "https://github.com/o/r")
+	dir := t.TempDir()
+	args, seen := filepath.Join(dir, "args"), filepath.Join(dir, "token")
+	// ls-remote answers as an empty upstream, so that no test reaches GitHub.
+	fakeGit(t, on("ls-remote", "exit 0")+"\n"+on("fetch", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
+		"printf '%s' \"$GIT_RELAY_TOKEN\" > '"+seen+"'\n"+
+		"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
+		"exit 128"))
+
+	_, err := r.Mirror(func(context.Context, string) (string, error) { return "s3cret", nil }).Fetch(context.Background())
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Fatalf("error = %v, want ErrUnreachable", err)
+	}
+	logged := readFile(t, args)
+	if !strings.Contains(logged, "-c credential.helper= -c credential.https://github.com.helper=") ||
+		strings.Contains(logged, "s3cret") {
+		t.Errorf("Git's arguments: %s", logged)
+	}
+	if got := readFile(t, seen); got != "s3cret" {
+		t.Errorf("Git got the token %q, want s3cret", got)
+	}
+	if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "rejected token <***>") {
+		t.Errorf("error %q does not hide the token", err)
+	}
+}
+
+func TestTokenError(t *testing.T) {
+	r := newRepo(t)
+	setUpstreamURL(t, r, "https://github.com/o/r")
+	ran := filepath.Join(t.TempDir(), "ran")
+	fakeGit(t, on("ls-remote", ": > '"+ran+"'; exit 1"))
+	failure := errors.New("no token today")
+
+	_, err := r.Mirror(func(context.Context, string) (string, error) { return "", failure }).Fetch(context.Background())
+
+	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, failure) {
+		t.Errorf("error = %v, want ErrUnreachable and the token's", err)
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ls-remote ran: %v", err)
+	}
+	wantNoMark(t, r)
+}
+
+func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {
+	r := newRepo(t)
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	relaytest.Git(t, "", "config", "--file", global, "credential.helper", "!echo password=ambient")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	fill := func(t *testing.T, protocol, host string) string {
+		t.Helper()
+		call := r.authenticated(context.Background(), "s3cret", "credential", "fill")
+		call.cmd.Stdin = strings.NewReader("protocol=" + protocol + "\nhost=" + host + "\n\n")
+		// Git fails when no helper answers and it may not prompt.
+		out, _ := call.run()
+		return out
+	}
+
+	for _, host := range []string{"github.com", "GitHub.com"} {
+		out := fill(t, "https", host)
+		if !strings.Contains(out, "username=x-access-token\n") || !strings.Contains(out, "password=s3cret\n") {
+			t.Errorf("https://%s got %q", host, out)
+		}
+	}
+	for _, other := range [][2]string{
+		{"https", "example.com"}, {"https", "github.com.evil.test"}, {"http", "github.com"},
+	} {
+		if out := fill(t, other[0], other[1]); strings.Contains(out, "s3cret") || strings.Contains(out, "ambient") {
+			t.Errorf("%s://%s got %q", other[0], other[1], out)
+		}
+	}
+}

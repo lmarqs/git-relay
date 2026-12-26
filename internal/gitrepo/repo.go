@@ -2,18 +2,24 @@
 package gitrepo
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
 )
 
 // ErrNotFound says that no repository has the name asked for.
 var ErrNotFound = errors.New("no such repository")
 
 const (
+	branchPrefix = "refs/heads/"
+
 	defaultFetchTimeout = 30 * time.Second
 	defaultLockWait     = 150 * time.Second
 )
@@ -46,6 +52,132 @@ func Find(root, name string) (*Repo, error) {
 
 // Path is the bare repository's directory.
 func (r *Repo) Path() string { return r.dir }
+
+// Snapshot returns what the last fetch saw, without contacting the upstream.
+func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
+	url, err := r.upstreamURL(ctx)
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
+	policy, err := r.doltPolicy(ctx)
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
+	head, err := r.symrefBranch(ctx, "HEAD", branchPrefix)
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
+	s := relay.Snapshot{Upstream: url, Head: head, DoltPolicy: policy}
+	if url == "" {
+		return s, nil
+	}
+
+	upstreamHead, err := r.symrefBranch(ctx, upstreamHeadRef, upstreamBranchPrefix)
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
+	if upstreamHead != "" {
+		s.Head = upstreamHead
+	}
+	held, err := r.upstreamRefs(ctx)
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
+	s.Heads, s.Agents, s.Tags, s.Dolt = map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
+	byNamespace := map[string]map[string]string{"heads": s.Heads, "agents": s.Agents, "tags": s.Tags, "dolt": s.Dolt}
+	for _, ref := range held {
+		// A worker's branch is fetched as a head too, but counts as the worker's alone.
+		if ref.namespace == "heads" && strings.HasPrefix(ref.name, "agents/") {
+			continue
+		}
+		byNamespace[ref.namespace][ref.name] = ref.object
+	}
+	return s, nil
+}
+
+// Install makes the refs that relay.Managed accepts equal v.Refs and points HEAD
+// at the branch v.Head.
+func (r *Repo) Install(ctx context.Context, v relay.View) error {
+	current, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
+	if err != nil {
+		return err
+	}
+	var deletions, updates strings.Builder
+	for ref, object := range current {
+		if _, kept := v.Refs[ref]; !kept && relay.Managed(ref) {
+			fmt.Fprintf(&deletions, "delete %s %s\n", ref, object)
+		}
+	}
+	for ref, object := range v.Refs {
+		if current[ref] != object {
+			fmt.Fprintf(&updates, "update %s %s\n", ref, object)
+		}
+	}
+	// Apart, because Git cannot delete foo and create foo/bar in one transaction.
+	if err := r.updateRefs(ctx, deletions.String()); err != nil {
+		return err
+	}
+	if err := r.updateRefs(ctx, updates.String()); err != nil {
+		return err
+	}
+	if v.Head == "" {
+		return nil
+	}
+	_, err = r.git(ctx, "symbolic-ref", "HEAD", branchPrefix+v.Head)
+	return err
+}
+
+// upstreamURL returns "" for a repository that has no upstream.
+func (r *Repo) upstreamURL(ctx context.Context) (string, error) {
+	out, err := r.git(ctx, "config", "--get", "remote.github.url")
+	if saidNo(err) {
+		return "", nil
+	}
+	return strings.TrimSuffix(out, "\n"), err
+}
+
+// symrefBranch returns the branch under prefix that the symbolic ref names, or ""
+// when it names none.
+func (r *Repo) symrefBranch(ctx context.Context, symref, prefix string) (string, error) {
+	out, err := r.git(ctx, "symbolic-ref", "--quiet", symref)
+	if saidNo(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	branch, found := strings.CutPrefix(strings.TrimSuffix(out, "\n"), prefix)
+	if !found {
+		return "", nil
+	}
+	return branch, nil
+}
+
+// refs maps each ref under the prefixes to its object.
+func (r *Repo) refs(ctx context.Context, prefixes ...string) (map[string]string, error) {
+	out, err := r.git(ctx, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, prefixes...)...)
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if ref, object, found := strings.Cut(line, " "); found {
+			refs[ref] = object
+		}
+	}
+	return refs, nil
+}
+
+// updateRefs applies update-ref's instructions in one transaction.
+func (r *Repo) updateRefs(ctx context.Context, instructions string) error {
+	if instructions == "" {
+		return nil
+	}
+	call := r.command(ctx, "update-ref", "--stdin")
+	call.cmd.Stdin = strings.NewReader(instructions)
+	_, err := call.run()
+	return err
+}
 
 // subdirectories returns the directories in dir, symlinked ones included, that
 // are called name in any case, the one spelled exactly so first.

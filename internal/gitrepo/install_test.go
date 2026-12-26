@@ -1,0 +1,139 @@
+package gitrepo
+
+import (
+	"context"
+	"maps"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
+)
+
+// upstream is a local bare repository that a Repo takes for its upstream, and
+// the work tree that fills it.
+type upstream struct {
+	dir  string
+	work *relaytest.Work
+}
+
+func newUpstream(t *testing.T, r *Repo) upstream {
+	t.Helper()
+	u := upstream{dir: relaytest.NewBare(t, filepath.Join(t.TempDir(), "upstream.git")), work: relaytest.NewWork(t)}
+	setUpstreamURL(t, r, u.dir)
+	return u
+}
+
+func setUpstreamURL(t *testing.T, r *Repo, url string) {
+	t.Helper()
+	relaytest.Git(t, r.Path(), "config", "remote.github.url", url)
+}
+
+func (u upstream) push(t *testing.T, refspecs ...string) {
+	t.Helper()
+	u.work.Git(t, append([]string{"push", "--quiet", u.dir}, refspecs...)...)
+}
+
+// unrelatedCommit returns a commit that shares no history with the work tree's.
+func (u upstream) unrelatedCommit(t *testing.T) string {
+	t.Helper()
+	return u.work.Git(t, "commit-tree", "-m", "unrelated", u.work.Git(t, "write-tree"))
+}
+
+func anonymous(context.Context, string) (string, error) { return "", nil }
+
+// refsIn maps the refs of the repository at dir that match the patterns to their objects.
+func refsIn(t *testing.T, dir string, patterns ...string) map[string]string {
+	t.Helper()
+	out := relaytest.Git(t, dir, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, patterns...)...)
+	refs := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if ref, object, found := strings.Cut(line, " "); found {
+			refs[ref] = object
+		}
+	}
+	return refs
+}
+
+func managedRefs(t *testing.T, r *Repo) map[string]string {
+	t.Helper()
+	return refsIn(t, r.Path(), "refs/heads", "refs/tags", "refs/dolt")
+}
+
+func TestFetchThenInstall(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/master")
+	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
+	agent := u.work.Commit(t, "two", map[string]string{"a": "2"})
+	u.work.Git(t, "tag", "-a", "-m", "release", "v1", main)
+	tag := u.work.Git(t, "rev-parse", "refs/tags/v1")
+	u.push(t, main+":refs/heads/master", main+":refs/heads/dev", main+":refs/heads/foo",
+		agent+":refs/heads/agents/fix", "refs/tags/v1", main+":refs/dolt/data", main+":refs/dolt/other")
+	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
+	u.work.Git(t, "push", "--quiet", r.Path(),
+		agent+":refs/heads/stale", agent+":refs/dolt/other", agent+":refs/legacy/heads/keep")
+
+	want := map[string]string{
+		"refs/heads/master": main,
+		"refs/heads/dev":    main,
+		"refs/heads/foo":    main,
+		"refs/heads/fix":    agent,
+		"refs/tags/v1":      tag,
+		"refs/dolt/data":    main,
+	}
+	refreshAndCompare := func(step string) {
+		t.Helper()
+		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if got := managedRefs(t, r); !maps.Equal(got, want) {
+			t.Errorf("%s: refs = %v, want %v", step, got, want)
+		}
+		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != "refs/heads/master" {
+			t.Errorf("%s: HEAD = %q, want refs/heads/master", step, head)
+		}
+	}
+
+	refreshAndCompare("first fetch")
+	if kept := refsIn(t, r.Path(), "refs/legacy"); kept["refs/legacy/heads/keep"] != agent {
+		t.Errorf("unmanaged refs = %v, want refs/legacy/heads/keep", kept)
+	}
+
+	data := u.unrelatedCommit(t)
+	u.push(t, ":refs/heads/dev", ":refs/tags/v1", "+"+data+":refs/dolt/data")
+	delete(want, "refs/heads/dev")
+	delete(want, "refs/tags/v1")
+	want["refs/dolt/data"] = data
+	refreshAndCompare("deleted and rewritten upstream")
+
+	editPolicy(t, r, []string{"refs/dolt/data/"}, []string{"refs/dolt/data"})
+	u.push(t, ":refs/dolt/data")
+	u.push(t, data+":refs/dolt/data/x")
+	delete(want, "refs/dolt/data")
+	want["refs/dolt/data/x"] = data
+	refreshAndCompare("a Dolt ref became a directory")
+
+	u.push(t, ":refs/heads/foo")
+	u.push(t, main+":refs/heads/foo/bar")
+	delete(want, "refs/heads/foo")
+	want["refs/heads/foo/bar"] = main
+	refreshAndCompare("a branch became a directory")
+}
+
+func TestInstallPointsHeadAtTheViewsBranch(t *testing.T) {
+	r := newRepo(t)
+
+	for _, step := range []struct{ head, want string }{
+		{"unborn", "refs/heads/unborn"},
+		{"", "refs/heads/unborn"},
+	} {
+		if err := r.Mirror(anonymous).Install(context.Background(), relay.View{Head: step.head}); err != nil {
+			t.Fatalf("Head %q: %v", step.head, err)
+		}
+		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != step.want {
+			t.Errorf("Head %q: HEAD = %q, want %q", step.head, head, step.want)
+		}
+	}
+}
