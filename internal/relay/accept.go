@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -59,8 +60,8 @@ const (
 type Outcome struct {
 	Result Result
 	// Detail is why the push was Refused. The pusher is shown it, so it holds no
-	// credential. bd sync retries on "non-fast-forward", so a ref that moved is
-	// Moved rather than Refused with those words.
+	// credential. A ref that moved is Moved, never Refused: bd sync is kept from
+	// retrying on whatever Detail says.
 	Detail string
 }
 
@@ -268,9 +269,31 @@ func outcomeRefusal(o Outcome, refs string) string {
 	case Moved:
 		return prefix + "the upstream changed (non-fast-forward); fetch, merge and push again"
 	case Refused:
-		return prefix + "the upstream refused it: " + o.Detail
+		return prefix + "the upstream refused it: " + withoutRetryWords(o.Detail)
 	}
 	return prefix + "the upstream did not confirm the push; push again later"
+}
+
+// The words of the pattern by which bd 1.4.0 (cmd/bd/sync.go) takes a refusal,
+// in any case, for a race that a pull and another push would win.
+var retryWords = []string{"behind", "forward", "ancestor", "stale", "fetch", "contains"}
+
+// withoutRetryWords splits each retry word with a hyphen, leaving it readable.
+func withoutRetryWords(text string) string {
+	var b strings.Builder
+	for i := range len(text) {
+		b.WriteByte(text[i])
+		if startsRetryWord(text[i:]) {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+func startsRetryWord(text string) bool {
+	return slices.ContainsFunc(retryWords, func(word string) bool {
+		return len(text) >= len(word) && strings.EqualFold(text[:len(word)], word)
+	})
 }
 
 func refNames(us []Update) string {

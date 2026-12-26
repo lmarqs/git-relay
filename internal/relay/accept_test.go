@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -314,6 +314,10 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 	})
 }
 
+// bdRetries is pushRacePattern of bd 1.4.0 (cmd/bd/sync.go): bd sync pulls and pushes again on a refusal it matches.
+var bdRetries = regexp.MustCompile(
+	`(?i)behind|fast.?forward|not\s+(an\s+)?ancestor|stale\s+info|fetch\s+first|contains\s+work\s+that\s+you\s+do\s+not\s+have`)
+
 func TestAcceptOutcomes(t *testing.T) {
 	const (
 		refs        = "push refused: refs/heads/x, refs/dolt/data: "
@@ -321,6 +325,7 @@ func TestAcceptOutcomes(t *testing.T) {
 		unconfirmed = refs + "the upstream did not confirm the push; push again later"
 	)
 	failure := errors.New("socket closed")
+	refused := func(detail string) Outcome { return Outcome{Result: Refused, Detail: detail} }
 	tests := []struct {
 		name    string
 		outcome Outcome
@@ -330,7 +335,15 @@ func TestAcceptOutcomes(t *testing.T) {
 		{"accepted", Outcome{Result: Accepted}, nil, ""},
 		{"moved", Outcome{Result: Moved}, nil, moved},
 		{"unreachable", Outcome{Result: Unreachable}, nil, unconfirmed},
-		{"refused", Outcome{Result: Refused, Detail: "protected branch"}, nil, refs + "the upstream refused it: protected branch"},
+		{"refused", refused("protected branch"), nil, refs + "the upstream refused it: protected branch"},
+		{"refused as non-fast-forward", refused("[rejected] (non-fast-forward)"), nil,
+			refs + "the upstream refused it: [rejected] (non-fast-f-orward)"},
+		{"refused as stale info", refused("[rejected] (stale info)"), nil,
+			refs + "the upstream refused it: [rejected] (s-tale info)"},
+		{"refused in capitals", refused("Non-Fast-Forward, Stale  Info"), nil,
+			refs + "the upstream refused it: Non-Fast-F-orward, S-tale  Info"},
+		{"refused with bd's other words", refused("behind; fetch first; not an ancestor; contains work that you do not have"), nil,
+			refs + "the upstream refused it: b-ehind; f-etch first; not an a-ncestor; c-ontains work that you do not have"},
 		{"error", Outcome{}, failure, unconfirmed},
 		{"error beside an accepting outcome", Outcome{Result: Accepted}, failure, unconfirmed},
 		{"zero outcome", Outcome{}, nil, unconfirmed},
@@ -342,8 +355,8 @@ func TestAcceptOutcomes(t *testing.T) {
 			f.outcome, f.publishErr = tt.outcome, tt.err
 			got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate)
 			checkRefusal(t, got, tt.want)
-			// bd sync retries on these words, which only helps when the upstream moved.
-			if retries := strings.Contains(got, "non-fast-forward"); retries != (tt.outcome.Result == Moved) {
+			// A retry only helps when the upstream moved.
+			if retries := bdRetries.MatchString(got); retries != (tt.outcome.Result == Moved) {
 				t.Errorf("refusal %q makes bd sync retry: %v", got, retries)
 			}
 		})
