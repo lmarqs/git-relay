@@ -27,7 +27,10 @@ const (
 	maxBody       = 1 << 20
 	// For a request to arrive, and for each of its logged fields.
 	requestTimeout = 10 * time.Second
-	maxLogged      = 4 << 10
+	// For a response to leave, and for the requests to end on a stop.
+	responseTimeout = 10 * time.Second
+	stopTimeout     = 10 * time.Second
+	maxLogged       = 4 << 10
 	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
 	// hangs before it gives up.
 	maxTokenWait = 20 * time.Second
@@ -59,13 +62,16 @@ type Server struct {
 	ReadToken Token
 	Protocols string // value of GIT_RELAY_PROTOCOLS
 
-	readTimeout    time.Duration // for a request to arrive; 0 is 10 s
-	tokenTimeout   time.Duration // for ReadToken; 0 is 20 s
-	publishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
+	readTimeout     time.Duration // for a request to arrive; 0 is 10 s
+	tokenTimeout    time.Duration // for ReadToken; 0 is 20 s
+	publishTimeout  time.Duration // for a publish, waiting included; 0 is 120 s
+	writeTimeout    time.Duration // for a response to leave; 0 is 10 s
+	shutdownTimeout time.Duration // for requests to end on a stop; 0 is 10 s
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
-// under way, and returns once their requests have finished.
+// under way, and returns once their requests have finished. It closes after 10 s
+// the connections of those that have not.
 func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 	gitDir, err := s.prepareState(ctx)
 	if err != nil {
@@ -79,8 +85,8 @@ func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 }
 
 // serve serves handler on listener until ctx ends or serving fails, and returns
-// once the requests, cancelled either way, have finished.
-func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
+// once the requests, cancelled either way, have finished or been closed.
+func (s *Server) serve(ctx context.Context, listener *net.UnixListener, handler http.Handler) error {
 	serving, stopServing := context.WithCancel(ctx)
 	server := &http.Server{
 		Handler:     handler,
@@ -92,9 +98,13 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.
 	shutDown := make(chan struct{})
 	context.AfterFunc(serving, func() {
 		defer close(shutDown)
-		server.Shutdown(context.Background())
+		grace, cancel := context.WithTimeout(context.Background(), cmp.Or(s.shutdownTimeout, stopTimeout))
+		defer cancel()
+		if server.Shutdown(grace) != nil {
+			server.Close()
+		}
 	})
-	err := server.Serve(listener)
+	err := server.Serve(boundedListener{listener, cmp.Or(s.writeTimeout, responseTimeout)})
 	stopServing()
 	// Serve returns as soon as Shutdown begins.
 	<-shutDown
@@ -102,6 +112,34 @@ func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.
 		return nil
 	}
 	return err
+}
+
+// boundedListener gives each write on its connections a deadline: a client that
+// stops reading must not hold a request for ever.
+type boundedListener struct {
+	*net.UnixListener
+	wait time.Duration
+}
+
+func (l boundedListener) Accept() (net.Conn, error) {
+	conn, err := l.AcceptUnix()
+	if err != nil {
+		return nil, err
+	}
+	return boundedConn{conn, l.wait}, nil
+}
+
+type boundedConn struct {
+	*net.UnixConn
+	wait time.Duration
+}
+
+// The deadline starts with the write, so that it does not count a push.
+func (c boundedConn) Write(p []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(c.wait)); err != nil {
+		return 0, err
+	}
+	return c.UnixConn.Write(p)
 }
 
 // prepareState makes the daemon's directory, closed to the git group it runs
@@ -118,11 +156,11 @@ func (s *Server) prepareState(ctx context.Context) (gitDir string, err error) {
 }
 
 // listen opens socket, open to the daemon's group.
-func listen(socket string) (net.Listener, error) {
+func listen(socket string) (*net.UnixListener, error) {
 	if err := os.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	listener, err := net.Listen("unix", socket)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}

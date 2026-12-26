@@ -315,6 +315,8 @@ func TestPushOutlastsTheReadTimeout(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	s.readTimeout = testReadTimeout
+	// Nor does the deadline of a response start before the push ends.
+	s.writeTimeout = testReadTimeout
 	d := start(t, s, shortSocket(t))
 	f.hook(f.upstream, "pre-receive", "sleep 1")
 
@@ -327,7 +329,7 @@ func TestPushOutlastsTheReadTimeout(t *testing.T) {
 
 func TestServeFailureEndsTheRequests(t *testing.T) {
 	socket := shortSocket(t)
-	listener, err := net.Listen("unix", socket)
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
