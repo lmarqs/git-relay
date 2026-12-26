@@ -25,6 +25,8 @@ const (
 
 	// Where the Bash server's work that the upstream lacks is kept.
 	legacyPrefix = "refs/legacy/"
+	// What the Bash server's hooks queue for its publisher.
+	queuePrefix = "refs/vetted/"
 	// The Bash server's records of what the upstream holds and of what it was
 	// still to publish.
 	upstreamHeads = "refs/upstream/heads/"
@@ -93,7 +95,7 @@ func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error)
 		return nil, err
 	}
 	// Before the first refresh, which deletes what the upstream lacks.
-	unpublished, err := r.keep(ctx, upstream.Holds, "refs/heads", "refs/tags", "refs/dolt")
+	unpublished, err := r.keep(ctx, upstream.Holds, "refs/heads", "refs/tags", "refs/dolt", queuePrefix)
 	return append(taken, unpublished...), err
 }
 
@@ -181,7 +183,8 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 }
 
 // handBack refreshes a last time, records for the Bash scripts what the upstream
-// holds and removes git-relay's own records.
+// holds, and removes git-relay's own records and what the Bash server had still
+// to publish.
 func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if _, err := relay.Refresh(ctx, r.Mirror(t)); err != nil {
 		return err
@@ -205,7 +208,7 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", relayHeadRef); err != nil {
 		return err
 	}
-	return r.drop(ctx, relayPrefix)
+	return r.drop(ctx, relayPrefix, queuePrefix)
 }
 
 // restoreBashRecords makes refs/upstream and refs/mirrored what git-sync would

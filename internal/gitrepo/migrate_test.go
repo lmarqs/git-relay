@@ -2,6 +2,10 @@ package gitrepo
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io/fs"
 	"maps"
@@ -91,6 +95,50 @@ GIT_ACTOR=worker-1 SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(s.t, "git-se
 	cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// publish runs one pass of the Bash server's publisher, the upstream standing in
+// for the repository on GitHub.
+func (s *server) publish() {
+	s.t.Helper()
+	dir := s.t.TempDir()
+	app, github := filepath.Join(dir, "app"), filepath.Join(dir, "github")
+	for _, made := range []string{app, filepath.Join(github, "Medprev")} {
+		if err := os.MkdirAll(made, 0o700); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(s.u.dir, filepath.Join(github, "Medprev", "app.git")); err != nil {
+		s.t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	for name, content := range map[string][]byte{"key.pem": block, "app-id": []byte("1")} {
+		if err := os.WriteFile(filepath.Join(app, name), content, 0o600); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	// GitHub's API, as far as git-publish asks it.
+	relaytest.WriteScript(s.t, filepath.Join(dir, "curl"), `cat > /dev/null
+for url; do :; done
+case $url in
+  */app/installations\?*) echo '[{"id":42,"account":{"login":"Medprev"}}]' ;;
+  */installation) echo '{"id":42}' ;;
+  *) echo '{"token":"ghs_test"}' ;;
+esac
+printf '\n200'`)
+	relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", "https://github.com/Medprev/app")
+	// GitHub runs none of the git server's hooks.
+	relaytest.Git(s.t, s.u.dir, "config", "core.hooksPath", "hooks")
+
+	out, err := s.script(s.root, "", "git-publish", "PATH="+dir+":"+os.Getenv("PATH"), "PUBLISH_APP="+app,
+		"PUBLISH_GITHUB_BASE="+github, "PUBLISH_API=https://api.test")
+	if err != nil {
+		s.t.Fatalf("git-publish: %v\n%s", err, out)
+	}
 }
 
 // switchOn switches the repo, and returns where each ref it kept went.
@@ -212,6 +260,10 @@ func TestSwitchKeepsUnpublishedWork(t *testing.T) {
 	s.put("refs/heads/alias", main)
 	s.put("refs/dolt/spare", main)
 	s.put("refs/heads/main", agent)
+	// What git-publish has pushed as agents/done, and what it has not.
+	s.put("refs/vetted/heads/done", agent)
+	s.put("refs/vetted/heads/main", main)
+	s.put("refs/vetted/heads/topic", unpublished)
 
 	reported := s.switchOn()
 	s.wantSwitched()
@@ -223,6 +275,9 @@ func TestSwitchKeepsUnpublishedWork(t *testing.T) {
 		"refs/legacy/tags/v2":     main,
 		"refs/legacy/dolt/data":   pending,
 		"refs/legacy/dolt/spare":  main,
+
+		"refs/legacy/vetted/heads/main":  main,
+		"refs/legacy/vetted/heads/topic": unpublished,
 	}
 	where := map[string]string{}
 	for legacy := range kept {
@@ -338,6 +393,34 @@ func TestSwitchKeepsWhatWasUnderRefsRelay(t *testing.T) {
 	}
 }
 
+// A worker's push and the publisher's timer pass, after a repository has been
+// switched there and back.
+func TestSwitchOffRetiresThePublishQueue(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	topic := s.commit(main, "topic", map[string]string{"a": "2"})
+	s.put("refs/heads/topic", topic)
+	s.put("refs/vetted/heads/topic", topic)
+	s.switchOn()
+	s.refresh()
+	s.switchOff()
+
+	// A branch below the old one's name, which its queue entry would block.
+	sub := s.commit(main, "sub", map[string]string{"a": "3"})
+	if out, err := s.push(sub + ":refs/heads/topic/sub"); err != nil || !strings.Contains(out, "publishing topic/sub") {
+		t.Fatalf("push = %v: %s", err, out)
+	}
+	s.publish()
+
+	want := map[string]string{"refs/heads/main": main, "refs/heads/agents/topic/sub": sub}
+	if got := refsIn(t, s.u.dir); !maps.Equal(got, want) {
+		t.Errorf("the upstream has %v, want %v", got, want)
+	}
+}
+
 func TestSwitchOnNeedsUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -396,6 +479,7 @@ func TestSwitchOffHandsOver(t *testing.T) {
 	s.sync()
 	s.switchOn()
 	s.refresh()
+	s.put("refs/vetted/heads/fix", fix)
 	// What the Bash server had queued before the switch.
 	if err := os.MkdirAll(filepath.Join(s.r.Path(), "publish-intents", "stale"), 0o755); err != nil {
 		t.Fatal(err)
@@ -411,8 +495,8 @@ func TestSwitchOffHandsOver(t *testing.T) {
 
 	s.wantRelayed(false)
 	s.wantSettings(nil)
-	if got := refsIn(t, s.r.Path(), "refs/relay"); len(got) > 0 {
-		t.Errorf("refs/relay is left: %v", got)
+	if got := refsIn(t, s.r.Path(), "refs/relay", "refs/vetted"); len(got) > 0 {
+		t.Errorf("git-relay's records and the publisher's queue are left: %v", got)
 	}
 	for _, name := range []string{"publish-intents", "relay-outage", "relay-refreshed"} {
 		if _, err := os.Stat(filepath.Join(s.r.Path(), name)); !errors.Is(err, fs.ErrNotExist) {
