@@ -980,7 +980,7 @@ func TestSyncRefreshes(t *testing.T) {
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream, "main:refs/heads/kept")
 
 	added := s.upstreamCommit("added")
-	for _, args := range [][]string{{"sync"}, {"sync", "O/R"}} {
+	for _, args := range [][]string{{"sync"}, {"sync", "o/r"}} {
 		added = s.upstreamCommit(strings.Join(args, " "))
 		if got := s.relay(args...); got.exit != 0 || got.stdout != "" || got.stderr != "" {
 			t.Errorf("git-relay %q = %+v", args, got)
@@ -2081,15 +2081,16 @@ func TestSwitchHandsARepoOverAndBack(t *testing.T) {
 	}
 }
 
+// git-sync gets the arguments git-relay got, and skips the switched repos, which
+// git-relay refreshes.
 func TestSyncDelegates(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	bash := s.newBashRepo("o/bash")
+	s.newBashRepo("o/bash")
 	log := s.path("synced")
 	sync := s.path("sync")
-	relaytest.WriteScript(t, sync, `echo "$*" >> `+quote(log)+`
-case "$*" in o/bash) exit ${SYNC_STATUS:-0} ;; esac
-exit 9`)
+	relaytest.WriteScript(t, sync, `echo "$#:$*" >> `+quote(log)+`
+exit ${SYNC_STATUS:-0}`)
 	s.settings = append(s.settings, "GIT_SYNC="+sync)
 	synced := func() string {
 		t.Helper()
@@ -2100,30 +2101,38 @@ exit 9`)
 		os.Remove(log)
 		return string(content)
 	}
-
-	for _, args := range [][]string{{"sync"}, {"sync", "O/BASH"}} {
+	// Each names to git-sync what the Bash server alone would look for.
+	cases := map[string]string{"": "0:\n", "o/bash": "1:o/bash\n", "O/BASH": "1:O/BASH\n", "a..b/x": "1:a..b/x\n"}
+	// Where the filesystem folds case, O/R is the switched repo itself.
+	if _, err := os.Stat(filepath.Join(s.root, "O")); err != nil {
+		cases["O/R"] = "1:O/R\n"
+	}
+	for name, want := range cases {
+		args := append([]string{"sync"}, strings.Fields(name)...)
 		if got := s.relay(args...); got.exit != 0 || got.stdout != "" || got.stderr != "" {
 			t.Errorf("git-relay %q = %+v", args, got)
 		}
-		if got := synced(); got != "o/bash\n" {
-			t.Errorf("git-relay %q ran git-sync for %q, want o/bash alone", args, got)
+		if got := synced(); got != want {
+			t.Errorf("git-relay %q ran git-sync with %q, want %q", args, got, want)
 		}
 	}
-	if got := objectAt(t, s.repo, "refs/heads/main"); got == "" {
-		t.Error("sync did not refresh the switched repo")
-	}
+	added := s.upstreamCommit("added")
 	if got := s.relay("sync", "o/r"); got.exit != 0 || synced() != "" {
 		t.Errorf("sync of a switched repo = %+v, want no git-sync", got)
 	}
-	if got := allRefs(t, bash); got != "" {
-		t.Errorf("sync refreshed a repo it does not serve:\n%s", got)
+	if got := objectAt(t, s.repo, "refs/heads/main"); got != added {
+		t.Errorf("sync left the switched repo at %q, want %q", got, added)
 	}
 
 	s.settings = append(s.settings, "SYNC_STATUS=1")
+	added = s.upstreamCommit("more")
 	for _, args := range [][]string{{"sync"}, {"sync", "o/bash"}} {
-		if got := s.relay(args...); got.exit != 1 || !strings.Contains(got.stderr, "o/bash") {
+		if got := s.relay(args...); got.exit != 1 || !strings.Contains(got.stderr, "git-sync: exit status 1") {
 			t.Errorf("git-relay %q with a failing git-sync = %+v", args, got)
 		}
+	}
+	if got := objectAt(t, s.repo, "refs/heads/main"); got != added {
+		t.Errorf("a failing git-sync left the switched repo at %q, want %q", got, added)
 	}
 }
 
