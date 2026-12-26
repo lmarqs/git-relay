@@ -179,18 +179,61 @@ func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
 	}
 }
 
-func TestInstallPointsHeadAtTheViewsBranch(t *testing.T) {
+func TestInstallPointsHeadOnlyAtABranchOfTheView(t *testing.T) {
 	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.work.Git(t, "push", "--quiet", r.Path(), main+":refs/heads/dev")
+	branches := map[string]string{"refs/heads/dev": main}
 
 	for _, step := range []struct{ head, want string }{
-		{"unborn", "refs/heads/unborn"},
-		{"", "refs/heads/unborn"},
+		{"absent", "refs/heads/main"},
+		{"dev", "refs/heads/dev"},
+		{"agents/dev", "refs/heads/dev"},
+		{"", "refs/heads/dev"},
 	} {
-		if err := r.Mirror(anonymous).Install(context.Background(), relay.View{Head: step.head}); err != nil {
+		if err := r.Mirror(anonymous).Install(context.Background(), relay.View{Refs: branches, Head: step.head}); err != nil {
 			t.Fatalf("Head %q: %v", step.head, err)
 		}
 		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != step.want {
 			t.Errorf("Head %q: HEAD = %q, want %q", step.head, head, step.want)
 		}
+	}
+}
+
+// The view shows agents/fix as fix, so a HEAD that followed the upstream would
+// leave clones with nothing to check out.
+func TestRefreshKeepsHeadWhenTheUpstreamsDefaultIsAWorkersBranch(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/master", main+":refs/heads/agents/fix")
+
+	for _, upstreamHead := range []string{"refs/heads/master", "refs/heads/agents/fix"} {
+		relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", upstreamHead)
+		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+			t.Fatal(err)
+		}
+		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != "refs/heads/master" {
+			t.Errorf("upstream HEAD %s: HEAD = %q, want refs/heads/master", upstreamHead, head)
+		}
+	}
+}
+
+func TestFetchForgetsADefaultBranchTheUpstreamNoLongerNames(t *testing.T) {
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/master")
+	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/master")
+	if s := fetch(t, r); s.Head != "master" {
+		t.Fatalf("Head = %q, want master", s.Head)
+	}
+
+	// An upstream whose HEAD names no branch advertises none.
+	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/gone")
+
+	if s := fetch(t, r); s.Head != "main" {
+		t.Errorf("Head = %q, want the local one, main", s.Head)
 	}
 }

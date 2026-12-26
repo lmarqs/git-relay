@@ -18,7 +18,8 @@ type Mirror interface {
 	Fetch(ctx context.Context) (Snapshot, error)
 	// Install makes the refs that Managed accepts equal v.Refs, deleting those
 	// v.Refs lacks, leaves every other ref alone and points HEAD at the branch
-	// v.Head. A new ref may need another deleted first, as foo/bar does foo.
+	// v.Head when v.Refs has it, leaving HEAD as it is otherwise. A new ref may
+	// need another deleted first, as foo/bar does foo.
 	Install(ctx context.Context, v View) error
 }
 

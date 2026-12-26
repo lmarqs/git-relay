@@ -101,7 +101,7 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 }
 
 // Install makes the refs that relay.Managed accepts equal v.Refs and points HEAD
-// at the branch v.Head.
+// at the branch v.Head when v.Refs has it.
 func (r *Repo) Install(ctx context.Context, v relay.View) error {
 	current, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
 	if err != nil {
@@ -125,7 +125,9 @@ func (r *Repo) Install(ctx context.Context, v relay.View) error {
 	if err := r.updateRefs(ctx, updates.String()); err != nil {
 		return err
 	}
-	if v.Head == "" {
+	// The view may lack the upstream's default branch, as when it shows agents/fix
+	// as fix: HEAD then stays, rather than name a branch that is not there.
+	if _, shown := v.Refs[branchPrefix+v.Head]; !shown {
 		return nil
 	}
 	_, err = r.git(ctx, "symbolic-ref", "HEAD", branchPrefix+v.Head)

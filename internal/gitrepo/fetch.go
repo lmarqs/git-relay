@@ -109,10 +109,17 @@ func (m mirror) bringIn(caller context.Context, upstream string) error {
 	if _, err := m.authenticated(ctx, token, args...).run(); err != nil {
 		return m.unreachable(caller, token, err)
 	}
-	if defaultBranch == "" {
-		return nil
+	return m.keepDefaultBranch(ctx, defaultBranch)
+}
+
+// keepDefaultBranch records the branch the upstream names as its default, and
+// forgets the one kept when it names none.
+func (m mirror) keepDefaultBranch(ctx context.Context, branch string) error {
+	if branch == "" {
+		_, err := m.git(ctx, "update-ref", "--no-deref", "-d", relayHeadRef)
+		return err
 	}
-	_, err = m.git(ctx, "symbolic-ref", relayHeadRef, relayBranchPrefix+defaultBranch)
+	_, err := m.git(ctx, "symbolic-ref", relayHeadRef, relayBranchPrefix+branch)
 	return err
 }
 
