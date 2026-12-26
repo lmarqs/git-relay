@@ -84,8 +84,12 @@ func (e answerError) Error() string { return "publisher daemon: " + e.text }
 // call asks the daemon on a connection of its own, so that ending ctx closes it
 // and the daemon stops working on the request.
 func (c Client) call(ctx context.Context, path string, request, reply any) error {
-	body, err := json.Marshal(request)
-	if err != nil {
+	var body bytes.Buffer
+	encoder := json.NewEncoder(&body)
+	// Escaping would send each & of a ref name as six bytes, and the daemon reads
+	// no more than maxBody.
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(request); err != nil {
 		return err
 	}
 	transport := &http.Transport{
@@ -95,7 +99,7 @@ func (c Client) call(ctx context.Context, path string, request, reply any) error
 		},
 	}
 	// The host is not used: every connection goes to the socket.
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://publisher"+path, bytes.NewReader(body))
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://publisher"+path, &body)
 	if err != nil {
 		return err
 	}

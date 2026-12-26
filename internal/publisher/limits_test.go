@@ -52,17 +52,25 @@ func largestPush(base, tip string) (pubs []relay.Publication) {
 }
 
 func TestTakesTheLargestPush(t *testing.T) {
-	f := newFixture(t)
-	s := f.server()
-	// The token is asked for once the whole request has been looked at.
-	s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal("got as far as the token") }
-	d := start(t, s, shortSocket(t))
-	base := f.shared("base")
-	pubs := largestPush(base, f.quarantined("tip", base))
+	// HTML escaping would send each & as six bytes, past what the daemon reads.
+	for name, filler := range map[string]string{"plain names": "x", "names of ampersands": "&"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			s := f.server()
+			// The token is asked for once the whole request has been looked at.
+			s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal("got as far as the token") }
+			d := start(t, s, shortSocket(t))
+			base := f.shared("base")
+			pubs := largestPush(base, f.quarantined("tip", base))
+			for i := range pubs {
+				pubs[i].Ref = strings.ReplaceAll(pubs[i].Ref, "x", filler)
+			}
 
-	got, err := d.client.Publish(f.session())(context.Background(), pubs)
+			got, err := d.client.Publish(f.session())(context.Background(), pubs)
 
-	if want := (relay.Outcome{Result: relay.Refused, Detail: "got as far as the token"}); err != nil || got != want {
-		t.Errorf("Publish = %+v, %v, want %+v", got, err, want)
+			if want := (relay.Outcome{Result: relay.Refused, Detail: "got as far as the token"}); err != nil || got != want {
+				t.Errorf("Publish = %+v, %v, want %+v", got, err, want)
+			}
+		})
 	}
 }
