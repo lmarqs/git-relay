@@ -1,6 +1,7 @@
 package publisher
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,9 @@ const (
 	// For a request to arrive, and for each of its logged fields.
 	requestTimeout = 10 * time.Second
 	maxLogged      = 4 << 10
+	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
+	// hangs before it gives up.
+	maxTokenWait = 20 * time.Second
 )
 
 type publishRequest struct {
@@ -52,7 +56,8 @@ type Server struct {
 	ReadToken Token
 	Protocols string // value of GIT_RELAY_PROTOCOLS
 
-	readTimeout time.Duration // for a request to arrive; 0 is 10 s
+	readTimeout  time.Duration // for a request to arrive; 0 is 10 s
+	tokenTimeout time.Duration // for ReadToken; 0 is 20 s
 }
 
 // ListenAndServe serves on socket until ctx ends, which also kills the pushes
@@ -72,17 +77,13 @@ func (s *Server) ListenAndServe(ctx context.Context, socket string) error {
 // serve serves handler on listener until ctx ends or serving fails, and returns
 // once the requests, cancelled either way, have finished.
 func (s *Server) serve(ctx context.Context, listener net.Listener, handler http.Handler) error {
-	timeout := s.readTimeout
-	if timeout == 0 {
-		timeout = requestTimeout
-	}
 	serving, stopServing := context.WithCancel(ctx)
 	server := &http.Server{
 		Handler:     handler,
 		BaseContext: func(net.Listener) context.Context { return serving },
 		// A half-sent request must not hold up a stop. net/http lifts this
 		// deadline once the body is read, so a long push runs on.
-		ReadTimeout: timeout,
+		ReadTimeout: cmp.Or(s.readTimeout, requestTimeout),
 	}
 	shutDown := make(chan struct{})
 	context.AfterFunc(serving, func() {
@@ -144,9 +145,16 @@ func (s *Server) handler(gitDir string) http.Handler {
 		if !decode(w, r, &request) {
 			return
 		}
-		token, err := s.ReadToken(r.Context(), request.URL)
+		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.tokenTimeout, maxTokenWait))
+		defer cancel()
+		token, err := s.ReadToken(ctx, request.URL)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			// The client tells an unreachable upstream by the status.
+			status := http.StatusBadGateway
+			if errors.Is(err, relay.ErrUnreachable) {
+				status = http.StatusGatewayTimeout
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 		reply(w, tokenReply{Token: token})

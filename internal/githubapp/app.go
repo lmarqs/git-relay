@@ -26,6 +26,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/lmarqs/worker/internal/relay"
 )
 
 const (
@@ -260,7 +262,8 @@ var client = &http.Client{
 }
 
 // call sends one API request and decodes a 2xx answer into out. Its errors hold
-// no part of the response, which may carry a token.
+// no part of the response, which may carry a token. They match
+// relay.ErrUnreachable when the API gave no answer or failed with a 5xx.
 func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -276,18 +279,39 @@ func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, o
 	request.Header.Set("Accept", "application/vnd.github+json")
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, path, transportCause(err))
+		return unanswered(ctx, method, path, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
-		return statusError{method + " " + path, response.StatusCode}
+		failed := statusError{method + " " + path, response.StatusCode}
+		if response.StatusCode >= http.StatusInternalServerError {
+			return unreachableError{failed}
+		}
+		return failed
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxResponse))
+	if err != nil {
+		return unanswered(ctx, method, path, err)
+	}
 	// The decoder's errors quote the input.
-	if err != nil || json.Unmarshal(data, out) != nil {
+	if json.Unmarshal(data, out) != nil {
 		return undecodable(method, path)
 	}
 	return nil
+}
+
+// unreachableError marks an error as relay.ErrUnreachable without changing its text.
+type unreachableError struct{ error }
+
+func (u unreachableError) Unwrap() []error { return []error{u.error, relay.ErrUnreachable} }
+
+// unanswered is the error of a call that got no whole answer. A caller that gave
+// up says nothing about the API.
+func unanswered(ctx context.Context, method, path string, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return fmt.Errorf("%s %s: %w", method, path, context.Canceled)
+	}
+	return unreachableError{fmt.Errorf("%s %s: %w", method, path, transportCause(err))}
 }
 
 // net/http quotes a malformed response in its error text, so only causes known
@@ -295,8 +319,6 @@ func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, o
 func transportCause(err error) error {
 	var network *net.OpError
 	switch {
-	case errors.Is(err, context.Canceled):
-		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
 	case errors.As(err, &network):

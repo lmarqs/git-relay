@@ -35,14 +35,32 @@ func (c Client) Publish(s Session) relay.Publish {
 }
 
 // ReadToken returns a token that reads the repository at url, or "" when url
-// gets none.
+// gets none. The error matches relay.ErrUnreachable only when the daemon
+// answered that GitHub could not be reached.
 func (c Client) ReadToken(ctx context.Context, url string) (string, error) {
 	var reply tokenReply
-	if err := c.call(ctx, readTokenPath, tokenRequest{URL: url}, &reply); err != nil {
-		return "", err
+	err := c.call(ctx, readTokenPath, tokenRequest{URL: url}, &reply)
+	if err == nil {
+		return reply.Token, nil
 	}
-	return reply.Token, nil
+	// A caller that gave up has learned nothing about GitHub.
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("publisher daemon: %w", ctx.Err())
+	}
+	var answer answerError
+	if errors.As(err, &answer) && answer.status == http.StatusGatewayTimeout {
+		return "", fmt.Errorf("%w: %w", err, relay.ErrUnreachable)
+	}
+	return "", err
 }
+
+// answerError is an answer of the daemon other than 200.
+type answerError struct {
+	status int
+	text   string
+}
+
+func (e answerError) Error() string { return "publisher daemon: " + e.text }
 
 // call asks the daemon on a connection of its own, so that ending ctx closes it
 // and the daemon stops working on the request.
@@ -73,7 +91,7 @@ func (c Client) call(ctx context.Context, path string, request, reply any) error
 		return fmt.Errorf("publisher daemon: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return errors.New("publisher daemon: " + strings.TrimSpace(string(answer)))
+		return answerError{response.StatusCode, strings.TrimSpace(string(answer))}
 	}
 	if err := json.Unmarshal(answer, reply); err != nil {
 		return fmt.Errorf("publisher daemon: %w", err)

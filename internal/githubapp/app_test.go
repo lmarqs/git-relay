@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lmarqs/worker/internal/relay"
 )
 
 const (
@@ -406,8 +408,122 @@ func TestUnreachableAPIIsTransient(t *testing.T) {
 	app.API = closed.URL
 	for name, get := range methods(app) {
 		_, err := get(context.Background(), repoAB)
-		if err == nil || refused(err) || !strings.HasPrefix(err.Error(), "GET /repos/a/b/installation: ") {
+		if !unreachable(err) || refused(err) || !strings.HasPrefix(err.Error(), "GET /repos/a/b/installation: ") {
 			t.Errorf("%s = %v", name, err)
+		}
+	}
+}
+
+func unreachable(err error) bool { return errors.Is(err, relay.ErrUnreachable) }
+
+func TestNoAnswerIsUnreachable(t *testing.T) {
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	cases := map[string]struct {
+		request string // the one that fails
+		answer  http.HandlerFunc
+	}{
+		"500 on the installation": {"GET", status(500)},
+		"502 on the installation": {"GET", status(502)},
+		"503 on the token":        {"POST", status(503)},
+		"not HTTP":                {"GET", hijack(t, "no\r\n\r\n")},
+		"a body cut short":        {"GET", hijack(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")},
+		"a token cut short":       {"POST", hijack(t, "HTTP/1.1 201 Created\r\nContent-Length: 100\r\n\r\n{")},
+	}
+	for name, c := range cases {
+		f, app := newFake(t)
+		f.answer(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != c.request {
+				f.github(w, r)
+				return
+			}
+			c.answer(w, r)
+		})
+		for method, get := range methods(app) {
+			token, err := get(context.Background(), repoAB)
+			if token != "" || !unreachable(err) || refused(err) {
+				t.Errorf("%s with %s = %q, %v; want an unreachable API", method, name, token, err)
+			}
+		}
+	}
+}
+
+func TestAnAnswerIsNotUnreachable(t *testing.T) {
+	answer := func(code int, body string) func(*testing.T, *fake, *App) {
+		return func(_ *testing.T, f *fake, _ *App) {
+			f.answer(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(code)
+				io.WriteString(w, body)
+			})
+		}
+	}
+	cases := map[string]func(*testing.T, *fake, *App){
+		"401":             answer(401, ""),
+		"403":             answer(403, ""),
+		"404":             answer(404, ""),
+		"422":             answer(422, ""),
+		"429":             answer(429, ""),
+		"not JSON":        answer(200, "<html>"),
+		"no installation": answer(200, "{}"),
+		"a bad key":       func(t *testing.T, _ *fake, app *App) { write(t, app.Dir, "key.pem", []byte("no key")) },
+		"an empty app-id": func(t *testing.T, _ *fake, app *App) { write(t, app.Dir, "app-id", nil) },
+	}
+	for name, arrange := range cases {
+		f, app := newFake(t)
+		arrange(t, f, app)
+		for method, get := range methods(app) {
+			if _, err := get(context.Background(), repoAB); unreachable(err) {
+				t.Errorf("%s with %s = %v; the API is not unreachable", method, name, err)
+			}
+		}
+	}
+}
+
+// hang is an API that never answers: entered gets a value for each request.
+func hang() (handler http.HandlerFunc, entered <-chan struct{}) {
+	requests := make(chan struct{}, 1)
+	return func(_ http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		<-r.Context().Done()
+	}, requests
+}
+
+func TestHangingAPIIsUnreachableByTheDeadline(t *testing.T) {
+	for _, method := range []string{"ReadToken", "PushToken"} {
+		f, app := newFake(t)
+		handler, _ := hang()
+		f.answer(handler)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+
+		_, err := methods(app)[method](ctx, repoAB)
+
+		if !unreachable(err) || !errors.Is(err, context.DeadlineExceeded) || refused(err) {
+			t.Errorf("%s = %v", method, err)
+		}
+		if took := time.Since(started); took > 5*time.Second {
+			t.Errorf("%s took %s", method, took)
+		}
+	}
+}
+
+func TestCancelledCallIsNotUnreachable(t *testing.T) {
+	for _, method := range []string{"ReadToken", "PushToken"} {
+		f, app := newFake(t)
+		handler, entered := hang()
+		f.answer(handler)
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			<-entered
+			cancel()
+		}()
+
+		_, err := methods(app)[method](ctx, repoAB)
+
+		if !errors.Is(err, context.Canceled) || unreachable(err) || refused(err) {
+			t.Errorf("%s = %v", method, err)
 		}
 	}
 }
@@ -417,7 +533,7 @@ func TestHonoursTheContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	for name, get := range methods(app) {
-		if _, err := get(ctx, repoAB); !errors.Is(err, context.Canceled) || refused(err) {
+		if _, err := get(ctx, repoAB); !errors.Is(err, context.Canceled) || refused(err) || unreachable(err) {
 			t.Errorf("%s = %v", name, err)
 		}
 	}

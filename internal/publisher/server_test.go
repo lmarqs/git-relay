@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -78,13 +79,23 @@ func TestClientReadsToken(t *testing.T) {
 	const url = "https://github.com/o/r.git"
 	f := newFixture(t)
 	s := f.server()
-	s.ReadToken = func(_ context.Context, asked string) (string, error) { return "fake-token-for " + asked, nil }
+	var bound time.Duration
+	s.ReadToken = func(ctx context.Context, asked string) (string, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			bound = time.Until(deadline)
+		}
+		return "fake-token-for " + asked, nil
+	}
 	d := start(t, s, shortSocket(t))
 
 	got, err := d.client.ReadToken(context.Background(), url)
 
 	if want := "fake-token-for " + url; err != nil || got != want {
 		t.Errorf("ReadToken = %q, %v, want %q", got, err, want)
+	}
+	// Under the 30 s the caller has for a refresh.
+	if bound <= 15*time.Second || bound > 20*time.Second {
+		t.Errorf("the token function had %s, want 20 s", bound)
 	}
 }
 
@@ -99,6 +110,101 @@ func TestReadTokenError(t *testing.T) {
 	if got != "" || err == nil || !strings.Contains(err.Error(), "GitHub answered 503") {
 		t.Errorf("ReadToken = %q, %v", got, err)
 	}
+	if errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("%v: GitHub was reached", err)
+	}
+}
+
+func TestReadTokenUnreachable(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	s.ReadToken = func(context.Context, string) (string, error) {
+		return "", fmt.Errorf("GitHub answered 503: %w", relay.ErrUnreachable)
+	}
+	d := start(t, s, shortSocket(t))
+
+	_, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
+
+	if !errors.Is(err, relay.ErrUnreachable) || !strings.Contains(err.Error(), "GitHub answered 503") {
+		t.Errorf("ReadToken = %v", err)
+	}
+}
+
+func TestOnlyAGatewayTimeoutIsUnreachable(t *testing.T) {
+	for status, want := range map[int]bool{400: false, 500: false, 502: false, 503: false, 504: true} {
+		client := Client{Socket: fakeDaemon(t, status, "no token")}
+
+		_, err := client.ReadToken(context.Background(), "https://github.com/o/r.git")
+
+		if err == nil || errors.Is(err, relay.ErrUnreachable) != want {
+			t.Errorf("%d: ReadToken = %v, unreachable want %t", status, err, want)
+		}
+	}
+}
+
+// hangingToken fails once its context ends, as githubapp's does, and reports
+// how it ended.
+func hangingToken(ended chan<- error) Token {
+	return func(ctx context.Context, _ string) (string, error) {
+		<-ctx.Done()
+		ended <- ctx.Err()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("no answer: %w", relay.ErrUnreachable)
+		}
+		return "", ctx.Err()
+	}
+}
+
+func wantEnded(t *testing.T, ended <-chan error, want error) {
+	t.Helper()
+	select {
+	case got := <-ended:
+		if !errors.Is(got, want) {
+			t.Errorf("the token function's context ended with %v, want %v", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the token function's context did not end")
+	}
+}
+
+func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	ended := make(chan error, 1)
+	s.ReadToken = hangingToken(ended)
+	d := start(t, s, shortSocket(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+
+	_, err := d.client.ReadToken(ctx, "https://github.com/o/r.git")
+
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("ReadToken = %v", err)
+	}
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("took %s", took)
+	}
+	// The daemon sees the connection close, which cancels the request.
+	wantEnded(t, ended, context.Canceled)
+}
+
+func TestReadTokenBoundsTheTokenFunction(t *testing.T) {
+	f := newFixture(t)
+	s := f.server()
+	ended := make(chan error, 1)
+	s.ReadToken = hangingToken(ended)
+	s.tokenTimeout = 200 * time.Millisecond
+	d := start(t, s, shortSocket(t))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := d.client.ReadToken(ctx, "https://github.com/o/r.git")
+
+	if !errors.Is(err, relay.ErrUnreachable) || ctx.Err() != nil {
+		t.Errorf("ReadToken = %v, the caller's context: %v", err, ctx.Err())
+	}
+	wantEnded(t, ended, context.DeadlineExceeded)
 }
 
 func TestDaemonNotAnswering(t *testing.T) {
@@ -108,8 +214,14 @@ func TestDaemonNotAnswering(t *testing.T) {
 	if err == nil || got != (relay.Outcome{}) {
 		t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
 	}
-	if token, err := client.ReadToken(context.Background(), "https://github.com/o/r.git"); err == nil || token != "" {
-		t.Errorf("ReadToken = %q, %v, want an error", token, err)
+	token, err := client.ReadToken(context.Background(), "https://github.com/o/r.git")
+	if err == nil || token != "" || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("ReadToken = %q, %v, want an error that is not the upstream's", token, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.ReadToken(ctx, "https://github.com/o/r.git"); !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("ReadToken with a cancelled context = %v", err)
 	}
 }
 
@@ -127,20 +239,7 @@ func TestUnusableAnswerIsNoOutcome(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			socket := shortSocket(t)
-			listener, err := net.Listen("unix", socket)
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				io.Copy(io.Discard, r.Body)
-				w.WriteHeader(c.status)
-				io.WriteString(w, c.body)
-			})}
-			go server.Serve(listener)
-			t.Cleanup(func() { server.Close() })
-
-			got, err := Client{Socket: socket}.Publish(Session{})(context.Background(), nil)
+			got, err := Client{Socket: fakeDaemon(t, c.status, c.body)}.Publish(Session{})(context.Background(), nil)
 
 			if err == nil || got != (relay.Outcome{}) {
 				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
@@ -392,6 +491,24 @@ func TestDaemonLogIsBounded(t *testing.T) {
 	if strings.Contains(said, "://") || strings.Count(said, "<url>") != 2 {
 		t.Errorf("want a redacted URL in the path and in the detail: %.300s", said)
 	}
+}
+
+// fakeDaemon answers every request with status and body, and returns its socket.
+func fakeDaemon(t *testing.T, status int, body string) (socket string) {
+	t.Helper()
+	socket = shortSocket(t)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+	return socket
 }
 
 // server is a daemon of the fixture's git root that has yet to start.
