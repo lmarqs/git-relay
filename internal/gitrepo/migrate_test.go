@@ -20,11 +20,11 @@ import (
 // server is a git server as the Bash scripts run it, with one mirrored repo that
 // can be switched to git-relay and back. The scripts are the ones in provision.
 type server struct {
-	t                    *testing.T
-	r                    *Repo
-	u                    upstream
-	root, hooks, bashDir string
-	env                  []string
+	t             *testing.T
+	r             *Repo
+	u             upstream
+	root, bashDir string
+	env           []string
 }
 
 func provision(t *testing.T, script string) string {
@@ -44,11 +44,8 @@ func newServer(t *testing.T) *server {
 		r:       r,
 		u:       newUpstream(t, r),
 		root:    filepath.Dir(filepath.Dir(r.Path())),
-		hooks:   t.TempDir(),
 		bashDir: t.TempDir(),
 	}
-	// git-relay's hook, which these tests only need to be there.
-	relaytest.WriteScript(t, filepath.Join(s.hooks, "pre-receive"), "exit 0")
 	// The checkout's scripts need not be executable; the server installs them so.
 	for _, hook := range []string{"pre-receive", "post-receive"} {
 		relaytest.WriteScript(t, filepath.Join(s.bashDir, hook), "exec bash '"+provision(t, "git-"+hook)+"'")
@@ -85,7 +82,7 @@ func (s *server) sync() {
 
 func (s *server) switchOn() {
 	s.t.Helper()
-	if err := s.r.SwitchOn(context.Background(), anonymous, s.hooks); err != nil {
+	if err := s.r.SwitchOn(context.Background(), anonymous); err != nil {
 		s.t.Fatalf("SwitchOn: %v", err)
 	}
 }
@@ -142,13 +139,16 @@ func (s *server) state() string {
 func (s *server) wantSwitched() {
 	s.t.Helper()
 	s.wantRelayed(true)
-	for key, want := range map[string][]string{
-		"relay.enabled":     {"true"},
-		"core.hooksPath":    {s.hooks},
-		"transfer.hideRefs": {"refs/legacy", "refs/relay", "refs/upstream"},
-	} {
-		if got := s.local(key); !slices.Equal(got, want) {
-			s.t.Errorf("%s = %q, want %q", key, got, want)
+	// git-serve gives Git everything else per request.
+	s.wantSettings(map[string][]string{"relay.enabled": {"true"}})
+}
+
+// wantSettings checks what of git-relay's the repo's own config holds.
+func (s *server) wantSettings(want map[string][]string) {
+	s.t.Helper()
+	for _, key := range []string{"relay.enabled", "core.hooksPath", "transfer.hideRefs"} {
+		if got := s.local(key); !slices.Equal(got, want[key]) {
+			s.t.Errorf("%s = %q, want %q", key, got, want[key])
 		}
 	}
 }
@@ -260,46 +260,6 @@ func TestSwitchNeverOverwritesLegacy(t *testing.T) {
 	}
 }
 
-func TestSwitchHidesPrivateRefs(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
-	s.u.push(t, main+":refs/heads/main")
-	s.sync()
-	s.put("refs/heads/x", s.commit(main, "unpublished", map[string]string{"a": "2"}))
-	relaytest.Git(t, s.r.Path(), "config", "--add", "transfer.hideRefs", "refs/keep")
-	relaytest.Git(t, s.r.Path(), "config", "--add", "transfer.hideRefs", "refs/relay")
-	s.put("refs/keep/one", main)
-
-	s.switchOn()
-	s.switchOn()
-	s.refresh()
-
-	for _, namespace := range []string{"refs/legacy", "refs/relay", "refs/upstream"} {
-		if len(refsIn(t, s.r.Path(), namespace)) == 0 {
-			t.Fatalf("no ref under %s, so hiding it proves nothing", namespace)
-		}
-	}
-	listed := relaytest.Git(t, "", "ls-remote", s.r.Path())
-	for _, hidden := range []string{"refs/legacy", "refs/relay", "refs/upstream", "refs/keep"} {
-		if strings.Contains(listed, hidden) {
-			t.Errorf("ls-remote shows %s:\n%s", hidden, listed)
-		}
-	}
-	if !strings.Contains(listed, "refs/heads/main") {
-		t.Errorf("ls-remote = %q", listed)
-	}
-	want := []string{"refs/keep", "refs/relay", "refs/legacy", "refs/upstream"}
-	if got := s.local("transfer.hideRefs"); !slices.Equal(got, want) {
-		t.Errorf("transfer.hideRefs = %q, want %q", got, want)
-	}
-
-	s.switchOff()
-	if got := s.local("transfer.hideRefs"); !slices.Equal(got, []string{"refs/keep"}) {
-		t.Errorf("after SwitchOff transfer.hideRefs = %q, want refs/keep alone", got)
-	}
-}
-
 func TestSwitchOnNeedsUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -307,25 +267,10 @@ func TestSwitchOnNeedsUpstream(t *testing.T) {
 	setUpstreamURL(t, s.r, filepath.Join(t.TempDir(), "missing.git"))
 	before := s.state()
 
-	err := s.r.SwitchOn(context.Background(), anonymous, s.hooks)
+	err := s.r.SwitchOn(context.Background(), anonymous)
 
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("SwitchOn = %v, want ErrUnreachable", err)
-	}
-	if got := s.state(); got != before {
-		t.Errorf("a failed SwitchOn changed\n%s\nto\n%s", before, got)
-	}
-}
-
-// Git runs no hook where core.hooksPath holds none, and then accepts every push.
-func TestSwitchOnNeedsTheHook(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	s.u.push(t, s.u.work.Commit(t, "one", nil)+":refs/heads/main")
-	before := s.state()
-
-	if err := s.r.SwitchOn(context.Background(), anonymous, t.TempDir()); err == nil {
-		t.Error("SwitchOn without a pre-receive hook succeeded")
 	}
 	if got := s.state(); got != before {
 		t.Errorf("a failed SwitchOn changed\n%s\nto\n%s", before, got)
@@ -378,11 +323,7 @@ func TestSwitchOffHandsOver(t *testing.T) {
 	s.switchOff()
 
 	s.wantRelayed(false)
-	for _, key := range []string{"relay.enabled", "core.hooksPath", "transfer.hideRefs"} {
-		if got := s.local(key); len(got) > 0 {
-			t.Errorf("%s = %q, want it unset", key, got)
-		}
-	}
+	s.wantSettings(nil)
 	if got := refsIn(t, s.r.Path(), "refs/relay"); len(got) > 0 {
 		t.Errorf("refs/relay is left: %v", got)
 	}
@@ -461,8 +402,7 @@ func TestSwitchOffNeedsUpstream(t *testing.T) {
 	}
 }
 
-// SwitchOff that stopped after giving the repo back to the Bash server must not
-// refresh again: that would delete what workers have pushed since.
+// relay.enabled goes last, so that a SwitchOff that stopped halfway is run again.
 func TestSwitchOffFinishesAnInterruptedOne(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -471,20 +411,24 @@ func TestSwitchOffFinishesAnInterruptedOne(t *testing.T) {
 	s.sync()
 	s.switchOn()
 	s.refresh()
-	relaytest.Git(t, s.r.Path(), "config", "relay.enabled", "false")
-	s.wantRelayed(false)
-	worker := s.commit(main, "worker", map[string]string{"a": "2"})
-	s.put("refs/heads/x", worker)
+	// git config cannot write while another holds its lock.
+	held := filepath.Join(s.r.Path(), "config.lock")
+	relaytest.WriteScript(t, held, "")
+	if err := s.r.SwitchOff(context.Background(), anonymous); err == nil {
+		t.Fatal("SwitchOff succeeded without writing the config")
+	}
+	s.wantRelayed(true)
+	if err := os.Remove(held); err != nil {
+		t.Fatal(err)
+	}
 
 	s.switchOff()
 
-	for _, key := range []string{"relay.enabled", "core.hooksPath", "transfer.hideRefs"} {
-		if got := s.local(key); len(got) > 0 {
-			t.Errorf("%s = %q, want it unset", key, got)
-		}
-	}
-	if got := refsIn(t, s.r.Path(), "refs/heads/x"); got["refs/heads/x"] != worker {
-		t.Errorf("the worker's branch is gone: %v", got)
+	s.wantRelayed(false)
+	s.wantSettings(nil)
+	if got := refsIn(t, s.r.Path(), "refs/upstream", "refs/relay"); !maps.Equal(got,
+		map[string]string{"refs/upstream/heads/main": main}) {
+		t.Errorf("the records are %v", got)
 	}
 }
 

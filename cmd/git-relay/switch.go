@@ -15,7 +15,7 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 		repo.LimitFetch(s.fetchTimeout)
 		client := publisher.Client{Socket: s.socket}
 		if on {
-			err = repo.SwitchOn(ctx, client.ReadToken, s.hooks)
+			err = repo.SwitchOn(ctx, client.ReadToken)
 		} else {
 			err = repo.SwitchOff(ctx, client.ReadToken)
 		}

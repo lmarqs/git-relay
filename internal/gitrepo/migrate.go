@@ -20,9 +20,8 @@ import (
 )
 
 const (
+	// The one setting a switched repository stores.
 	relayedKey = "relay.enabled"
-	hooksKey   = "core.hooksPath"
-	hideKey    = "transfer.hideRefs"
 
 	// Where the Bash server's work that the upstream lacks is kept.
 	legacyPrefix = "refs/legacy/"
@@ -35,44 +34,26 @@ const (
 	intentsDir    = "publish-intents"
 )
 
-// hiddenRefs are what a switched repository shows no client.
-var hiddenRefs = []string{"refs/legacy", "refs/relay", "refs/upstream"}
-
 // Relayed reports whether git-relay serves the repository, and not the Bash
-// scripts.
+// scripts, as relay.enabled of its own config says.
 func (r *Repo) Relayed(ctx context.Context) (bool, error) {
-	on, _, err := r.relayFlag(ctx)
-	return on, err
-}
-
-// relayFlag reads relay.enabled from the repository's own config. It is set and
-// off only where a SwitchOff stopped halfway.
-func (r *Repo) relayFlag(ctx context.Context) (on, set bool, err error) {
 	// git config answers "no" to a file it cannot read, which would hand a
 	// switched repository to the Bash scripts.
 	if _, err := os.ReadFile(r.configPath()); errors.Is(err, fs.ErrNotExist) {
-		return false, false, nil
+		return false, nil
 	} else if err != nil {
-		return false, false, err
+		return false, err
 	}
 	out, err := r.git(ctx, "config", "--file", r.configPath(), "--type=bool", "--get", relayedKey)
 	if saidNo(err) {
-		return false, false, nil
+		return false, nil
 	}
-	if err != nil {
-		return false, false, err
-	}
-	return out == "true\n", true, nil
+	return out == "true\n", err
 }
 
-// SwitchOn hands the repository to git-relay, whose pre-receive hook is in
-// hooks, keeping under refs/legacy what the upstream lacks. It changes nothing
-// when the upstream cannot be read.
-func (r *Repo) SwitchOn(ctx context.Context, t Token, hooks string) error {
-	// Git runs no hook where it finds none, and then takes every push.
-	if info, err := os.Stat(filepath.Join(hooks, "pre-receive")); err != nil || info.Mode()&0o111 == 0 {
-		return fmt.Errorf("there is no pre-receive hook in %s", hooks)
-	}
+// SwitchOn hands the repository to git-relay, keeping under refs/legacy what the
+// upstream lacks. It changes nothing when the upstream cannot be read.
+func (r *Repo) SwitchOn(ctx context.Context, t Token) error {
 	lock, err := r.locked(ctx)
 	if err != nil {
 		return err
@@ -96,7 +77,7 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token, hooks string) error {
 			}
 		}
 	}
-	return r.configure(ctx, hooks)
+	return r.config(ctx, "--replace-all", relayedKey, "true")
 }
 
 // keepUnpublished copies under refs/legacy every branch, tag and Dolt ref that
@@ -184,26 +165,6 @@ func free(refs map[string]refValue, target string) bool {
 	return true
 }
 
-// configure makes the three settings of a switched repository, relay.enabled
-// last: it must not be true while the Bash hooks would still run.
-func (r *Repo) configure(ctx context.Context, hooks string) error {
-	hidden, err := r.configValues(ctx, hideKey)
-	if err != nil {
-		return err
-	}
-	for _, ref := range hiddenRefs {
-		if !slices.Contains(hidden, ref) {
-			if err := r.config(ctx, "--add", hideKey, ref); err != nil {
-				return err
-			}
-		}
-	}
-	if err := r.config(ctx, "--replace-all", hooksKey, hooks); err != nil {
-		return err
-	}
-	return r.config(ctx, "--replace-all", relayedKey, "true")
-}
-
 // SwitchOff gives the repository back to the Bash scripts, with their records
 // matching what the upstream holds now. It changes nothing when the upstream
 // cannot be read, and keeps refs/legacy.
@@ -214,21 +175,15 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 	}
 	defer lock.Close()
 
-	on, set, err := r.relayFlag(ctx)
-	if err != nil || !set {
+	on, err := r.Relayed(ctx)
+	if err != nil || !on {
 		return err
 	}
-	// Once off, the Bash server may have taken pushes that a refresh would
-	// delete: only the settings are left to remove.
-	if on {
-		if err := r.handBack(ctx, t); err != nil {
-			return err
-		}
-		if err := r.config(ctx, "--replace-all", relayedKey, "false"); err != nil {
-			return err
-		}
+	if err := r.handBack(ctx, t); err != nil {
+		return err
 	}
-	return r.unconfigure(ctx)
+	// Last, so that a SwitchOff that stopped halfway is run again.
+	return r.config(ctx, "--unset-all", relayedKey)
 }
 
 // handBack refreshes a last time, records for the Bash scripts what the upstream
@@ -297,48 +252,10 @@ func (r *Repo) dropRelayRefs(ctx context.Context) error {
 	return r.updateRefs(ctx, deletions.String())
 }
 
-// unconfigure removes what configure made, core.hooksPath first: relay.enabled,
-// off, marks the repository as not yet done until the end.
-func (r *Repo) unconfigure(ctx context.Context) error {
-	if err := r.unset(ctx, hooksKey); err != nil {
-		return err
-	}
-	for _, ref := range hiddenRefs {
-		if err := r.unset(ctx, hideKey, ref); err != nil {
-			return err
-		}
-	}
-	return r.unset(ctx, relayedKey)
-}
-
 // config changes the repository's own config.
 func (r *Repo) config(ctx context.Context, args ...string) error {
 	_, err := r.git(ctx, append([]string{"config", "--file", r.configPath()}, args...)...)
 	return err
-}
-
-func (r *Repo) configValues(ctx context.Context, key string) ([]string, error) {
-	out, err := r.git(ctx, "config", "--file", r.configPath(), "-z", "--get-all", key)
-	if saidNo(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
-}
-
-// unset removes key, or only its values that are value.
-func (r *Repo) unset(ctx context.Context, key string, value ...string) error {
-	held, err := r.configValues(ctx, key)
-	// Git fails to unset what is not there.
-	if err != nil || len(held) == 0 || len(value) > 0 && !slices.Contains(held, value[0]) {
-		return err
-	}
-	if len(value) > 0 {
-		return r.config(ctx, "--fixed-value", "--unset-all", key, value[0])
-	}
-	return r.config(ctx, "--unset-all", key)
 }
 
 func (r *Repo) configPath() string { return filepath.Join(r.dir, "config") }

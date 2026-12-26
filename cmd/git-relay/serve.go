@@ -23,8 +23,8 @@ import (
 // lockWait is a variable so that a test need not wait that long.
 var lockWait = 150 * time.Second
 
-// plainName is a repository path serve reads by itself: any other goes to
-// git-shell, which judges it.
+// plainName is a repository path serve reads by itself. A request that opens a
+// switched repository must name it so.
 var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
 
 // errSwitchedOff says that a repository went back to the Bash server while this
@@ -33,8 +33,8 @@ var errSwitchedOff = errors.New("the repository is no longer switched to git-rel
 
 // serve is the forced command of every authorized key. A request that opens no
 // repository switched to git-relay is the Bash server's. Of the others it passes
-// Git's transport commands to git-shell, after making a repo that has an
-// upstream show what the upstream has now.
+// Git's fetch and push to git-shell, after making a repo that has an upstream
+// show what the upstream has now.
 func serve(ctx context.Context, s settings) int {
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
 	service, path, err := sshcmd.Parse(command)
@@ -56,18 +56,11 @@ func serve(ctx context.Context, s settings) int {
 	}
 
 	if !plain {
-		if opensMirrored(ctx, s.root, path) {
-			return refuseSpelling(path)
-		}
-		say("git-serve: not refreshing an unexpected repository path")
-		return passOn(ctx, s, command)
+		return refuseSpelling(path)
 	}
 	repo, err := gitrepo.Find(s.root, name)
 	if err != nil {
-		if opensMirrored(ctx, s.root, path) {
-			return refuseSpelling(path)
-		}
-		return notOnTheServer(name)
+		return refuseSpelling(path)
 	}
 	// The switched repository is another one that the request could mean.
 	if relayed, err := repo.Relayed(ctx); err != nil {
@@ -78,6 +71,17 @@ func serve(ctx context.Context, s settings) int {
 	}
 
 	found := fullName(repo)
+	// An archive reads any ref, hidden ones too.
+	if strings.HasSuffix(service, "upload-archive") {
+		say("git-serve: %s: git archive is refused on a repository switched to git-relay", found)
+		return 1
+	}
+	if strings.HasSuffix(service, "receive-pack") {
+		if err := checkHook(s.hooks); err != nil {
+			say("push refused: %s: the server's pre-receive hook is not git-relay's: %v", found, err)
+			return 1
+		}
+	}
 	lockFile, err := refresh(ctx, s, repo)
 	if errors.Is(err, errSwitchedOff) {
 		return delegate(ctx, s)
@@ -91,7 +95,7 @@ func serve(ctx context.Context, s settings) int {
 		return 1
 	}
 	return handOver(ctx, func() error {
-		if err := setReceiveConfig(ctx, service, repo); err != nil {
+		if err := setRequestConfig(ctx, s, service, repo); err != nil {
 			return err
 		}
 		// git-shell opens a relative path from where it runs, and so was it checked.
@@ -126,15 +130,40 @@ func handOver(ctx context.Context, replace func() error) int {
 	return 1
 }
 
-// setReceiveConfig adds to the environment git-shell inherits, and leaves the
-// repository's own configuration alone, so that nothing stays behind when the
-// repository loses its upstream.
-func setReceiveConfig(ctx context.Context, service string, repo *gitrepo.Repo) error {
+// checkHook fails unless the pre-receive hook in hooks is this program, and one
+// this user can run: Git runs no hook where it finds none, and then takes every
+// push.
+func checkHook(hooks string) error {
+	path := filepath.Join(hooks, "pre-receive")
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	running, err := os.Stat(self)
+	if err != nil {
+		return err
+	}
+	hook, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(hook, running) {
+		return fmt.Errorf("%s is not %s", path, self)
+	}
+	const executable = 1 // access(2)'s X_OK, which syscall does not name
+	if err := syscall.Access(path, executable); err != nil {
+		return fmt.Errorf("run %s: %w", path, err)
+	}
+	return nil
+}
+
+// setRequestConfig adds requestConfig to the environment git-shell inherits.
+func setRequestConfig(ctx context.Context, s settings, service string, repo *gitrepo.Repo) error {
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	variables, err := withoutReceiveGC(service, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
+	variables, err := requestConfig(service, s.hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
 	if err != nil {
 		return err
 	}
@@ -146,14 +175,14 @@ func setReceiveConfig(ctx context.Context, service string, repo *gitrepo.Repo) e
 	return nil
 }
 
-// withoutReceiveGC is the environment that keeps receive-pack from starting auto
-// gc on a repository with an upstream, after the count settings the environment
-// already has. That gc, detached, would inherit the lock's descriptor and keep
-// the lock after the push. The fetch of each refresh still runs it.
-func withoutReceiveGC(service, upstream, count string) (map[string]string, error) {
-	if !strings.HasSuffix(service, "receive-pack") || upstream == "" {
-		return nil, nil
-	}
+// requestConfig is the environment that gives Git, after the count settings the
+// environment already has and over the repository's own, what a switched
+// repository stores nowhere: git-relay's hook, and no ref shown but branches,
+// tags and Dolt refs. On a repository with an upstream it also keeps
+// receive-pack from starting auto gc, which, detached, would inherit the lock's
+// descriptor and keep the lock after the push. The fetch of each refresh still
+// runs it.
+func requestConfig(service, hooks, upstream, count string) (map[string]string, error) {
 	var next uint64
 	if count != "" {
 		var err error
@@ -161,37 +190,29 @@ func withoutReceiveGC(service, upstream, count string) (map[string]string, error
 			return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count", count)
 		}
 	}
-	index := strconv.FormatUint(next, 10)
-	return map[string]string{
-		"GIT_CONFIG_KEY_" + index:   "receive.autogc",
-		"GIT_CONFIG_VALUE_" + index: "false",
-		"GIT_CONFIG_COUNT":          strconv.FormatUint(next+1, 10),
-	}, nil
-}
-
-// passOn gives git-shell the command as it came, with no lock: nothing was
-// refreshed for it.
-func passOn(ctx context.Context, s settings, command string) int {
-	return handOver(ctx, func() error {
-		if err := os.Chdir(s.root); err != nil {
-			return err
-		}
-		return sshcmd.Shell(command, nil)
-	})
+	settings := [][2]string{
+		{"core.hooksPath", hooks},
+		// The last pattern that matches a ref decides.
+		{"transfer.hideRefs", "refs/"},
+		{"transfer.hideRefs", "!refs/heads/"},
+		{"transfer.hideRefs", "!refs/tags/"},
+		{"transfer.hideRefs", "!refs/dolt/"},
+	}
+	if strings.HasSuffix(service, "receive-pack") && upstream != "" {
+		settings = append(settings, [2]string{"receive.autogc", "false"})
+	}
+	variables := map[string]string{}
+	for _, setting := range settings {
+		index := strconv.FormatUint(next, 10)
+		variables["GIT_CONFIG_KEY_"+index], variables["GIT_CONFIG_VALUE_"+index] = setting[0], setting[1]
+		next++
+	}
+	variables["GIT_CONFIG_COUNT"] = strconv.FormatUint(next, 10)
+	return variables, nil
 }
 
 func refuseSpelling(path string) int {
 	say("git-serve: %s: name the repository as on GitHub, OWNER/REPO", path)
-	return 1
-}
-
-func notOnTheServer(name string) int {
-	if strings.Contains(name, "/") {
-		say("git-serve: %s is not on the git server; add it from the workstation: "+
-			"mise run git-server:repo %s --from https://github.com/%s.git", name, name, name)
-	} else {
-		say("git-serve: %s has no owner; name the repository as on GitHub, OWNER/%s", name, name)
-	}
 	return 1
 }
 
@@ -229,26 +250,6 @@ func opensSwitched(ctx context.Context, root, path, name string, plain bool) (bo
 		}
 	}
 	return false, nil
-}
-
-// opensMirrored reports whether git-shell, given path, would open a repository
-// that has an upstream, and so must not serve it unrefreshed. Where it cannot
-// tell, it reports that it would.
-func opensMirrored(ctx context.Context, root, path string) bool {
-	dirs, known := opened(root, path)
-	if !known {
-		return true
-	}
-	for _, dir := range dirs {
-		repo, err := gitrepo.Open(dir)
-		if err != nil {
-			return true
-		}
-		if snapshot, err := repo.Snapshot(ctx); err != nil || snapshot.Upstream != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // opened returns the directories with a HEAD that git-shell, run in root, may
