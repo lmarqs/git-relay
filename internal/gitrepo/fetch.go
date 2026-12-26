@@ -14,7 +14,10 @@ import (
 	"github.com/lmarqs/worker/internal/relay"
 )
 
-// Token returns the token that reads url, or "" to fetch anonymously.
+// Token returns the token that reads url, or "" to fetch anonymously. It gives up
+// when ctx ends, which counts against the fetch's time. An error that matches
+// relay.ErrUnreachable says the upstream could not be reached, and is remembered
+// as an outage.
 type Token func(ctx context.Context, url string) (string, error)
 
 // The upstream's refs/<name> is kept as relayPrefix<name>, apart from what the
@@ -54,11 +57,7 @@ func (m mirror) Fetch(ctx context.Context) (relay.Snapshot, error) {
 	if upstream == "" {
 		return m.Snapshot(ctx)
 	}
-	token, err := m.tokenFor(ctx, upstream)
-	if err != nil {
-		return relay.Snapshot{}, fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
-	}
-	if err := m.bringIn(ctx, upstream, token); err != nil {
+	if err := m.bringIn(ctx, upstream); err != nil {
 		return relay.Snapshot{}, err
 	}
 	if err := os.Remove(m.outagePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -78,7 +77,7 @@ func (m mirror) tokenFor(ctx context.Context, upstream string) (string, error) {
 }
 
 // bringIn makes refs/relay match the upstream, in the time a fetch may take.
-func (m mirror) bringIn(caller context.Context, upstream, token string) error {
+func (m mirror) bringIn(caller context.Context, upstream string) error {
 	policy, err := m.doltPolicy(caller)
 	if err != nil {
 		return err
@@ -86,6 +85,11 @@ func (m mirror) bringIn(caller context.Context, upstream, token string) error {
 	dolt := len(policy) > 0
 	ctx, cancel := context.WithTimeout(caller, m.fetchTimeout)
 	defer cancel()
+
+	token, err := m.tokenFor(ctx, upstream)
+	if err != nil {
+		return m.noToken(caller, ctx, err)
+	}
 
 	listing, err := m.authenticated(ctx, token, "ls-remote", "--symref", upstream).run()
 	if err != nil {
@@ -170,11 +174,28 @@ func (r *Repo) authenticated(ctx context.Context, token string, args ...string) 
 	return call
 }
 
+// noToken reports a fetch that got no token. It stands for an outage only when the
+// token's source says it could not reach the upstream, or the time ran out.
+func (m mirror) noToken(caller, limit context.Context, failure error) error {
+	if cancelled(caller) {
+		return context.Canceled
+	}
+	err := fmt.Errorf("%w: %w", relay.ErrUnreachable, failure)
+	if errors.Is(failure, relay.ErrUnreachable) || limit.Err() != nil {
+		return errors.Join(err, m.MarkOutage(time.Now()))
+	}
+	return err
+}
+
+// cancelled reports that the caller gave up. A deadline of the caller's that ran
+// out is a limit on the fetch, like its own.
+func cancelled(caller context.Context) bool { return errors.Is(caller.Err(), context.Canceled) }
+
 // unreachable reports a failure to talk to the upstream and remembers the outage,
 // unless it was the caller who gave up.
 func (m mirror) unreachable(caller context.Context, token string, failure error) error {
-	if ended := caller.Err(); ended != nil {
-		return ended
+	if cancelled(caller) {
+		return context.Canceled
 	}
 	message := failure.Error()
 	if token != "" {

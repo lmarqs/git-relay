@@ -3,6 +3,7 @@ package gitrepo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -368,22 +369,120 @@ func TestTheFetchGetsTheTokenToo(t *testing.T) {
 	}
 }
 
-func TestTokenError(t *testing.T) {
-	r := newRepo(t)
+// fetchWithToken fetches from a GitHub URL with the token source and fails the
+// test if the upstream is contacted: no test may reach GitHub.
+func fetchWithToken(t *testing.T, ctx context.Context, r *Repo, token Token) error {
+	t.Helper()
 	setUpstreamURL(t, r, "https://github.com/o/r")
 	ran := filepath.Join(t.TempDir(), "ran")
 	fakeGit(t, on("ls-remote", ": > '"+ran+"'; exit 1"))
-	failure := errors.New("no token today")
 
-	_, err := r.Mirror(func(context.Context, string) (string, error) { return "", failure }).Fetch(context.Background())
+	_, err := r.Mirror(token).Fetch(ctx)
+
+	if _, statErr := os.Stat(ran); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("ls-remote ran: %v", statErr)
+	}
+	return err
+}
+
+// wantNextFetchAsks fetches once more and reports whether the token source was
+// asked again, which a recorded outage rules out.
+func wantNextFetchAsks(t *testing.T, r *Repo, want bool) {
+	t.Helper()
+	asked := false
+	_, err := r.Mirror(func(context.Context, string) (string, error) {
+		asked = true
+		return "", errors.New("no token")
+	}).Fetch(context.Background())
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("next fetch: error = %v, want ErrUnreachable", err)
+	}
+	if asked != want {
+		t.Errorf("next fetch asked for a token = %v, want %v", asked, want)
+	}
+}
+
+func TestTokenSourceThatCannotReachTheUpstreamRecordsAnOutage(t *testing.T) {
+	r := newRepo(t)
+	failure := fmt.Errorf("GitHub's API: %w", relay.ErrUnreachable)
+
+	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (string, error) { return "", failure })
 
 	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, failure) {
 		t.Errorf("error = %v, want ErrUnreachable and the token's", err)
 	}
-	if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("ls-remote ran: %v", err)
+	wantNextFetchAsks(t, r, false)
+}
+
+// untilEnded is a token source that answers only once its context ends, and
+// gives up on a fetch that sets no limit.
+func untilEnded(ctx context.Context, _ string) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(5 * time.Second):
+		return "", errors.New("the token source was given no limit")
+	}
+}
+
+func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
+	r := newRepo(t)
+	r.fetchTimeout = 100 * time.Millisecond
+
+	err := fetchWithToken(t, context.Background(), r, untilEnded)
+
+	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("error = %v, want ErrUnreachable and the deadline's", err)
+	}
+	wantNextFetchAsks(t, r, false)
+}
+
+func TestCallerCancellingDuringTheTokenRecordsNoOutage(t *testing.T) {
+	r := newRepo(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := fetchWithToken(t, ctx, r, func(limit context.Context, url string) (string, error) {
+		cancel()
+		return untilEnded(limit, url)
+	})
+
+	if !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("error = %v, want context.Canceled alone", err)
 	}
 	wantNoMark(t, r)
+	wantNextFetchAsks(t, r, true)
+}
+
+func TestOtherTokenErrorRecordsNoOutage(t *testing.T) {
+	r := newRepo(t)
+	failure := errors.New("no token today")
+
+	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (string, error) { return "", failure })
+
+	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, failure) {
+		t.Errorf("error = %v, want ErrUnreachable and the token's", err)
+	}
+	wantNoMark(t, r)
+	wantNextFetchAsks(t, r, true)
+}
+
+// A caller's deadline is a limit on the fetch, not a caller that went away.
+func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
+	r := newRepo(t)
+	newUpstream(t, r)
+	fakeGit(t, on("ls-remote", "sleep 60; exit 1"))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	_, err := r.Mirror(anonymous).Fetch(ctx)
+
+	if !errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("error = %v, want ErrUnreachable", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
+		t.Errorf("no outage is marked: %v", err)
+	}
 }
 
 func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {
