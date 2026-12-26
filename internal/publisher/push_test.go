@@ -51,6 +51,26 @@ func TestPublish(t *testing.T) {
 			t.Errorf("upstream has %q, want %q", got, tip)
 		}
 	})
+	t.Run("a fast-forward through a merge's second parent is accepted", func(t *testing.T) {
+		f := newFixture(t)
+		base := f.shared("base")
+		old := f.shared("old", base)
+		f.setRef(branch, old)
+		merge := f.quarantined("merge", f.shared("main", base), f.quarantined("work", old))
+
+		wantResult(t, f.publish(relay.Publication{Ref: branch, Old: old, New: merge}), relay.Accepted)
+
+		if got := f.ref(branch); got != merge {
+			t.Errorf("upstream has %q, want %q", got, merge)
+		}
+	})
+	t.Run("New that is Old is a fast-forward", func(t *testing.T) {
+		f := newFixture(t)
+		tip := f.shared("tip")
+		f.setRef(branch, tip)
+
+		wantResult(t, f.publish(relay.Publication{Ref: branch, Old: tip, New: tip}), relay.Accepted)
+	})
 	t.Run("a branch changed since Old has moved", func(t *testing.T) {
 		f := newFixture(t)
 		base := f.shared("base")
@@ -289,14 +309,131 @@ func TestPublishRefusesNonFastForwardBranch(t *testing.T) {
 	}
 }
 
-func TestPublishRefusesAnOldItCannotCheck(t *testing.T) {
-	f := newFixture(t)
+func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
+	cases := map[string]func(*fixture) (tip string){
+		"a missing New": func(*fixture) string { return strings.Repeat("2", 40) },
+		"a New that is a blob": func(f *fixture) string {
+			return f.quarantinedObject("blob", "not a commit")
+		},
+		"a missing parent": func(f *fixture) string {
+			parent := f.quarantined("gone")
+			tip := f.quarantined("tip", parent)
+			if err := os.Remove(filepath.Join(f.quarantine, parent[:2], parent[2:])); err != nil {
+				f.t.Fatal(err)
+			}
+			return tip
+		},
+		"a commit over 16 MiB": func(f *fixture) string {
+			return f.quarantinedObject("commit", commitHead+commitSigners+"\n"+strings.Repeat("x", maxCommit))
+		},
+	}
+	for name, make := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			old := f.shared("old")
+			f.setRef(branch, old)
 
-	got := f.publish(relay.Publication{Ref: branch, Old: strings.Repeat("1", 40), New: f.quarantined("tip")})
+			got := f.publish(relay.Publication{Ref: branch, Old: old, New: make(f)})
+
+			wantResult(t, got, relay.Refused)
+			if want := "cannot check " + branch; got.Detail != want {
+				t.Errorf("detail = %q, want %q", got.Detail, want)
+			}
+			if at := f.ref(branch); at != old {
+				t.Errorf("upstream has %q, want %q", at, old)
+			}
+		})
+	}
+}
+
+// The git user writes the objects the daemon borrows, so one could hold anything
+// under any name.
+func TestPublishIgnoresAForgedObject(t *testing.T) {
+	f := newFixture(t)
+	old := f.shared("old", f.shared("base"))
+	side := f.shared("side")
+	elsewhere := f.shared("elsewhere", side)
+	f.setRef(branch, old)
+	f.forge(side, old)
+
+	got := f.publish(relay.Publication{Ref: branch, Old: old, New: elsewhere})
 
 	wantResult(t, got, relay.Refused)
 	if want := "cannot check " + branch; got.Detail != want {
 		t.Errorf("detail = %q, want %q", got.Detail, want)
+	}
+	if at := f.ref(branch); at != old {
+		t.Errorf("upstream has %q, want %q", at, old)
+	}
+}
+
+const (
+	commitHead    = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
+	commitSigners = "author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n"
+)
+
+// Git, here and upstream, reads parents only right after the tree line.
+func TestPublishFollowsOnlyTheParentsGitHonours(t *testing.T) {
+	cases := map[string]func(old string) string{
+		"one after the committer": func(old string) string { return commitSigners + "parent " + old + "\n\nmessage\n" },
+		"one in the message":      func(old string) string { return commitSigners + "\nparent " + old + "\n" },
+	}
+	for name, rest := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			old := f.shared("old")
+			f.setRef(branch, old)
+			tip := f.quarantinedObject("commit", commitHead+rest(old))
+
+			got := f.publish(relay.Publication{Ref: branch, Old: old, New: tip})
+
+			wantResult(t, got, relay.Refused)
+			if want := branch + " would rewrite history"; got.Detail != want {
+				t.Errorf("detail = %q, want %q", got.Detail, want)
+			}
+			if at := f.ref(branch); at != old {
+				t.Errorf("upstream has %q, want %q", at, old)
+			}
+		})
+	}
+}
+
+func TestFastForwardsHashesSHA256Commits(t *testing.T) {
+	f := newFixture(t)
+	repo := filepath.Join(f.base, "sha256.git")
+	f.run(nil, "", "init", "--bare", "--quiet", "--template=", "--object-format=sha256", repo)
+	base := f.commit(repo, nil, "base", nil)
+	tip := f.commit(repo, nil, "tip", []string{base})
+	env := append(cleanEnv(repo), "GIT_DIR="+repo)
+	check := func(old, id string) error {
+		return fastForwards(context.Background(), env, []relay.Publication{{Ref: branch, Old: old, New: id}})
+	}
+
+	if err := check(base, tip); err != nil {
+		t.Errorf("a fast-forward: %v", err)
+	}
+	if err, want := check(tip, base), branch+" would rewrite history"; err == nil || err.Error() != want {
+		t.Errorf("a rewind: %v, want %s", err, want)
+	}
+}
+
+func TestPublishKillsTheWalkWhenCancelled(t *testing.T) {
+	f := newFixture(t)
+	old := f.shared("old")
+	pubs := []relay.Publication{{Ref: branch, Old: old, New: f.quarantined("tip", old)}}
+	shadowGit(f, `case "$*" in *cat-file*) sleep 30; exit 1 ;; esac`)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started := time.Now()
+
+	got := f.pusher().publish(ctx, f.session(), pubs)
+
+	wantResult(t, got, relay.Refused)
+	if want := "cannot check " + branch; got.Detail != want {
+		t.Errorf("detail = %q, want %q", got.Detail, want)
+	}
+	if took := time.Since(started); took >= pipeWait {
+		t.Errorf("took %s", took)
 	}
 }
 
@@ -535,17 +672,23 @@ func tunnelTo(address string) http.HandlerFunc {
 	}
 }
 
-// logGit puts a git in front of PATH that records its arguments.
-func logGit(f *fixture) (log string) {
+// shadowGit puts a git in front of PATH that runs script before the real one.
+func shadowGit(f *fixture, script string) {
 	f.t.Helper()
 	gitPath, err := exec.LookPath("git")
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	bin := filepath.Join(f.base, "bin")
-	log = filepath.Join(f.base, "argv.log")
-	f.writeScript(filepath.Join(bin, "git"), `printf '%s\n' "$*" >> '`+log+`'; exec '`+gitPath+`' "$@"`)
+	f.writeScript(filepath.Join(bin, "git"), script+"\nexec '"+gitPath+`' "$@"`)
 	f.t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// logGit records the arguments of every git run from PATH.
+func logGit(f *fixture) (log string) {
+	f.t.Helper()
+	log = filepath.Join(f.base, "argv.log")
+	shadowGit(f, `printf '%s\n' "$*" >> '`+log+`'`)
 	return log
 }
 

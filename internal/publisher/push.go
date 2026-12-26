@@ -168,18 +168,25 @@ func (p pusher) checkURL(raw string) error {
 // fastForwards checks that no branch loses history; Dolt refs may be replaced.
 // The upstream cannot check it: a lease lets a push rewrite.
 func fastForwards(ctx context.Context, env []string, pubs []relay.Publication) error {
+	var commits *history
 	for _, pub := range pubs {
 		if !strings.HasPrefix(pub.Ref, "refs/heads/") || pub.Old == "" {
 			continue
 		}
-		// The git user can write a commit-graph beside the objects, claiming any ancestry.
-		_, _, err := runGit(ctx, env, "-c", "core.commitGraph=false", "merge-base", "--is-ancestor", pub.Old, pub.New)
-		var exit *exec.ExitError
-		switch {
-		case errors.As(err, &exit) && exit.ExitCode() == 1:
-			return fmt.Errorf("%s would rewrite history", pub.Ref)
+		uncheckable := fmt.Errorf("cannot check %s", pub.Ref)
+		if commits == nil {
+			opened, err := openHistory(ctx, env)
+			if err != nil {
+				return uncheckable
+			}
+			defer opened.stop()
+			commits = opened
+		}
+		switch reached, err := commits.reaches(pub.New, pub.Old); {
 		case err != nil:
-			return fmt.Errorf("cannot check %s", pub.Ref)
+			return uncheckable
+		case !reached:
+			return fmt.Errorf("%s would rewrite history", pub.Ref)
 		}
 	}
 	return nil
@@ -332,14 +339,20 @@ func cleanEnv(home string) []string {
 	}
 }
 
-// runGit runs git in its own process group, so that cancelling ctx also kills
+// gitCommand is git in its own process group, so that cancelling ctx also kills
 // the helpers git started.
-func runGit(ctx context.Context, env []string, args ...string) (stdout, stderr string, err error) {
+func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = pipeWait
+	return cmd
+}
+
+// runGit runs git to its end.
+func runGit(ctx context.Context, env []string, args ...string) (stdout, stderr string, err error) {
+	cmd := gitCommand(ctx, env, args...)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err = cmd.Run()

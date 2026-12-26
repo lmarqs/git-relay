@@ -1,7 +1,10 @@
 package publisher
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,13 +92,42 @@ func (f *fixture) commit(repo string, env []string, message string, parents []st
 	return f.run(env, "", args...)
 }
 
+func (f *fixture) quarantineEnv() []string {
+	return []string{
+		"GIT_OBJECT_DIRECTORY=" + f.quarantine,
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(f.relayRepo, "objects"),
+	}
+}
+
 // quarantined makes a commit whose objects only the quarantine holds.
 func (f *fixture) quarantined(message string, parents ...string) string {
 	f.t.Helper()
-	return f.commit(f.relayRepo, []string{
-		"GIT_OBJECT_DIRECTORY=" + f.quarantine,
-		"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(f.relayRepo, "objects"),
-	}, message, parents)
+	return f.commit(f.relayRepo, f.quarantineEnv(), message, parents)
+}
+
+// quarantinedObject stores content, as it is, in the quarantine.
+func (f *fixture) quarantinedObject(kind, content string) string {
+	f.t.Helper()
+	return f.run(f.quarantineEnv(), content, "--git-dir="+f.relayRepo, "hash-object", "-t", kind, "-w", "--stdin")
+}
+
+// forge replaces a commit of the relay repository with one in the quarantine
+// that goes by the same name and claims parent.
+func (f *fixture) forge(id, parent string) {
+	f.t.Helper()
+	body := "tree " + f.git(f.relayRepo, "rev-parse", id+"^{tree}") + "\nparent " + parent +
+		"\nauthor Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n\nforged\n"
+	var object bytes.Buffer
+	compressed := zlib.NewWriter(&object)
+	fmt.Fprintf(compressed, "commit %d\x00%s", len(body), body)
+	compressed.Close()
+	if err := os.Remove(filepath.Join(f.relayRepo, "objects", id[:2], id[2:])); err != nil {
+		f.t.Fatal(err)
+	}
+	f.mkdir(filepath.Join(f.quarantine, id[:2]))
+	if err := os.WriteFile(filepath.Join(f.quarantine, id[:2], id[2:]), object.Bytes(), 0o444); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // shared makes a commit that the upstream and the relay repository both hold.
