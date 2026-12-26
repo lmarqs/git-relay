@@ -19,7 +19,11 @@ func Isolate(t testing.TB) {
 
 // Main is Isolate for all the tests of a package at once, for TestMain to call.
 // Tests that run in parallel need it: t.Setenv refuses to serve them.
-func Main(m *testing.M) {
+func Main(m *testing.M) { os.Exit(Run(m)) }
+
+// Run is Main for a TestMain that has something of its own to clean up: it
+// returns the tests' exit code.
+func Run(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "relaytest")
 	if err != nil {
 		panic(err)
@@ -31,9 +35,8 @@ func Main(m *testing.M) {
 		}
 	}
 	isolate(setenv, func() string { return dir })
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	defer os.RemoveAll(dir)
+	return m.Run()
 }
 
 func isolate(setenv func(name, value string), emptyDir func() string) {

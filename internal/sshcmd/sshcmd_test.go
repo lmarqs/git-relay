@@ -62,6 +62,51 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// serve hands a command with no path to git-shell without refreshing anything,
+// which is safe only while git-shell opens nothing for it.
+func TestGitShellAgreesOnWhatIsAPath(t *testing.T) {
+	t.Parallel()
+	shell, err := exec.LookPath("git-shell")
+	if err != nil {
+		out, err := exec.Command("git", "--exec-path").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		shell = filepath.Join(strings.TrimSpace(string(out)), "git-shell")
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"r", "a'b", "a!b"} {
+		relaytest.NewBare(t, filepath.Join(dir, name))
+	}
+	run := func(command string) (string, error) {
+		cmd := exec.Command(shell, "-c", command)
+		cmd.Dir = dir
+		cmd.Stdin = strings.NewReader("0000")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	for _, command := range []string{
+		"git-upload-pack 'r'", "git upload-pack 'r'", `git-upload-pack 'a'\''b'`, `git-upload-pack 'a'\!'b'`,
+	} {
+		if out, err := run(command); err != nil {
+			t.Errorf("git-shell refused %q: %v: %s", command, err, out)
+		}
+	}
+	for _, command := range []string{
+		"git-upload-pack ", "git-upload-pack r", "git-upload-pack  'r'", "git-upload-pack 'r' ", "git-upload-pack 'r'\n",
+		"git-upload-pack 'r' 'r'", "git-upload-pack 'r", `git-upload-pack 'r'\''`, `git-upload-pack 'r'\'x`,
+		`git-upload-pack 'r'\b''`,
+	} {
+		if _, _, err := sshcmd.Parse(command); !errors.Is(err, sshcmd.ErrNoPath) {
+			t.Errorf("Parse(%q) = %v, want ErrNoPath", command, err)
+		}
+		if out, err := run(command); err == nil || !strings.Contains(out, "bad argument") {
+			t.Errorf("git-shell took %q: %v: %s", command, err, out)
+		}
+	}
+}
+
 // Exec and Shell replace the process, so the test binary stands in as the
 // process to be replaced: TestMain makes the call this variable names.
 const helperVariable = "SSHCMD_TEST_CALL"
