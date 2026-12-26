@@ -299,8 +299,15 @@ func TestNew(t *testing.T) {
 			}
 			app.API = fakeApp.API
 
-			for _, get := range methods(app) {
-				mustToken(t, get, repoAB, "")
+			// Public repositories are read without a token; a push to
+			// github.com needs one, and other hosts never get one.
+			const elsewhere = "https://git.example.test/o/r.git"
+			mustToken(t, app.ReadToken, repoAB, "")
+			mustToken(t, app.ReadToken, elsewhere, "")
+			mustToken(t, app.PushToken, elsewhere, "")
+			token, err := app.PushToken(context.Background(), repoAB)
+			if token != "" || err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
+				t.Errorf("PushToken = %q, %v, want a refusal", token, err)
 			}
 			if got := f.seen(); len(got) != 0 {
 				t.Errorf("asked the API: %q", got)

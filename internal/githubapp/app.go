@@ -35,7 +35,7 @@ const (
 )
 
 // App is the GitHub App installed for publishing. The zero App is no App: it
-// mints no token, so GitHub is reached without credentials.
+// mints no token, so GitHub is read without credentials and not pushed to.
 type App struct {
 	API string // base URL of GitHub's REST API; "" is https://api.github.com
 
@@ -98,11 +98,14 @@ func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
 }
 
 // PushToken returns a new token that writes to the repository at url, or "" when
-// url is not on github.com or there is no App.
+// url is not on github.com. A push to github.com needs one.
 func (a *App) PushToken(ctx context.Context, url string) (string, error) {
 	repo, ok := parseRepository(url)
-	if !ok || a.key == nil {
+	if !ok {
 		return "", nil
+	}
+	if a.key == nil {
+		return "", refusal("no GitHub App on this server")
 	}
 	jwt, err := a.jwt()
 	if err != nil {

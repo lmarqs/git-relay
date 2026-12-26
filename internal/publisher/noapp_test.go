@@ -8,7 +8,8 @@ import (
 	"github.com/lmarqs/worker/internal/relay"
 )
 
-// With no App installed, a push goes out without credentials.
+// With no App installed, a push to github.com is refused before it is tried,
+// and one to another host goes out without credentials.
 func TestPublishWithoutAnApp(t *testing.T) {
 	f := newFixture(t)
 	w := serveUpstream(f, "")
@@ -20,19 +21,34 @@ func TestPublishWithoutAnApp(t *testing.T) {
 	p.protocols = ""
 	p.token = app.PushToken
 	p.extraEnv = []string{"https_proxy=" + w.proxy, "GIT_SSL_NO_VERIFY=true"}
-	session := f.session()
-	session.URL = "https://github.com/o/r.git"
 	tip := f.quarantined("tip", f.shared("base"))
+	publish := func(host string) relay.Outcome {
+		session := f.session()
+		session.URL = "https://" + host + "/o/r.git"
+		return outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}}))
+	}
+	asked := func(host string) (requested, authorized bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.requested[host], w.authorized[host]
+	}
 
-	got := outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}}))
+	got := publish("github.com")
 
-	wantResult(t, got, relay.Accepted)
+	want := relay.Outcome{Result: relay.Refused, Detail: "no GitHub App on this server"}
+	if got != want {
+		t.Errorf("publish to github.com = %+v, want %+v", got, want)
+	}
+	if requested, _ := asked("github.com"); requested {
+		t.Error("github.com was asked")
+	}
+
+	wantResult(t, publish("git.example.test"), relay.Accepted)
+
 	if at := f.ref(branch); at != tip {
 		t.Errorf("upstream has %q, want %q", at, tip)
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if !w.requested["github.com"] || w.authorized["github.com"] {
-		t.Errorf("asked = %t, with a credential = %t", w.requested["github.com"], w.authorized["github.com"])
+	if requested, authorized := asked("git.example.test"); !requested || authorized {
+		t.Errorf("git.example.test: asked = %t, with a credential = %t", requested, authorized)
 	}
 }
