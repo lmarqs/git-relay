@@ -832,10 +832,11 @@ done`, head, quote(prepared), waiting(updated)))
 func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	ran, release := s.path("gc-ran"), s.path("gc-release")
+	ran, ranPlain, release := s.path("gc-ran"), s.path("gc-ran-plain"), s.path("gc-release")
 	// The child that outlives the hook stands for the detached gc.
 	relaytest.WriteScript(t, s.path("hooks", "pre-auto-gc"),
-		fmt.Sprintf(": > %s\n(%s) </dev/null >/dev/null 2>&1 &\nexit 1", quote(ran), waiting(release)))
+		fmt.Sprintf("(%s) </dev/null >/dev/null 2>&1 &\ncase $PWD in */plain.git) : > %s ;; *) : > %s ;; esac\nexit 1",
+			waiting(release), quote(ranPlain), quote(ran)))
 	t.Cleanup(func() { touch(t, release) })
 	plain := s.newRelayRepo("o/plain")
 	for _, repo := range []string{s.repo, plain} {
@@ -846,21 +847,13 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 			relaytest.Git(t, repo, "config", setting[0], setting[1])
 		}
 	}
-	gcRan := func() bool {
-		t.Helper()
-		err := os.Remove(ran)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		return err == nil
-	}
 	c := s.clone("worker-1")
 
 	s.upstreamCommit("second pack")
 	c.git("fetch", "-q")
-	if !gcRan() {
-		t.Error("the refresh's fetch ran no auto gc")
-	}
+	// Git 2.50 detaches before it runs the hook, so the command that started gc
+	// may be back first.
+	waitFor(t, ran)
 	if err := s.lockWithin(time.Second); err != nil {
 		t.Errorf("after a fetch: %v", err)
 	}
@@ -877,12 +870,9 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 	// Without an upstream nothing is locked, and only the push can start gc.
 	c.git("remote", "set-url", "origin", "worker-1@relay:o/plain.git")
 	c.git("push", "-q", "origin", "HEAD:refs/heads/first")
-	gcRan()
 	c.commit("more", "more\n")
 	c.git("push", "-q", "origin", "HEAD:refs/heads/second")
-	if !gcRan() {
-		t.Error("a push to a repo without an upstream ran no auto gc")
-	}
+	waitFor(t, ranPlain)
 }
 
 func TestPushWithOneRefusedRefTakesNone(t *testing.T) {
