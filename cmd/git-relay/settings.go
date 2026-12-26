@@ -14,6 +14,8 @@ type settings struct {
 	// What serves a repository that is not switched to git-relay, and the
 	// directory of the hook of one that is.
 	serveBash, gitSync, hooks string
+	// The Bash publisher's state; "" is its usual place.
+	publisherState string
 	// 0 leaves the limit to what is timed.
 	fetchTimeout, pushTimeout time.Duration
 }
@@ -31,6 +33,8 @@ func loadSettings() (settings, error) {
 		serveBash: cmp.Or(os.Getenv("GIT_SERVE_BASH"), "/usr/local/bin/git-serve-bash"),
 		gitSync:   cmp.Or(os.Getenv("GIT_SYNC"), "/usr/local/bin/git-sync"),
 		hooks:     cmp.Or(os.Getenv("GIT_RELAY_HOOKS"), "/usr/local/share/git-relay-hooks"),
+		// As the Bash scripts name it.
+		publisherState: os.Getenv("PUBLISH_STATE"),
 	}
 	var err error
 	if s.fetchTimeout, err = limit("GIT_RELAY_FETCH_TIMEOUT"); err != nil {

@@ -49,6 +49,10 @@ chmod 750 /srv/git
 install -d -m 700 -o git -g git /srv/git/.ssh
 useradd --system --no-create-home --home-dir /var/lib/git-relay --gid git --shell /usr/sbin/nologin git-relay
 useradd --create-home --shell /bin/bash worker
+useradd --system --no-create-home --home-dir /var/lib/git-publish --shell /usr/sbin/nologin publisher
+usermod -a -G git publisher
+# The Bash publisher's directories, as git-server.sh makes them.
+bash <(grep -E '^install -d .*/var/lib/git-publish' "$here/git-server.sh")
 useradd --system --no-create-home --shell /usr/sbin/nologin intruder
 install -d -m 755 /etc/git-relay
 # What the key holds does not matter: the upstream here is not on GitHub.
@@ -170,5 +174,19 @@ as git-relay cat "$relay/config" > /dev/null || fail "git-relay cannot read the 
 denied git "$key"
 denied git-relay "$key"
 denied git-relay /srv/git/.ssh/authorized_keys
+
+# Back to the Bash server: switch runs as git, and leaves receipts that the
+# publisher reads and replaces, and that the hook takes a worker's tag on.
+install -m 755 "$here/git-serve" /usr/local/bin/git-serve-bash
+install -m 755 "$here/git-sync" /usr/local/bin/git-sync
+as git env HOME=/srv/git git-relay switch o/r off > /dev/null || fail "switch off as git failed"
+mark="/var/lib/git-publish/marks/$(printf '%s %s' "$relay" x | sha1sum | cut -d' ' -f1)"
+[[ "$(as publisher cat "$mark")" == "$head" ]] || fail "publisher cannot read the receipt of x"
+# As git-publish writes one.
+as publisher sh -c 'printf "%s\n" "$2" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$mark" "$head" ||
+  fail "publisher cannot replace the receipt switch off wrote"
+as git git config --file "$relay/publish-policy" worker.publishRef refs/tags/
+worker git -C /home/worker/r push -q origin "$head:refs/tags/v1" || fail "the Bash hook refused a tag on a published commit"
+echo "ok: after switch off the Bash server knows what was published"
 
 echo "all checks passed"

@@ -129,6 +129,7 @@ func newServer(t *testing.T, settings ...string) *server {
 		"GIT_SERVE_BASH=" + provision(t, "git-serve"),
 		"GIT_SYNC=" + provision(t, "git-sync"),
 		"GIT_RELAY_HOOKS=" + filepath.Join(dir, "hooks"),
+		"PUBLISH_STATE=" + s.path("published"),
 	}, settings...)
 	s.writeShim()
 	s.startDaemon()

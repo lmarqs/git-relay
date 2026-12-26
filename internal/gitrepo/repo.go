@@ -37,6 +37,8 @@ type Repo struct {
 	dir                    string
 	fetchTimeout, lockWait time.Duration
 	gitPath                string // "" is git from PATH; only tests set it
+	// The Bash publisher's.
+	publisherState string
 	// context.WithTimeout; only tests replace it, to start the clock later.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
@@ -44,6 +46,7 @@ type Repo struct {
 func repoAt(dir string) *Repo {
 	return &Repo{
 		dir: dir, fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
+		publisherState: defaultPublisherState,
 	}
 }
 

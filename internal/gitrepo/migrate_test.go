@@ -28,6 +28,7 @@ type server struct {
 	r             *Repo
 	u             upstream
 	root, bashDir string
+	publisher     string // the Bash publisher's state
 	env           []string
 }
 
@@ -44,12 +45,14 @@ func newServer(t *testing.T) *server {
 	t.Helper()
 	r := newRepo(t)
 	s := &server{
-		t:       t,
-		r:       r,
-		u:       newUpstream(t, r),
-		root:    filepath.Dir(filepath.Dir(r.Path())),
-		bashDir: t.TempDir(),
+		t:         t,
+		r:         r,
+		u:         newUpstream(t, r),
+		root:      filepath.Dir(filepath.Dir(r.Path())),
+		bashDir:   t.TempDir(),
+		publisher: t.TempDir(),
 	}
+	s.r.UsePublisherState(s.publisher)
 	// The checkout's scripts need not be executable; the server installs them so.
 	for _, hook := range []string{"pre-receive", "post-receive"} {
 		relaytest.WriteScript(t, filepath.Join(s.bashDir, hook), "exec bash '"+provision(t, "git-"+hook)+"'")
@@ -61,7 +64,7 @@ func newServer(t *testing.T) *server {
 	relaytest.WriteScript(t, gitleaks, "exit 0")
 	s.env = append(os.Environ(),
 		"GIT_CONFIG_GLOBAL="+config, "GIT_ROOT="+s.root, "GITLEAKS="+gitleaks,
-		"GIT_SYNC="+provision(t, "git-sync"), "PUBLISH_STATE="+t.TempDir())
+		"GIT_SYNC="+provision(t, "git-sync"), "PUBLISH_STATE="+s.publisher)
 	return s
 }
 
@@ -130,7 +133,10 @@ case $url in
   *) echo '{"token":"ghs_test"}' ;;
 esac
 printf '\n200'`)
+	// git-publish wants GitHub's address, which the pass then leaves again.
+	url := relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url")
 	relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", "https://github.com/Medprev/app")
+	defer relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", url)
 	// GitHub runs none of the git server's hooks.
 	relaytest.Git(s.t, s.u.dir, "config", "core.hooksPath", "hooks")
 
@@ -139,6 +145,31 @@ printf '\n200'`)
 	if err != nil {
 		s.t.Fatalf("git-publish: %v\n%s", err, out)
 	}
+}
+
+// accepted pushes refspec to the Bash server, which must take it.
+func (s *server) accepted(actor, refspec string) {
+	s.t.Helper()
+	if out, err := s.push(actor, refspec); err != nil {
+		s.t.Fatalf("push %s: %v: %s", refspec, err, out)
+	}
+}
+
+// receipts returns the commits the publisher's branch receipts hold.
+func (s *server) receipts() []string {
+	s.t.Helper()
+	files, err := filepath.Glob(filepath.Join(s.publisher, "marks", "*"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var objects []string
+	for _, file := range files {
+		if !strings.HasPrefix(filepath.Base(file), "ref-") {
+			objects = append(objects, strings.TrimSpace(readFile(s.t, file)))
+		}
+	}
+	slices.Sort(objects)
+	return objects
 }
 
 // wantKept checks that ref holds object.
@@ -486,10 +517,11 @@ func TestSwitchOnAgainCopiesNothingNew(t *testing.T) {
 			s.u.work.Git(t, "tag", "v1", main)
 			s.u.push(t, main+":refs/heads/main", done+":refs/heads/agents/done", "refs/tags/v1")
 			s.sync()
+			// git-publish keeps what it has published in its queue, with a receipt.
+			s.accepted("worker-1", done+":refs/heads/done")
+			s.publish()
 			unpublished := s.commit(main, "unpublished", map[string]string{"a": "3"})
 			s.put("refs/heads/x", unpublished)
-			// git-publish keeps what it has published in its queue.
-			s.put("refs/vetted/heads/done", done)
 			s.put("refs/vetted/heads/x", unpublished)
 			s.switchOn()
 			kept := refsIn(t, s.r.Path(), "refs/legacy")
@@ -572,6 +604,109 @@ func TestSwitchOnMovesARefOnANamespacesName(t *testing.T) {
 	}
 }
 
+// The Bash server takes a tag only on a commit its publisher has a receipt for,
+// under a branch it has queued. Switching must leave that as it was, or rebuild it.
+func TestSwitchKeepsPublishedWorkRecognized(t *testing.T) {
+	t.Parallel()
+	for name, interrupted := range map[string]bool{"on and off": false, "an interrupted on": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			s.u.push(t, main+":refs/heads/main")
+			s.sync()
+			relaytest.Git(t, s.r.Path(), "config", "--file", "publish-policy", "worker.publishRef", "refs/tags/")
+			published := s.commit(main, "published", map[string]string{"a": "2"})
+			s.accepted("worker-1", published+":refs/heads/topic")
+			s.publish()
+			unpublished := s.commit(main, "unpublished", map[string]string{"a": "3"})
+			s.accepted("worker-1", unpublished+":refs/heads/later")
+			queue := refsIn(t, s.r.Path(), "refs/vetted")
+
+			var relayed string
+			if interrupted {
+				// git config cannot write while another holds its lock.
+				held := filepath.Join(s.r.Path(), "config.lock")
+				relaytest.WriteScript(t, held, "")
+				if _, err := s.r.SwitchOn(context.Background(), anonymous); err == nil {
+					t.Fatal("SwitchOn succeeded without writing the config")
+				}
+				if err := os.Remove(held); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s.switchOn()
+			}
+			if got := refsIn(t, s.r.Path(), "refs/vetted"); !maps.Equal(got, queue) {
+				t.Errorf("SwitchOn changed the queue from %v to %v", queue, got)
+			}
+			if !interrupted {
+				// What git-relay publishes while the repository is switched.
+				relayed = s.commit(main, "relayed", map[string]string{"a": "4"})
+				s.u.push(t, relayed+":refs/heads/agents/relayed")
+				s.switchOff()
+			}
+
+			const refused = "requires a new lightweight tag on a published worker commit"
+			s.accepted("worker-1", published+":refs/tags/v-published")
+			if relayed != "" {
+				s.accepted("worker-1", relayed+":refs/tags/v-relayed")
+			}
+			if out, err := s.push("worker-1", unpublished+":refs/tags/v-unpublished"); err == nil || !strings.Contains(out, refused) {
+				t.Errorf("a tag on an unpublished tip = %v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestSwitchOffRebuildsThePublisherRecords(t *testing.T) {
+	t.Parallel()
+	for name, interrupted := range map[string]bool{"at once": false, "after an interrupted off": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			s.u.push(t, main+":refs/heads/main")
+			s.sync()
+			gone := s.commit(main, "gone", map[string]string{"a": "2"})
+			moved := s.commit(main, "moved", map[string]string{"a": "3"})
+			s.accepted("worker-1", gone+":refs/heads/gone")
+			s.accepted("worker-1", moved+":refs/heads/moved")
+			s.publish()
+			s.accepted("worker-1", s.commit(main, "queued", map[string]string{"a": "4"})+":refs/heads/queued")
+			s.switchOn()
+			after := s.commit(moved, "after", map[string]string{"a": "5"})
+			added := s.commit(main, "added", map[string]string{"a": "6"})
+			s.u.push(t, ":refs/heads/agents/gone", after+":refs/heads/agents/moved", added+":refs/heads/agents/added")
+			if interrupted {
+				held := filepath.Join(s.r.Path(), "config.lock")
+				relaytest.WriteScript(t, held, "")
+				if err := s.r.SwitchOff(context.Background(), anonymous); err == nil {
+					t.Fatal("SwitchOff succeeded without writing the config")
+				}
+				if err := os.Remove(held); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s.switchOff()
+
+			want := map[string]string{"refs/vetted/heads/moved": after, "refs/vetted/heads/added": added}
+			if got := refsIn(t, s.r.Path(), "refs/vetted"); !maps.Equal(got, want) {
+				t.Errorf("the queue is %v, want %v", got, want)
+			}
+			if got, want := s.receipts(), slices.Sorted(slices.Values([]string{after, added})); !slices.Equal(got, want) {
+				t.Errorf("the receipts hold %v, want %v", got, want)
+			}
+			before := refsIn(t, s.u.dir)
+			s.publish()
+			if got := refsIn(t, s.u.dir); !maps.Equal(got, before) {
+				t.Errorf("the publisher changed the upstream from %v to %v", before, got)
+			}
+		})
+	}
+}
+
 func TestSwitchOnNeedsUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -646,8 +781,12 @@ func TestSwitchOffHandsOver(t *testing.T) {
 
 	s.wantRelayed(false)
 	s.wantSettings(nil)
-	if got := refsIn(t, s.r.Path(), "refs/relay", "refs/vetted"); len(got) > 0 {
-		t.Errorf("git-relay's records and the publisher's queue are left: %v", got)
+	if got := refsIn(t, s.r.Path(), "refs/relay"); len(got) > 0 {
+		t.Errorf("git-relay's records are left: %v", got)
+	}
+	queued := map[string]string{"refs/vetted/heads/fix": fix}
+	if got := refsIn(t, s.r.Path(), "refs/vetted"); !maps.Equal(got, queued) {
+		t.Errorf("the publisher's queue is %v, want %v", got, queued)
 	}
 	for _, name := range []string{"publish-intents", "relay-outage", "relay-refreshed"} {
 		if _, err := os.Stat(filepath.Join(s.r.Path(), name)); !errors.Is(err, fs.ErrNotExist) {

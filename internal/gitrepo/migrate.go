@@ -112,8 +112,8 @@ func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error)
 }
 
 // keepAgain keeps what a switched repository holds that the upstream neither has
-// now nor had when git-relay last fetched it, then refreshes, so that the refs and
-// that record agree the next time.
+// now nor had when git-relay last fetched it, and that the Bash publisher did not
+// push, then refreshes, so that the refs and that record agree the next time.
 func (r *Repo) keepAgain(ctx context.Context, t Token) ([]Kept, error) {
 	mirrored, err := r.Snapshot(ctx)
 	if err != nil {
@@ -124,7 +124,7 @@ func (r *Repo) keepAgain(ctx context.Context, t Token) ([]Kept, error) {
 		return nil, err
 	}
 	kept, err := r.keepUnpublished(ctx, func(ref, object string) bool {
-		return mirrored.Holds(ref, object) || upstream.Holds(ref, object)
+		return mirrored.Holds(ref, object) || upstream.Holds(ref, object) || r.published(ref, object)
 	})
 	if err != nil {
 		return nil, err
@@ -139,8 +139,9 @@ func (r *Repo) keepUnpublished(ctx context.Context, held func(ref, object string
 }
 
 // keep copies under refs/legacy every ref of namespaces that held does not report,
-// over no ref. In the same transaction it takes from the publisher's queue what
-// held does report, and removes a ref named as one of namespaces is.
+// over no ref. In the same transaction it removes a ref named as one of namespaces
+// is. It leaves the publisher's queue as it is, which the Bash server needs
+// whole should the switch stop halfway.
 func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, namespaces ...string) ([]Kept, error) {
 	local, err := r.refs(ctx, namespaces...)
 	if err != nil {
@@ -156,11 +157,6 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 	for _, ref := range slices.Sorted(maps.Keys(local)) {
 		object := local[ref].object
 		if held(ref, object) {
-			// The Bash publisher leaves what it has published queued, which would
-			// pass for unpublished once the upstream moves on.
-			if strings.HasPrefix(ref, queuePrefix) {
-				fmt.Fprintf(&changes, "delete %s %s\n", ref, object)
-			}
 			continue
 		}
 		target, there, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
@@ -234,7 +230,7 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 
 // handBack refreshes a last time, records for the Bash scripts what the upstream
 // holds, and removes git-relay's own records and what the Bash server had still
-// to publish.
+// to publish of its Dolt and tag refs.
 func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if _, err := relay.Refresh(ctx, r.Mirror(t)); err != nil {
 		return err
@@ -244,6 +240,9 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 		return err
 	}
 	if err := r.restoreBashRecords(ctx, s); err != nil {
+		return err
+	}
+	if err := r.restorePublisherRecords(ctx, s); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(filepath.Join(r.dir, intentsDir)); err != nil {
@@ -258,7 +257,7 @@ func (r *Repo) handBack(ctx context.Context, t Token) error {
 	if _, err := r.git(ctx, "update-ref", "--no-deref", "-d", relayHeadRef); err != nil {
 		return err
 	}
-	return r.drop(ctx, relayPrefix, queuePrefix)
+	return r.drop(ctx, relayPrefix)
 }
 
 // restoreBashRecords makes refs/upstream and refs/mirrored what git-sync would

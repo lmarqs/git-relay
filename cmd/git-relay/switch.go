@@ -21,6 +21,7 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
 		repo.LimitFetch(s.fetchTimeout)
+		repo.UsePublisherState(s.publisherState)
 		client := publisher.Client{Socket: s.socket}
 		if on {
 			kept, err = repo.SwitchOn(ctx, client.ReadToken)
