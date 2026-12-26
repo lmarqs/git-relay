@@ -136,7 +136,7 @@ func TestWaitingTooLongIsNoOutcome(t *testing.T) {
 	logged := captureLog(t)
 	f := newFixture(t)
 	s := f.server()
-	s.publishTimeout = 2 * time.Second
+	s.publishTimeout = time.Second
 	d, g, tip, held := busyDaemon(t, f, s)
 
 	got := wantPublished(t, f.publishNew(context.Background(), d, tip, 4))
@@ -186,6 +186,7 @@ func TestCancelledWhileWaiting(t *testing.T) {
 }
 
 func TestReadsFourTokensAtOnce(t *testing.T) {
+	t.Parallel()
 	const url = "https://github.com/o/r.git"
 	f := newFixture(t)
 	s := f.server()

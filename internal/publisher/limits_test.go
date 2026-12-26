@@ -15,6 +15,7 @@ import (
 // The git user can send what it likes, so what one request can make the daemon
 // hold is small.
 func TestRejectsAnOversizedHeader(t *testing.T) {
+	t.Parallel()
 	d := start(t, newFixture(t).server(), shortSocket(t))
 	connection, err := net.Dial("unix", d.client.Socket)
 	if err != nil {
@@ -52,9 +53,11 @@ func largestPush(base, tip string) (pubs []relay.Publication) {
 }
 
 func TestTakesTheLargestPush(t *testing.T) {
+	t.Parallel()
 	// HTML escaping would send each & as six bytes, past what the daemon reads.
 	for name, filler := range map[string]string{"plain names": "x", "names of ampersands": "&"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			s := f.server()
 			// The token is asked for once the whole request has been looked at.

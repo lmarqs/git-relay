@@ -4,6 +4,7 @@ package publisher
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,6 +52,7 @@ type pusher struct {
 	protocols string        // value of GIT_RELAY_PROTOCOLS
 	timeout   time.Duration // for the upstream push; 0 is 120 s
 	extraEnv  []string      // added to git's environment; only tests set it
+	gitPath   string        // "" is git from PATH; only tests set it
 }
 
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
@@ -88,13 +90,13 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if err := fastForwards(ctx, env, pubs); err != nil {
+	if err := fastForwards(ctx, p.gitPath, env, pubs); err != nil {
 		if ctx.Err() != nil {
 			return relay.Outcome{}, fmt.Errorf("checking the history did not finish: %w", ctx.Err())
 		}
 		return refused(err.Error()), nil
 	}
-	if err := readable(ctx, env, pubs); err != nil {
+	if err := readable(ctx, p.gitPath, env, pubs); err != nil {
 		return relay.Outcome{}, err
 	}
 	token, err := p.token(ctx, s.URL)
@@ -110,7 +112,9 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		protocols = p.protocols
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
-	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views}
+	u := upload{
+		gitPath: p.gitPath, url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views,
+	}
 	return u.push(ctx)
 }
 
@@ -210,7 +214,7 @@ func (p pusher) checkURL(raw string) error {
 
 // fastForwards checks that no branch loses history; Dolt refs may be replaced.
 // The upstream cannot check it: a lease lets a push rewrite.
-func fastForwards(ctx context.Context, env []string, pubs []relay.Publication) error {
+func fastForwards(ctx context.Context, gitPath string, env []string, pubs []relay.Publication) error {
 	var commits *history
 	for _, pub := range pubs {
 		if !strings.HasPrefix(pub.Ref, "refs/heads/") || pub.Old == "" {
@@ -218,7 +222,7 @@ func fastForwards(ctx context.Context, env []string, pubs []relay.Publication) e
 		}
 		uncheckable := fmt.Errorf("cannot check %s", pub.Ref)
 		if commits == nil {
-			opened, err := openHistory(ctx, env)
+			opened, err := openHistory(ctx, gitPath, env)
 			if err != nil {
 				return uncheckable
 			}
@@ -237,12 +241,12 @@ func fastForwards(ctx context.Context, env []string, pubs []relay.Publication) e
 
 // readable fails unless git can read what each of pubs pushes. git push finds out
 // too late: it fails as it does for an upstream it cannot reach.
-func readable(ctx context.Context, env []string, pubs []relay.Publication) error {
+func readable(ctx context.Context, gitPath string, env []string, pubs []relay.Publication) error {
 	var ids strings.Builder
 	for _, pub := range pubs {
 		ids.WriteString(pub.New + "\n")
 	}
-	cmd := gitCommand(ctx, env, "cat-file", "--batch-check")
+	cmd := gitCommand(ctx, gitPath, env, "cat-file", "--batch-check")
 	answers := &capped{max: maxStdout}
 	cmd.Stdin, cmd.Stdout = strings.NewReader(ids.String()), answers
 	if err := cmd.Run(); err != nil {
@@ -277,11 +281,12 @@ func tokenFailure(err error) relay.Outcome {
 
 // upload is one vetted push on its way upstream.
 type upload struct {
-	url   string
-	env   []string
-	token string
-	pubs  []relay.Publication
-	views []string // names of the directories that show git the pushed objects
+	gitPath string
+	url     string
+	env     []string
+	token   string
+	pubs    []relay.Publication
+	views   []string // names of the directories that show git the pushed objects
 }
 
 // git runs git against the upstream, with the token on offer to github.com only.
@@ -290,7 +295,7 @@ func (u upload) git(ctx context.Context, args ...string) (stdout, stderr string,
 	if u.token != "" {
 		config = append(config, "-c", credentialHelper)
 	}
-	return runGit(ctx, u.env, append(config, args...)...)
+	return runGit(ctx, u.gitPath, u.env, append(config, args...)...)
 }
 
 // push returns an error, and no Outcome, if git push never ran.
@@ -466,12 +471,12 @@ func cleanEnv(home string) []string {
 
 // gitCommand is git in its own process group, so that cancelling ctx also kills
 // the helpers git started.
-func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
+func gitCommand(ctx context.Context, gitPath string, env []string, args ...string) *exec.Cmd {
 	// The git user could link these files to any file the daemon reads. Git
 	// echoes a line it cannot parse in the chain file of either index, and bytes
 	// of a bitmap without naming it.
 	unindexed := []string{"-c", "core.multiPackIndex=false", "-c", "core.commitGraph=false", "-c", "pack.useBitmaps=false"}
-	cmd := exec.CommandContext(ctx, "git", append(unindexed, args...)...)
+	cmd := exec.CommandContext(ctx, cmp.Or(gitPath, "git"), append(unindexed, args...)...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -483,8 +488,8 @@ func gitCommand(ctx context.Context, env []string, args ...string) *exec.Cmd {
 type notStarted struct{ error }
 
 // runGit runs git to its end.
-func runGit(ctx context.Context, env []string, args ...string) (stdout, stderr string, err error) {
-	cmd := gitCommand(ctx, env, args...)
+func runGit(ctx context.Context, gitPath string, env []string, args ...string) (stdout, stderr string, err error) {
+	cmd := gitCommand(ctx, gitPath, env, args...)
 	out, errs := &capped{max: maxStdout}, &capped{max: maxStderr}
 	cmd.Stdout, cmd.Stderr = out, errs
 	if err := cmd.Start(); err != nil {

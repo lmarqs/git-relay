@@ -44,9 +44,11 @@ func (f *fixture) wantRefs(want map[string]string) {
 }
 
 func TestPublishWritesOnlyTheRefAsked(t *testing.T) {
+	t.Parallel()
 	for _, ref := range []string{branch, doltData} {
 		for _, decoy := range decoysOf(ref) {
 			t.Run("an update of an absent "+ref+" beside "+decoy, func(t *testing.T) {
+				t.Parallel()
 				f := newFixture(t)
 				base := f.shared("base")
 				f.setRef(decoy, base)
@@ -59,6 +61,7 @@ func TestPublishWritesOnlyTheRefAsked(t *testing.T) {
 			})
 			for where, atNew := range map[string]bool{"at its value": true, "elsewhere": false} {
 				t.Run("a create of "+ref+" beside "+decoy+" "+where, func(t *testing.T) {
+					t.Parallel()
 					f := newFixture(t)
 					base := f.shared("base")
 					tip := f.shared("tip", base)
@@ -80,6 +83,7 @@ func TestPublishWritesOnlyTheRefAsked(t *testing.T) {
 }
 
 func TestPublishOfSeveralRefsBesideADecoy(t *testing.T) {
+	t.Parallel()
 	arrange := func(t *testing.T) (f *fixture, base, tip string) {
 		f = newFixture(t)
 		base = f.shared("base")
@@ -89,6 +93,7 @@ func TestPublishOfSeveralRefsBesideADecoy(t *testing.T) {
 		return f, base, f.quarantined("tip", base)
 	}
 	t.Run("one stale lease stops the whole push", func(t *testing.T) {
+		t.Parallel()
 		f, base, tip := arrange(t)
 		before := f.refSet()
 
@@ -101,6 +106,7 @@ func TestPublishOfSeveralRefsBesideADecoy(t *testing.T) {
 		f.wantRefs(before)
 	})
 	t.Run("each ref is written under its own name", func(t *testing.T) {
+		t.Parallel()
 		f, base, tip := arrange(t)
 		want := f.refSet()
 		want[other], want[branch], want[doltData] = tip, tip, tip
@@ -128,12 +134,14 @@ func gitTakes(t *testing.T, ref string) bool {
 
 // Git leaves out, without failing, a name in packed-refs that it does not take.
 func TestPublishRefusesNamesGitWouldNotTake(t *testing.T) {
+	t.Parallel()
 	for _, ref := range []string{
 		"refs/heads/agents/a..b", "refs/heads/agents/.x", "refs/heads/agents/x/.y",
 		"refs/heads/agents/x.lock", "refs/heads/agents/x.lock/y", "refs/heads/agents/x.",
 		"refs/heads/agents/a@{b}", "refs/dolt/a..b", "refs/dolt/.x",
 	} {
 		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
 			if gitTakes(t, ref) {
 				t.Fatal("git takes this name")
 			}
@@ -161,6 +169,7 @@ func TestPublishRefusesNamesGitWouldNotTake(t *testing.T) {
 		"refs/heads/agents/{x}", "refs/heads/agents/ü", "refs/heads/agents/-x", "refs/dolt/a.b",
 	} {
 		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
 			if !gitTakes(t, ref) {
 				t.Fatal("git does not take this name")
 			}
@@ -176,6 +185,7 @@ func TestPublishRefusesNamesGitWouldNotTake(t *testing.T) {
 
 // Should git leave a ref out all the same, a success does not stand for it.
 func TestPublishIsNotAcceptedForARefGitLeftOut(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	tip := f.quarantined("tip", f.shared("base"))
 	shadowGit(f, `case " $* " in *" push "*) grep -v '`+other+`' "$GIT_DIR/packed-refs" > "$GIT_DIR/kept"; mv "$GIT_DIR/kept" "$GIT_DIR/packed-refs" ;; esac`)
@@ -191,13 +201,14 @@ func TestPublishIsNotAcceptedForARefGitLeftOut(t *testing.T) {
 // The repository a push is made from holds the refs to publish, and nothing of
 // it outlives the publish.
 func TestPushRepositoryHoldsTheRefsAndIsRemoved(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
+	held := filepath.Join(f.base, "packed-refs")
+	shadowGit(f, `case " $* " in *" push "*) cp "$GIT_DIR/packed-refs" '`+held+`' ;; esac`)
 	s := f.server()
 	d := start(t, s, shortSocket(t))
 	base := f.shared("base")
 	tip := f.quarantined("tip", base)
-	held := filepath.Join(f.base, "packed-refs")
-	shadowGit(f, `case " $* " in *" push "*) cp "$GIT_DIR/packed-refs" '`+held+`' ;; esac`)
 	publish := func(pubs ...relay.Publication) {
 		t.Helper()
 		d.client.Publish(f.session())(context.Background(), pubs)
@@ -231,9 +242,11 @@ func TestPushRepositoryHoldsTheRefsAndIsRemoved(t *testing.T) {
 // ref that a rejected push never made: taken for it, the push would pass for
 // done.
 func TestRejectedPublishIsNotAnsweredByADecoy(t *testing.T) {
+	t.Parallel()
 	for _, ref := range []string{branch, doltData} {
 		for _, decoy := range decoysOf(ref) {
 			t.Run(decoy, func(t *testing.T) {
+				t.Parallel()
 				f := newFixture(t)
 				tip := f.shared("tip")
 				f.setRef(decoy, tip)

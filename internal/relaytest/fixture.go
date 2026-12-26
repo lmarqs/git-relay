@@ -7,29 +7,70 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 // Isolate hides the user's and system's Git settings from the test and the code under it.
 func Isolate(t testing.TB) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	isolate(t.Setenv, t.TempDir)
+}
+
+// Main is Isolate for all the tests of a package at once, for TestMain to call.
+// Tests that run in parallel need it: t.Setenv refuses to serve them.
+func Main(m *testing.M) {
+	dir, err := os.MkdirTemp("", "relaytest")
+	if err != nil {
+		panic(err)
+	}
+	// A variable that cannot be set would let the user's settings in.
+	setenv := func(name, value string) {
+		if err := os.Setenv(name, value); err != nil {
+			panic(err)
+		}
+	}
+	isolate(setenv, func() string { return dir })
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func isolate(setenv func(name, value string), emptyDir func() string) {
+	setenv("HOME", emptyDir())
+	setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	setenv("GIT_CONFIG_NOSYSTEM", "1")
 	// Git reads ignore and attribute files from there.
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	setenv("XDG_CONFIG_HOME", emptyDir())
 	for _, role := range []string{"AUTHOR", "COMMITTER"} {
-		t.Setenv("GIT_"+role+"_NAME", "Relay Test")
-		t.Setenv("GIT_"+role+"_EMAIL", "relay@example.test")
+		setenv("GIT_"+role+"_NAME", "Relay Test")
+		setenv("GIT_"+role+"_EMAIL", "relay@example.test")
 	}
 	for _, name := range []string{
 		"GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"GIT_QUARANTINE_PATH", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
 		"GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
 	} {
-		// Setenv restores the variable when the test ends; only then may it be unset.
-		t.Setenv(name, "")
+		// t.Setenv restores the variable when the test ends; only then may it be unset.
+		setenv(name, "")
 		os.Unsetenv(name)
+	}
+}
+
+// WriteScript makes path a shell script that runs script, and its directory.
+func WriteScript(t testing.TB, path, script string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No process may be forked while the file is open for writing: the child of a
+	// parallel test would hold it so until it execs, and running it then fails as
+	// "text file busy".
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

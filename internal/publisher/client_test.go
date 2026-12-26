@@ -15,6 +15,7 @@ import (
 // JSON would replace the bytes that are not UTF-8, so the daemon would act on a
 // name other than the one the git user pushed.
 func TestClientSendsNothingThatJSONWouldChange(t *testing.T) {
+	t.Parallel()
 	socket := shortSocket(t)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {

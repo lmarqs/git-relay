@@ -24,7 +24,9 @@ import (
 )
 
 func TestClientPublishes(t *testing.T) {
+	t.Parallel()
 	t.Run("a publication is accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		d := start(t, f.server(), shortSocket(t))
 		tip := f.quarantined("tip", f.shared("base"))
@@ -39,6 +41,7 @@ func TestClientPublishes(t *testing.T) {
 		}
 	})
 	t.Run("a refusal comes with its detail", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		d := start(t, f.server(), shortSocket(t))
 		pubs := []relay.Publication{{Ref: "refs/heads/main", New: f.quarantined("tip")}}
@@ -51,6 +54,7 @@ func TestClientPublishes(t *testing.T) {
 		}
 	})
 	t.Run("a moved ref comes without detail", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		d := start(t, f.server(), shortSocket(t))
 		f.setRef(branch, f.shared("elsewhere"))
@@ -62,6 +66,7 @@ func TestClientPublishes(t *testing.T) {
 		}
 	})
 	t.Run("an unreachable upstream is an outcome without detail", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		d := start(t, f.server(), shortSocket(t))
 		session := f.session()
@@ -76,6 +81,7 @@ func TestClientPublishes(t *testing.T) {
 }
 
 func TestClientReadsToken(t *testing.T) {
+	t.Parallel()
 	const url = "https://github.com/o/r.git"
 	f := newFixture(t)
 	s := f.server()
@@ -100,6 +106,7 @@ func TestClientReadsToken(t *testing.T) {
 }
 
 func TestReadTokenError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	s.ReadToken = func(context.Context, string) (string, error) { return "", errors.New("GitHub answered 503") }
@@ -116,6 +123,7 @@ func TestReadTokenError(t *testing.T) {
 }
 
 func TestReadTokenUnreachable(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	s.ReadToken = func(context.Context, string) (string, error) {
@@ -131,6 +139,7 @@ func TestReadTokenUnreachable(t *testing.T) {
 }
 
 func TestOnlyAGatewayTimeoutIsUnreachable(t *testing.T) {
+	t.Parallel()
 	for status, want := range map[int]bool{400: false, 500: false, 502: false, 503: false, 504: true} {
 		client := Client{Socket: fakeDaemon(t, status, "no token")}
 
@@ -168,6 +177,7 @@ func wantEnded(t *testing.T, ended <-chan error, want error) {
 }
 
 func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	ended := make(chan error, 1)
@@ -190,6 +200,7 @@ func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
 }
 
 func TestReadTokenBoundsTheTokenFunction(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	ended := make(chan error, 1)
@@ -208,6 +219,7 @@ func TestReadTokenBoundsTheTokenFunction(t *testing.T) {
 }
 
 func TestDaemonNotAnswering(t *testing.T) {
+	t.Parallel()
 	client := Client{Socket: shortSocket(t)}
 
 	got, err := client.Publish(Session{})(context.Background(), nil)
@@ -226,6 +238,7 @@ func TestDaemonNotAnswering(t *testing.T) {
 }
 
 func TestUnusableAnswerIsNoOutcome(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		status int
 		body   string
@@ -239,6 +252,7 @@ func TestUnusableAnswerIsNoOutcome(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Client{Socket: fakeDaemon(t, c.status, c.body)}.Publish(Session{})(context.Background(), nil)
 
 			if err == nil || got != (relay.Outcome{}) {
@@ -249,6 +263,7 @@ func TestUnusableAnswerIsNoOutcome(t *testing.T) {
 }
 
 func TestClientGone(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	d := start(t, f.server(), shortSocket(t))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -267,6 +282,7 @@ func TestClientGone(t *testing.T) {
 }
 
 func TestStopKillsRunningPush(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	d := start(t, f.server(), shortSocket(t))
 	pid, returned := f.publishIntoHang(context.Background(), d)
@@ -290,6 +306,7 @@ func TestStopKillsRunningPush(t *testing.T) {
 const testReadTimeout = 500 * time.Millisecond
 
 func TestStopIsNotHeldUpByAHalfSentRequest(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	s.readTimeout = testReadTimeout
@@ -312,6 +329,7 @@ func TestStopIsNotHeldUpByAHalfSentRequest(t *testing.T) {
 }
 
 func TestPushOutlastsTheReadTimeout(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	s.readTimeout = testReadTimeout
@@ -328,6 +346,7 @@ func TestPushOutlastsTheReadTimeout(t *testing.T) {
 }
 
 func TestServeFailureEndsTheRequests(t *testing.T) {
+	t.Parallel()
 	socket := shortSocket(t)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -367,6 +386,7 @@ func TestServeFailureEndsTheRequests(t *testing.T) {
 }
 
 func TestDaemonFilesArePrivate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s, socket := f.server(), shortSocket(t)
 	planted := filepath.Join(s.State, "publishing", "publish-killed", "hooks", "pre-push")
@@ -398,6 +418,7 @@ func TestDaemonFilesArePrivate(t *testing.T) {
 }
 
 func TestRejectsBadRequests(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	started := func(context.Context, string) (string, error) {
@@ -515,7 +536,9 @@ func fakeDaemon(t *testing.T, status int, body string) (socket string) {
 
 // server is a daemon of the fixture's git root that has yet to start.
 func (f *fixture) server() *Server {
+	f.daemonMade = true
 	return &Server{
+		gitPath:   f.gitPath,
 		Root:      f.root,
 		State:     filepath.Join(f.base, "state"),
 		PushToken: fixedToken(""),
@@ -665,6 +688,9 @@ func (l *logBuffer) all() string {
 }
 
 func captureLog(t *testing.T) *logBuffer {
+	// The log is the process's. Setenv panics in a parallel test, which would
+	// read the lines of others.
+	t.Setenv("GIT_RELAY_TEST_LOG_CAPTURED", "1")
 	logged := &logBuffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)

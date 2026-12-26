@@ -14,6 +14,7 @@ import (
 // With no App installed, a push to github.com is refused before it is tried,
 // and one to another host goes out without credentials.
 func TestPublishWithoutAnApp(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	w := serveUpstream(f, "")
 	app, err := githubapp.New("", nil)
@@ -58,6 +59,7 @@ func TestPublishWithoutAnApp(t *testing.T) {
 
 // A github.com address no token is minted for is not tried either.
 func TestPublishToAnUnsupportedGitHubAddress(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	w := serveUpstream(f, "")
 	var minted atomic.Int32

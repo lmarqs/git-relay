@@ -25,9 +25,9 @@ type history struct {
 }
 
 // openHistory starts the git that reads the commits; cancelling ctx kills it.
-func openHistory(ctx context.Context, env []string) (*history, error) {
+func openHistory(ctx context.Context, gitPath string, env []string) (*history, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	cmd := gitCommand(ctx, env, "cat-file", "--batch")
+	cmd := gitCommand(ctx, gitPath, env, "cat-file", "--batch")
 	request, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()

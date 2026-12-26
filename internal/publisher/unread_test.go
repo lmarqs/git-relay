@@ -35,6 +35,7 @@ func askAndStopReading(t *testing.T, s *Server) (*daemon, net.Conn) {
 }
 
 func TestGivesUpOnAResponseThatIsNotRead(t *testing.T) {
+	t.Parallel()
 	s := newFixture(t).server()
 	s.writeTimeout = 200 * time.Millisecond
 	_, connection := askAndStopReading(t, s)
@@ -48,6 +49,7 @@ func TestGivesUpOnAResponseThatIsNotRead(t *testing.T) {
 }
 
 func TestStopClosesConnectionsThatDoNotEnd(t *testing.T) {
+	t.Parallel()
 	s := newFixture(t).server()
 	s.writeTimeout = time.Minute
 	s.shutdownTimeout = 200 * time.Millisecond

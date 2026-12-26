@@ -35,6 +35,7 @@ var (
 type Repo struct {
 	dir                    string
 	fetchTimeout, lockWait time.Duration
+	gitPath                string // "" is git from PATH; only tests set it
 }
 
 // Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO with

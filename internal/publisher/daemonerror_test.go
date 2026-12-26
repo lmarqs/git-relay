@@ -26,6 +26,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 		arrange func(f *fixture, s *Server) []relay.Publication
 		asked   int32 // calls of the token function
 		logged  string
+		hangs   string // the subcommand of the daemon's git that never answers
 	}{
 		"no room for the repository": {func(f *fixture, _ *Server) []relay.Publication {
 			scratch := filepath.Join(f.base, "state", "publishing")
@@ -34,30 +35,32 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			}
 			f.write(scratch, nil)
 			return []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
-		}, 0, "not a directory"},
+		}, 0, "not a directory", ""},
 		"the history walk runs out of time": {func(f *fixture, _ *Server) []relay.Publication {
 			old := f.shared("old")
 			f.setRef(branch, old)
 			tip := f.quarantined("tip", old)
-			hang(f, "cat-file")
 			return []relay.Publication{{Ref: branch, Old: old, New: tip}}
-		}, 0, "deadline exceeded"},
+		}, 0, "deadline exceeded", "cat-file"},
 		"an object that is not there": {func(f *fixture, _ *Server) []relay.Publication {
 			return []relay.Publication{
 				{Ref: branch, New: f.quarantined("tip")},
 				{Ref: other, New: strings.Repeat("1", 40)},
 			}
-		}, 0, "cannot read " + strings.Repeat("1", 40)},
+		}, 0, "cannot read " + strings.Repeat("1", 40), ""},
 		"an unusable App key": {func(f *fixture, _ *Server) []relay.Publication {
 			return []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
-		}, 1, "not an RSA private key"},
+		}, 1, "not an RSA private key", ""},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)
 			f := newFixture(t)
+			if c.hangs != "" {
+				hang(f, c.hangs)
+			}
 			s := f.server()
-			s.publishTimeout = 2 * time.Second
+			s.publishTimeout = time.Second
 			var asked atomic.Int32
 			s.PushToken = func(context.Context, string) (string, error) {
 				asked.Add(1)

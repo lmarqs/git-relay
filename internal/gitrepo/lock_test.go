@@ -69,6 +69,7 @@ func TestLockDoesNotTakeALockThatComesFreeAfterTheLimit(t *testing.T) {
 }
 
 func TestLockWithoutAWaitStillTries(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	first, second := openLock(t, r), openLock(t, r)
 

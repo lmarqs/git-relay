@@ -82,6 +82,7 @@ func wantRoomAgain(t *testing.T, d *daemon, path string, held net.Conn) {
 }
 
 func TestHoldsSixteenPublishes(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
 	s.readTimeout = time.Minute
@@ -113,6 +114,7 @@ func TestHoldsSixteenPublishes(t *testing.T) {
 // A client that asks to close may still be sending when it is turned away. The
 // daemon reads on, or the client would see a broken pipe in place of the answer.
 func TestReadsOnAfterTurningARequestAway(t *testing.T) {
+	t.Parallel()
 	s := newFixture(t).server()
 	s.readTimeout = time.Minute
 	d := start(t, s, shortSocket(t))
@@ -131,6 +133,7 @@ func TestReadsOnAfterTurningARequestAway(t *testing.T) {
 }
 
 func TestHoldsSixteenTokenRequests(t *testing.T) {
+	t.Parallel()
 	const url = "https://github.com/o/r.git"
 	f := newFixture(t)
 	s := f.server()
@@ -161,6 +164,7 @@ func TestHoldsSixteenTokenRequests(t *testing.T) {
 }
 
 func TestTooManyPublicationsDoNotWait(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	d, g, tip, running := busyDaemon(t, f, f.server())
 	var pubs []relay.Publication

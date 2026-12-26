@@ -87,6 +87,7 @@ func (f *fixture) pack(tip, base string) string {
 }
 
 func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
+	t.Parallel()
 	var compressed bytes.Buffer
 	writer := zlib.NewWriter(&compressed)
 	writer.Write(linkedPayload(nil))
@@ -132,6 +133,7 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 			// A fast-forward is walked first; a new branch goes straight to push.
 			for _, kind := range []string{"new branch", "fast-forward"} {
 				t.Run(targetName+", "+payloadName+", "+kind, func(t *testing.T) {
+					t.Parallel()
 					f := newFixture(t)
 					base := f.shared("base")
 					tip := f.quarantined("tip", base)
@@ -198,6 +200,7 @@ func plantedRepo(f *fixture, tip, ran string) string {
 // The paths are checked before git opens them, and the git user can change
 // what they lead to in between.
 func TestPublishShowsNothingWhenADirectoryIsReplaced(t *testing.T) {
+	t.Parallel()
 	directories := map[string]struct {
 		replaced func(f *fixture) string
 		by       string
@@ -209,6 +212,7 @@ func TestPublishShowsNothingWhenADirectoryIsReplaced(t *testing.T) {
 	for directoryName, directory := range directories {
 		for moment, command := range map[string]string{"before the walk": " cat-file ", "before the push": " push "} {
 			t.Run(directoryName+", "+moment, func(t *testing.T) {
+				t.Parallel()
 				f := newFixture(t)
 				base := f.shared("base")
 				f.setRef(branch, base)

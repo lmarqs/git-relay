@@ -51,6 +51,7 @@ func assertNoTemporaryPolicy(t *testing.T, r *Repo) {
 }
 
 func TestEditPolicy(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 	assertRefs := func(want ...string) {
@@ -88,6 +89,7 @@ func TestEditPolicy(t *testing.T) {
 }
 
 func TestEditPolicyIsAllOrNothing(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 	before := readFile(t, policyPath(r))
@@ -113,6 +115,7 @@ func TestEditPolicyIsAllOrNothing(t *testing.T) {
 }
 
 func TestEditPolicyLeavesAMalformedPolicyAlone(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	const malformed = "[worker\n"
 	if err := os.WriteFile(policyPath(r), []byte(malformed), 0o644); err != nil {
@@ -129,6 +132,7 @@ func TestEditPolicyLeavesAMalformedPolicyAlone(t *testing.T) {
 }
 
 func TestEditPolicyWaitsForTheLock(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	if err := Lock(openLock(t, r), time.Second); err != nil {
 		t.Fatal(err)
@@ -144,6 +148,7 @@ func TestEditPolicyWaitsForTheLock(t *testing.T) {
 }
 
 func TestDoltPolicy(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	assertPolicy := func(want ...string) {
 		t.Helper()
@@ -173,6 +178,7 @@ func TestDoltPolicy(t *testing.T) {
 // git config answers "no" to a file it cannot read, as to an absent value. A
 // directory cannot be read even by root.
 func TestUnreadablePolicyIsAnError(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	if err := os.Mkdir(policyPath(r), 0o755); err != nil {
 		t.Fatal(err)

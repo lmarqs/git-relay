@@ -9,9 +9,13 @@ import (
 	"github.com/lmarqs/worker/internal/relaytest"
 )
 
+func TestMain(m *testing.M) { relaytest.Main(m) }
+
+// newRepo makes a repository of the test's own. Start a test or subtest that
+// uses it with t.Parallel(), unless it changes state the whole process shares,
+// as t.Setenv does, or proves something by a time limit under 100 ms.
 func newRepo(t *testing.T) *Repo {
 	t.Helper()
-	relaytest.Isolate(t)
 	root := t.TempDir()
 	relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
 	r, err := Find(root, "Medprev/app")
@@ -22,7 +26,7 @@ func newRepo(t *testing.T) *Repo {
 }
 
 func TestFind(t *testing.T) {
-	relaytest.Isolate(t)
+	t.Parallel()
 	root := t.TempDir()
 	app := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
 	owner := t.TempDir()
@@ -63,7 +67,7 @@ func TestFind(t *testing.T) {
 }
 
 func TestFindPrefersTheExactCase(t *testing.T) {
-	relaytest.Isolate(t)
+	t.Parallel()
 	root := t.TempDir()
 	upper := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
 	if _, err := os.Stat(filepath.Join(root, "medprev")); err == nil {

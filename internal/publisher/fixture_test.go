@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/worker/internal/relaytest"
 )
 
 // fixture is a relay repository inside the git root, the upstream it publishes
@@ -19,8 +20,14 @@ import (
 type fixture struct {
 	t                                                    *testing.T
 	base, root, relayRepo, upstream, quarantine, scratch string
+	gitPath                                              string // the git its daemon runs
+	daemonMade                                           bool   // too late then for shadowGit
 }
 
+// newFixture makes repositories of the test's own. Start a test or subtest that
+// uses it with t.Parallel(), unless it changes state the whole process shares,
+// as t.Setenv and captureLog do, or pauses while the code under test has work to
+// do and then checks that something did not happen.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	base := t.TempDir()
@@ -159,10 +166,7 @@ func (f *fixture) hook(repo, name, script string) {
 
 func (f *fixture) writeScript(path, script string) {
 	f.t.Helper()
-	f.mkdir(filepath.Dir(path))
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
-		f.t.Fatal(err)
-	}
+	relaytest.WriteScript(f.t, path, script)
 }
 
 // moveDuringPush makes the upstream move ref after it advertised its refs.
@@ -177,7 +181,10 @@ func (f *fixture) session() Session {
 }
 
 func (f *fixture) pusher() pusher {
-	return pusher{root: f.root, scratch: f.scratch, token: fixedToken(""), protocols: "https:file"}
+	f.daemonMade = true
+	return pusher{
+		root: f.root, scratch: f.scratch, token: fixedToken(""), protocols: "https:file", gitPath: f.gitPath,
+	}
 }
 
 func (f *fixture) publish(pubs ...relay.Publication) relay.Outcome {

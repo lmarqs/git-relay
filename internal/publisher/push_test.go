@@ -30,7 +30,9 @@ const (
 )
 
 func TestPublish(t *testing.T) {
+	t.Parallel()
 	t.Run("a new branch is accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		tip := f.quarantined("tip", f.shared("base"))
 
@@ -41,6 +43,7 @@ func TestPublish(t *testing.T) {
 		}
 	})
 	t.Run("a fast-forward is accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		f.setRef(branch, base)
@@ -53,6 +56,7 @@ func TestPublish(t *testing.T) {
 		}
 	})
 	t.Run("a fast-forward through a merge's second parent is accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		old := f.shared("old", base)
@@ -66,6 +70,7 @@ func TestPublish(t *testing.T) {
 		}
 	})
 	t.Run("New that is Old is a fast-forward", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		tip := f.shared("tip")
 		f.setRef(branch, tip)
@@ -73,6 +78,7 @@ func TestPublish(t *testing.T) {
 		wantResult(t, f.publish(relay.Publication{Ref: branch, Old: tip, New: tip}), relay.Accepted)
 	})
 	t.Run("a branch changed since Old has moved", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		elsewhere := f.shared("elsewhere", base)
@@ -85,6 +91,7 @@ func TestPublish(t *testing.T) {
 		}
 	})
 	t.Run("a branch meant to be new that exists has moved", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		elsewhere := f.shared("elsewhere")
 		f.setRef(branch, elsewhere)
@@ -96,6 +103,7 @@ func TestPublish(t *testing.T) {
 		}
 	})
 	t.Run("an upstream that already holds New has accepted it", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		tip := f.shared("tip", base)
@@ -105,6 +113,7 @@ func TestPublish(t *testing.T) {
 		wantResult(t, f.publish(relay.Publication{Ref: branch, New: tip}), relay.Accepted)
 	})
 	t.Run("a URL with no repository is unreachable", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		session := f.session()
 		session.URL = "file://" + filepath.Join(f.base, "nowhere.git")
@@ -115,7 +124,9 @@ func TestPublish(t *testing.T) {
 }
 
 func TestPublishMovedDuringPush(t *testing.T) {
+	t.Parallel()
 	t.Run("an existing ref", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		elsewhere := f.shared("elsewhere", base)
@@ -129,6 +140,7 @@ func TestPublishMovedDuringPush(t *testing.T) {
 		}
 	})
 	t.Run("a new ref", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		elsewhere := f.shared("elsewhere")
 		f.moveDuringPush(branch, elsewhere)
@@ -140,6 +152,7 @@ func TestPublishMovedDuringPush(t *testing.T) {
 		}
 	})
 	t.Run("to New itself is accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		base := f.shared("base")
 		tip := f.shared("tip", base)
@@ -152,6 +165,7 @@ func TestPublishMovedDuringPush(t *testing.T) {
 
 // git ls-remote matches the tail of a name, so another ref can answer for branch.
 func TestPublishMatchesRefNamesExactly(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.setRef("refs/decoy/"+branch, f.shared("elsewhere"))
 	f.hook(f.upstream, "pre-receive", "exit 1")
@@ -160,6 +174,7 @@ func TestPublishMatchesRefNamesExactly(t *testing.T) {
 }
 
 func TestPublishIsAtomic(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	base := f.shared("base")
 	elsewhere := f.shared("elsewhere", base)
@@ -186,6 +201,7 @@ type attempt struct {
 }
 
 func TestPublishRefusesBeforeContact(t *testing.T) {
+	t.Parallel()
 	zeros := strings.Repeat("0", 40)
 	ref := func(name string) func(*fixture, *attempt) {
 		return func(_ *fixture, a *attempt) { a.pubs[0].Ref = name }
@@ -271,6 +287,7 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			a := attempt{f.pusher(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}}
 			minted := false
@@ -297,6 +314,7 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 }
 
 func TestPublishRefusesNonFastForwardBranch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	base := f.shared("base")
 	f.setRef(branch, base)
@@ -313,6 +331,7 @@ func TestPublishRefusesNonFastForwardBranch(t *testing.T) {
 }
 
 func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(*fixture) (tip string){
 		"a missing New": func(*fixture) string { return strings.Repeat("2", 40) },
 		"a New that is a blob": func(f *fixture) string {
@@ -332,6 +351,7 @@ func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
 	}
 	for name, newTip := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			old := f.shared("old")
 			f.setRef(branch, old)
@@ -352,6 +372,7 @@ func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
 // The git user writes the objects the daemon borrows, so one could hold anything
 // under any name.
 func TestPublishIgnoresAForgedObject(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	old := f.shared("old", f.shared("base"))
 	side := f.shared("side")
@@ -377,12 +398,14 @@ const (
 
 // Git, here and upstream, reads parents only right after the tree line.
 func TestPublishFollowsOnlyTheParentsGitHonours(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(old string) string{
 		"one after the committer": func(old string) string { return commitSigners + "parent " + old + "\n\nmessage\n" },
 		"one in the message":      func(old string) string { return commitSigners + "\nparent " + old + "\n" },
 	}
 	for name, rest := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			old := f.shared("old")
 			f.setRef(branch, old)
@@ -411,12 +434,14 @@ func hang(f *fixture, subcommand string) (ran string) {
 }
 
 func TestPublishTimesOutInTheWalk(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct{ push, caller time.Duration }{
 		"the push timeout":      {push: time.Second, caller: time.Minute},
 		"the caller's deadline": {push: time.Minute, caller: time.Second},
 	}
 	for name, limit := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			old := f.shared("old")
 			f.setRef(branch, old)
@@ -445,6 +470,7 @@ func TestPublishTimesOutInTheWalk(t *testing.T) {
 }
 
 func TestPublishTimesOutListingRefs(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive", "exit 1")
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
@@ -465,6 +491,7 @@ func TestPublishTimesOutListingRefs(t *testing.T) {
 }
 
 func TestPublishRefusesARefListedTwice(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	pub := relay.Publication{Ref: branch, New: f.quarantined("tip")}
 	p := f.pusher()
@@ -502,6 +529,7 @@ func (f *fixture) linkToSecret(path string) {
 }
 
 func TestPublishEchoesNoFileTheGitUserLinksTo(t *testing.T) {
+	t.Parallel()
 	alternates := filepath.Join("info", "alternates")
 	chain := filepath.Join("pack", "multi-pack-index.d", "multi-pack-index-chain")
 	links := map[string]func(*fixture) string{
@@ -525,6 +553,7 @@ func TestPublishEchoesNoFileTheGitUserLinksTo(t *testing.T) {
 	for linkName, link := range links {
 		for outcomeName, outcome := range outcomes {
 			t.Run(linkName+", "+outcomeName, func(t *testing.T) {
+				t.Parallel()
 				f := newFixture(t)
 				base := f.shared("base")
 				tip := f.quarantined("tip", base)
@@ -545,6 +574,7 @@ func TestPublishEchoesNoFileTheGitUserLinksTo(t *testing.T) {
 }
 
 func TestPublishRemovesItsRepository(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	base := f.shared("base")
 	tip := f.quarantined("tip", base)
@@ -569,6 +599,7 @@ func TestPublishRemovesItsRepository(t *testing.T) {
 }
 
 func TestRefusedDetailKeepsOnlyWhatTheUpstreamSaid(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive", "echo no thanks >&2; exit 1")
 
@@ -594,6 +625,7 @@ func TestRefusedDetailKeepsOnlyWhatTheUpstreamSaid(t *testing.T) {
 }
 
 func TestPublishBoundsWhatItKeepsOfGit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive",
 		`awk 'BEGIN { for (i = 0; i < 5000; i++) print "0123456789012345678901234567890123456789" }' >&2; exit 1`)
@@ -612,6 +644,7 @@ func TestPublishBoundsWhatItKeepsOfGit(t *testing.T) {
 // The git user writes the commit-graph the daemon borrows, so it could claim
 // any ancestry.
 func TestPublishIgnoresAForgedCommitGraph(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	old := f.shared("old")
 	mid := f.shared("mid")
@@ -665,6 +698,7 @@ func forgeParent(t *testing.T, path, commit, parent string) {
 }
 
 func TestPublishReplacesARewrittenDoltRef(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	base := f.shared("base")
 	f.setRef("refs/dolt/data", base)
@@ -678,6 +712,7 @@ func TestPublishReplacesARewrittenDoltRef(t *testing.T) {
 }
 
 func TestPublishRunsNoRepoHookOrConfig(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	marker := filepath.Join(f.base, "marker")
 	touch := "touch '" + marker + "'"
@@ -700,6 +735,7 @@ func TestPublishRunsNoRepoHookOrConfig(t *testing.T) {
 }
 
 func TestPublishTimesOut(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive", "sleep 30")
 	p := f.pusher()
@@ -725,6 +761,7 @@ func (tokenError) Error() string   { return "no token for you" }
 func (e tokenError) Refused() bool { return e.refused }
 
 func TestPublishTokenFailure(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		err  error
 		want relay.Result
@@ -736,6 +773,7 @@ func TestPublishTokenFailure(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			p := f.pusher()
 			p.token = func(context.Context, string) (string, error) { return "", c.err }
@@ -754,6 +792,7 @@ func TestPublishTokenFailure(t *testing.T) {
 }
 
 func TestDetailHidesTheToken(t *testing.T) {
+	t.Parallel()
 	const token = "fake-push-token"
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive", `printf 'saw\t%s\n' `+token+` >&2; exit 1`)
@@ -844,23 +883,41 @@ func tunnelTo(address string) http.HandlerFunc {
 	}
 }
 
-// shadowGit puts a git in front of PATH that runs script before the real one.
+// shadowGit has the fixture's daemon run, in place of git, one that runs script
+// before the real one. It serves the daemons made after it.
 func shadowGit(f *fixture, script string) {
 	f.t.Helper()
-	gitPath, err := exec.LookPath("git")
+	if f.daemonMade {
+		f.t.Fatal("shadowGit: the daemon is already made")
+	}
+	f.gitPath = writeShadow(f, script)
+}
+
+// shadowGitOnPath puts the same git in front of PATH, so that it also sees a git
+// run by name. A test that needs that cannot run in parallel.
+func shadowGitOnPath(f *fixture, script string) {
+	f.t.Helper()
+	shadow := writeShadow(f, script)
+	f.t.Setenv("PATH", filepath.Dir(shadow)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.gitPath = shadow
+}
+
+func writeShadow(f *fixture, script string) (path string) {
+	f.t.Helper()
+	realGit, err := exec.LookPath("git")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	bin := filepath.Join(f.base, "bin")
-	f.writeScript(filepath.Join(bin, "git"), script+"\nexec '"+gitPath+`' "$@"`)
-	f.t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	path = filepath.Join(f.base, "bin", "git")
+	f.writeScript(path, script+"\nexec '"+realGit+`' "$@"`)
+	return path
 }
 
 // logGit records the arguments of every git run from PATH.
 func logGit(f *fixture) (log string) {
 	f.t.Helper()
 	log = filepath.Join(f.base, "argv.log")
-	shadowGit(f, `printf '%s\n' "$*" >> '`+log+`'`)
+	shadowGitOnPath(f, `printf '%s\n' "$*" >> '`+log+`'`)
 	return log
 }
 
@@ -918,6 +975,7 @@ func TestTokenGoesToGitHubOnly(t *testing.T) {
 
 // Part of a token would slip past the scrubbing, so a line cut short is dropped.
 func TestCappedOutputEndsAtAWholeLine(t *testing.T) {
+	t.Parallel()
 	out := &capped{max: 20}
 	for _, part := range []string{"first line\n", "fake-push-", "token\n", "more\n"} {
 		if n, err := io.WriteString(out, part); n != len(part) || err != nil {
@@ -931,6 +989,7 @@ func TestCappedOutputEndsAtAWholeLine(t *testing.T) {
 }
 
 func TestClassifyLostReply(t *testing.T) {
+	t.Parallel()
 	tip := strings.Repeat("a", 40)
 	report := "To https://github.com/o/r.git\n" +
 		"!\t" + tip + ":" + branch + "\t[remote failure] (remote failed to report status)\n" +

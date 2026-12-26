@@ -94,6 +94,7 @@ func toVet(s relay.Snapshot, ref, commit string) relay.Range {
 func zeros(size int) string { return strings.Repeat("\x00", size) }
 
 func TestKind(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	v.work.Git(t, "tag", "-a", "-m", "release", "v1")
 	tag := v.work.Git(t, "rev-parse", "refs/tags/v1")
@@ -121,6 +122,7 @@ func TestKind(t *testing.T) {
 }
 
 func TestIsAncestor(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	child := v.commit(t, map[string]string{"f": "1"})
 	v.orphan(t, "other")
@@ -142,6 +144,7 @@ func TestIsAncestor(t *testing.T) {
 }
 
 func TestHasOctopus(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	var sides []string
 	for _, side := range []string{"a", "b"} {
@@ -179,6 +182,7 @@ func TestHasOctopus(t *testing.T) {
 }
 
 func TestTouches(t *testing.T) {
+	t.Parallel()
 	change := func(name string) func(*testing.T, vetting) string {
 		return func(t *testing.T, v vetting) string { return v.commit(t, map[string]string{name: "x"}) }
 	}
@@ -269,6 +273,7 @@ func TestTouches(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			v := newVetting(t)
 
 			tip := c.tip(t, v)
@@ -281,6 +286,7 @@ func TestTouches(t *testing.T) {
 }
 
 func TestBlobOver(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		file string
 		size int
@@ -298,6 +304,7 @@ func TestBlobOver(t *testing.T) {
 		"a backslash":                              {`a\b`, blobLimit + 1, `"a\\b"`},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			v := newVetting(t)
 
 			tip := v.commit(t, map[string]string{c.file: zeros(c.size)})
@@ -311,6 +318,7 @@ func TestBlobOver(t *testing.T) {
 
 // The files are as large as those GitHub takes from a Dolt store, and one byte more.
 func TestBlobOverAtTheDoltLimit(t *testing.T) {
+	t.Parallel()
 	const doltLimit = 100 << 20
 	for name, c := range map[string]struct {
 		size int
@@ -320,6 +328,7 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 		"one byte over":     {doltLimit + 1, "part"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			v := newVetting(t)
 
 			tip := v.commit(t, map[string]string{"manifest": "store", "part": zeros(c.size)})
@@ -337,6 +346,7 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 }
 
 func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	side := v.commit(t, map[string]string{"side": "s"})
 	v.checkout(t, v.base)
@@ -352,6 +362,7 @@ func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
 }
 
 func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	relaytest.Git(t, v.repo.Path(), "config", "log.showRoot", "false")
 	v.orphan(t, "other")
@@ -364,6 +375,7 @@ func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
 
 // A tag of a blob has no commit, so no path leads to it.
 func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
 	blob := v.work.Git(t, "rev-parse", "HEAD:big.bin")
@@ -379,6 +391,7 @@ func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 }
 
 func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	v.ref(t, "refs/relay/heads/main", v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)}))
 
@@ -390,10 +403,12 @@ func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
 }
 
 func TestRanges(t *testing.T) {
+	t.Parallel()
 	workflow := map[string]string{".github/x.yml": "x"}
 	clean := map[string]string{"f": "1"}
 
 	t.Run("a commit left on a local branch is vetted", func(t *testing.T) {
+		t.Parallel()
 		v := newVetting(t)
 		v.ref(t, workerBranch, v.commit(t, workflow))
 
@@ -403,6 +418,7 @@ func TestRanges(t *testing.T) {
 	})
 
 	t.Run("an upstream without refs vets the whole history", func(t *testing.T) {
+		t.Parallel()
 		v := newVetting(t)
 		relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/relay/heads/main")
 		v.ref(t, "refs/heads/main", v.commit(t, workflow))
@@ -413,6 +429,7 @@ func TestRanges(t *testing.T) {
 	})
 
 	t.Run("without an upstream every ref is excluded", func(t *testing.T) {
+		t.Parallel()
 		for _, ref := range []string{"refs/heads/x", "refs/tags/v1", doltData} {
 			v := newVetting(t)
 			v.ref(t, ref, v.commit(t, workflow))
@@ -424,6 +441,7 @@ func TestRanges(t *testing.T) {
 	})
 
 	t.Run("a Dolt ref's upstream content", func(t *testing.T) {
+		t.Parallel()
 		v := newVetting(t)
 		v.orphan(t, "store")
 		stored := v.commit(t, map[string]string{"manifest": "one", "table": zeros(blobLimit + 1)})
@@ -467,6 +485,7 @@ func TestCommitsSeeQuarantinedObjects(t *testing.T) {
 }
 
 func TestCommitsReportGitFailure(t *testing.T) {
+	t.Parallel()
 	v := newVetting(t)
 	commits, ctx := v.repo.Commits(), context.Background()
 	absentRange := toVet(mirrored, workerBranch, absentObject)
@@ -486,13 +505,13 @@ func TestCommitsReportGitFailure(t *testing.T) {
 	}
 
 	big := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
-	fakeGit(t, on("log", "exit 1"))
+	fakeGit(t, v.repo, on("log", "exit 1"))
 	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, big), blobLimit); err == nil {
 		t.Error("BlobOver: no error when log fails")
 	}
 
 	tip := v.commit(t, map[string]string{"f": "1"})
-	fakeGit(t, on("cat-file", "exit 1"))
+	fakeGit(t, v.repo, on("cat-file", "exit 1"))
 	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, tip), blobLimit); err == nil {
 		t.Error("BlobOver: no error when cat-file fails")
 	}

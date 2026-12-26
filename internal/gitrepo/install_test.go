@@ -63,6 +63,7 @@ func managedRefs(t *testing.T, r *Repo) map[string]string {
 }
 
 func TestFetchThenInstall(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/master")
@@ -126,6 +127,7 @@ func TestFetchThenInstall(t *testing.T) {
 // The Bash server's own records of the upstream have to be as it left them when
 // a repository goes back to it.
 func TestRefreshLeavesTheBashRecordsAlone(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
@@ -150,6 +152,7 @@ func TestRefreshLeavesTheBashRecordsAlone(t *testing.T) {
 }
 
 func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
@@ -181,6 +184,7 @@ func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
 }
 
 func TestInstallPointsHeadOnlyAtABranchOfTheView(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -205,6 +209,7 @@ func TestInstallPointsHeadOnlyAtABranchOfTheView(t *testing.T) {
 // The view shows agents/fix as fix, so a HEAD that followed the upstream would
 // leave clones with nothing to check out.
 func TestRefreshKeepsHeadWhenTheUpstreamsDefaultIsAWorkersBranch(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -222,6 +227,7 @@ func TestRefreshKeepsHeadWhenTheUpstreamsDefaultIsAWorkersBranch(t *testing.T) {
 }
 
 func TestFetchForgetsADefaultBranchTheUpstreamNoLongerNames(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -263,8 +269,10 @@ func symbolicRefsIn(t *testing.T, r *Repo) string {
 }
 
 func TestInstallRemovesASymbolicRefAndNotItsTarget(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"refs/heads/alias", "refs/tags/alias", "refs/dolt/alias"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			kept := symbolicRef(t, r, u, name)
@@ -282,8 +290,10 @@ func TestInstallRemovesASymbolicRefAndNotItsTarget(t *testing.T) {
 }
 
 func TestInstallReplacesASymbolicRefAndLeavesItsTarget(t *testing.T) {
+	t.Parallel()
 	for _, atTheTargetsCommit := range []bool{false, true} {
 		t.Run(fmt.Sprintf("view at the target's commit %v", atTheTargetsCommit), func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			kept := symbolicRef(t, r, u, "refs/heads/alias")
@@ -312,8 +322,10 @@ func TestInstallReplacesASymbolicRefAndLeavesItsTarget(t *testing.T) {
 // Git does not update a fetch's destination that is a symbolic ref, so one left
 // in place would keep showing what it pointed at.
 func TestFetchRemovesSymbolicRefsAndNotTheirTargets(t *testing.T) {
+	t.Parallel()
 	for name, listed := range map[string]bool{"refs/relay/heads/main": true, "refs/relay/heads/gone": false} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			main := u.work.Commit(t, "one", nil)

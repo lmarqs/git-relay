@@ -18,8 +18,10 @@ var spacedNames = []string{
 }
 
 func TestRefreshKeepsNamesThatHoldUnicodeSpaces(t *testing.T) {
+	t.Parallel()
 	for _, name := range spacedNames {
 		t.Run(strconv.QuoteToASCII(name), func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			commit := u.work.Commit(t, "one", nil)
@@ -75,8 +77,10 @@ func refreshInto(t *testing.T, r *Repo, want map[string]string) {
 }
 
 func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
+	t.Parallel()
 	for _, name := range spacedNames {
 		t.Run(strconv.QuoteToASCII(name), func(t *testing.T) {
+			t.Parallel()
 			v := newVetting(t)
 			setUpstreamURL(t, v.repo, "https://github.com/o/r")
 			// What the upstream holds under such a name is not vetted again.

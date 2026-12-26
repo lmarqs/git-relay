@@ -10,6 +10,7 @@ import (
 // The git user can point the daemon's git at any file the daemon may read, so
 // the daemon must not be able to read the App key's: systemd opens it instead.
 func TestUnitKeepsTheKeyFileFromTheDaemon(t *testing.T) {
+	t.Parallel()
 	unit, err := os.ReadFile("../../provision/git-relay-publisher.service")
 	if err != nil {
 		t.Fatal(err)

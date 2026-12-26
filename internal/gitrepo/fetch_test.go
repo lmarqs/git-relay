@@ -28,20 +28,16 @@ func fetch(t *testing.T, r *Repo) relay.Snapshot {
 	return s
 }
 
-// fakeGit puts first in PATH a git that runs the shell script and, unless that
-// exits, hands the call to the real Git.
-func fakeGit(t *testing.T, script string) {
+// fakeGit has r, and no other Repo, run in place of git a shell script that,
+// unless it exits, hands the call to the real Git.
+func fakeGit(t *testing.T, r *Repo, script string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	content := "#!/bin/sh\n" + script + "\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r.gitPath = filepath.Join(t.TempDir(), "git")
+	relaytest.WriteScript(t, r.gitPath, script+"\nexec '"+realGit+"' \"$@\"")
 }
 
 // on is a fakeGit script that runs commands for one subcommand alone.
@@ -57,6 +53,7 @@ func wantNoMark(t *testing.T, r *Repo) {
 }
 
 func TestSnapshotReadsTheLastFetch(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/master")
@@ -94,6 +91,7 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 }
 
 func TestFetchDropsDoltRefsThePolicyNoLongerOptsIn(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -110,6 +108,7 @@ func TestFetchDropsDoltRefsThePolicyNoLongerOptsIn(t *testing.T) {
 }
 
 func TestFetchWithoutUpstream(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 
@@ -124,6 +123,7 @@ func TestFetchWithoutUpstream(t *testing.T) {
 }
 
 func TestFetchEmptyUpstream(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	newUpstream(t, r)
 
@@ -138,6 +138,7 @@ func TestFetchEmptyUpstream(t *testing.T) {
 }
 
 func TestFetchFailureChangesNothing(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -163,6 +164,7 @@ func TestFetchFailureChangesNothing(t *testing.T) {
 }
 
 func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
@@ -172,7 +174,7 @@ func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
 	}
 	refs := managedRefs(t, r)
 	u.push(t, ":refs/heads/dev")
-	fakeGit(t, on("fetch", "exit 128"))
+	fakeGit(t, r, on("fetch", "exit 128"))
 
 	_, err := relay.Refresh(context.Background(), r.Mirror(anonymous))
 
@@ -188,6 +190,7 @@ func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
 }
 
 func TestFetchTimesOut(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	if r.fetchTimeout != 30*time.Second {
 		t.Fatalf("fetchTimeout = %v, want 30s", r.fetchTimeout)
@@ -195,7 +198,7 @@ func TestFetchTimesOut(t *testing.T) {
 	newUpstream(t, r)
 	r.fetchTimeout = time.Second
 	// The trailing command keeps the shell from replacing itself with sleep.
-	fakeGit(t, on("ls-remote", "sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", "sleep 60; exit 1"))
 
 	start := time.Now()
 	_, err := r.Mirror(anonymous).Fetch(context.Background())
@@ -212,6 +215,7 @@ func TestFetchTimesOut(t *testing.T) {
 // configuration before it, dropping stale refs or keeping the default branch
 // during, or the snapshot after.
 func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
+	t.Parallel()
 	for step, fake := range map[string]func(stall, dir string) string{
 		"first config read": func(stall, _ string) string { return on("config", stall) },
 		"stale refs":        func(stall, _ string) string { return on("for-each-ref", stall) },
@@ -223,13 +227,14 @@ func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
 		},
 	} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			u := newUpstream(t, r)
 			u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
 			r.fetchTimeout = time.Second
 			dir := t.TempDir()
 			stalled := filepath.Join(dir, "stalled")
-			fakeGit(t, fake(": > '"+stalled+"'; sleep 5; exit 128", dir))
+			fakeGit(t, r, fake(": > '"+stalled+"'; sleep 5; exit 128", dir))
 
 			_, err := r.Mirror(anonymous).Fetch(context.Background())
 
@@ -240,7 +245,7 @@ func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
 				t.Fatalf("the time ran out before the %s: %v", step, err)
 			}
 			calls := filepath.Join(dir, "calls")
-			fakeGit(t, "printf '%s\\n' \"$*\" >> '"+calls+"'")
+			fakeGit(t, r, "printf '%s\\n' \"$*\" >> '"+calls+"'")
 			if _, err := r.Mirror(anonymous).Fetch(context.Background()); !errors.Is(err, relay.ErrUnreachable) {
 				t.Errorf("next fetch: error = %v, want ErrUnreachable", err)
 			}
@@ -252,10 +257,11 @@ func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
 }
 
 func TestFetchCancelledRecordsNoOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	newUpstream(t, r)
 	started := filepath.Join(t.TempDir(), "started")
-	fakeGit(t, on("ls-remote", ": > '"+started+"'; sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", ": > '"+started+"'; sleep 60; exit 1"))
 
 	_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
 
@@ -266,10 +272,11 @@ func TestFetchCancelledRecordsNoOutage(t *testing.T) {
 }
 
 func TestRecentOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	log := filepath.Join(t.TempDir(), "calls")
-	fakeGit(t, "printf '%s\\n' \"$*\" >> '"+log+"'")
+	fakeGit(t, r, "printf '%s\\n' \"$*\" >> '"+log+"'")
 	mirror := r.Mirror(anonymous)
 	ctx := context.Background()
 	calls := func() int { return strings.Count(readFile(t, log), "\n") }
@@ -314,6 +321,7 @@ func TestRecentOutage(t *testing.T) {
 
 // A clock set back leaves the mark in the future, where it would never age.
 func TestOutageMarkedInTheFutureIsNotRecent(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	newUpstream(t, r)
 	if err := r.MarkOutage(time.Now().Add(time.Hour)); err != nil {
@@ -344,7 +352,7 @@ func TestTokenStaysHidden(t *testing.T) {
 			}
 			dir := t.TempDir()
 			args, seen := filepath.Join(dir, "args"), filepath.Join(dir, "token")
-			fakeGit(t, on("ls-remote", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
+			fakeGit(t, r, on("ls-remote", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
 				"printf '%s' \"$GIT_RELAY_TOKEN\" > '"+seen+"'\n"+
 				"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
 				"exit 128"))
@@ -384,12 +392,13 @@ func TestTokenStaysHidden(t *testing.T) {
 }
 
 func TestTheFetchGetsTheTokenToo(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	setUpstreamURL(t, r, "https://github.com/o/r")
 	dir := t.TempDir()
 	args, seen := filepath.Join(dir, "args"), filepath.Join(dir, "token")
 	// ls-remote answers as an empty upstream, so that no test reaches GitHub.
-	fakeGit(t, on("ls-remote", "exit 0")+"\n"+on("fetch", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
+	fakeGit(t, r, on("ls-remote", "exit 0")+"\n"+on("fetch", "printf '%s\\n' \"$*\" > '"+args+"'\n"+
 		"printf '%s' \"$GIT_RELAY_TOKEN\" > '"+seen+"'\n"+
 		"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
 		"exit 128"))
@@ -418,7 +427,7 @@ func fetchWithToken(t *testing.T, ctx context.Context, r *Repo, token Token) err
 	t.Helper()
 	setUpstreamURL(t, r, "https://github.com/o/r")
 	ran := filepath.Join(t.TempDir(), "ran")
-	fakeGit(t, on("ls-remote", ": > '"+ran+"'; exit 1"))
+	fakeGit(t, r, on("ls-remote", ": > '"+ran+"'; exit 1"))
 
 	_, err := r.Mirror(token).Fetch(ctx)
 
@@ -446,6 +455,7 @@ func wantNextFetchAsks(t *testing.T, r *Repo, want bool) {
 }
 
 func TestTokenSourceThatCannotReachTheUpstreamRecordsAnOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	failure := fmt.Errorf("GitHub's API: %w", relay.ErrUnreachable)
 
@@ -469,6 +479,7 @@ func untilEnded(ctx context.Context, _ string) (string, error) {
 }
 
 func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.fetchTimeout = 100 * time.Millisecond
 
@@ -481,6 +492,7 @@ func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
 }
 
 func TestCallerCancellingDuringTheTokenRecordsNoOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -498,6 +510,7 @@ func TestCallerCancellingDuringTheTokenRecordsNoOutage(t *testing.T) {
 }
 
 func TestOtherTokenErrorRecordsNoOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	failure := errors.New("no token today")
 
@@ -512,9 +525,10 @@ func TestOtherTokenErrorRecordsNoOutage(t *testing.T) {
 
 // A caller's deadline is a limit on the fetch, not a caller that went away.
 func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	newUpstream(t, r)
-	fakeGit(t, on("ls-remote", "sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", "sleep 60; exit 1"))
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 

@@ -53,6 +53,7 @@ func TestGitEnvironment(t *testing.T) {
 }
 
 func TestGitErrorNamesTheSubcommandAndStderr(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 
 	_, err := r.git(context.Background(), "rev-parse", "--verify", "refs/heads/absent")
@@ -74,6 +75,7 @@ func TestGitErrorNamesTheSubcommandAndStderr(t *testing.T) {
 }
 
 func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	// The trailing command keeps the shell from replacing itself with sleep.
 	relaytest.Git(t, r.Path(), "config", "alias.hang", "!sleep 30; :")
@@ -93,6 +95,7 @@ func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
 }
 
 func TestGitErrorNamesTheSubcommandAfterItsSettings(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 
 	_, err := r.git(context.Background(), "-c", "a.b=c", "-c", "d.e=f", "rev-parse", "--verify", "refs/heads/absent")
@@ -103,8 +106,10 @@ func TestGitErrorNamesTheSubcommandAfterItsSettings(t *testing.T) {
 }
 
 func TestGitKillsWhatKeepsItsOutputOpen(t *testing.T) {
+	t.Parallel()
 	for name, exit := range map[string]int{"after success": 0, "after failure": 3} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r := newRepo(t)
 			survived := filepath.Join(t.TempDir(), "survived")
 			alias := fmt.Sprintf("!(sleep 1; : > '%s') & exit %d", survived, exit)
@@ -142,12 +147,13 @@ func cancelOnce(t *testing.T, file string) context.Context {
 }
 
 func TestGitAsksItsProcessGroupToStopAndGivesItTime(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	dir := t.TempDir()
 	started, leader, helper := filepath.Join(dir, "started"), filepath.Join(dir, "leader"), filepath.Join(dir, "helper")
 	// The shells wait for their sleeps, so that a signal runs their traps at once.
 	// The helper holds no output open and is slower to leave than Git.
-	fakeGit(t, "trap \": > '"+leader+"'; exit 1\" TERM\n"+
+	fakeGit(t, r, "trap \": > '"+leader+"'; exit 1\" TERM\n"+
 		"(trap \"sleep 0.5; : > '"+helper+"'; exit 1\" TERM; : > '"+started+"'; sleep 30 & wait) >/dev/null 2>&1 &\n"+
 		"wait\nexit 1")
 
@@ -164,10 +170,11 @@ func TestGitAsksItsProcessGroupToStopAndGivesItTime(t *testing.T) {
 }
 
 func TestGitKillsAGrandchildThatIgnoresTheRequestToStop(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	dir := t.TempDir()
 	started, survived := filepath.Join(dir, "started"), filepath.Join(dir, "survived")
-	fakeGit(t, "(trap '' TERM; : > '"+started+"'; sleep 3; : > '"+survived+"') &\nwait\nexit 1")
+	fakeGit(t, r, "(trap '' TERM; : > '"+started+"'; sleep 3; : > '"+survived+"') &\nwait\nexit 1")
 
 	start := time.Now()
 	_, err := r.git(cancelOnce(t, started), "version")

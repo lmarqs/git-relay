@@ -23,11 +23,13 @@ func TestGitDoesNotInheritStandardInput(t *testing.T) {
 		// Made before the stand-in, which would read the fixture's input too.
 		tip := f.quarantined("tip", base)
 		// cat-file's standard input is the daemon's pipe, which it must keep.
-		shadowGit(f, `case "$*" in *cat-file*) ;; *) echo "ran $*" >> '`+log+`'; cat >> '`+log+`' ;; esac`)
+		shadowGitOnPath(f, `case "$*" in *cat-file*) ;; *) echo "ran $*" >> '`+log+`'; cat >> '`+log+`' ;; esac`)
 
 		wantResult(t, f.publish(relay.Publication{Ref: branch, Old: base, New: tip}), relay.Refused)
 		return
 	}
+	// Not before the branch above, whose stand-in is on PATH.
+	t.Parallel()
 	dir := t.TempDir()
 	key, log := filepath.Join(dir, "key"), filepath.Join(dir, "log")
 	if err := os.WriteFile(key, []byte(marker+"\n"), 0o600); err != nil {

@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,7 +32,8 @@ type gitCommand struct {
 // command prepares a Git call on the repo. args are any -c settings, then the
 // subcommand, the only argument an error names.
 func (r *Repo) command(ctx context.Context, args ...string) *gitCommand {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir=" + r.dir, "--no-replace-objects"}, args...)...)
+	full := append([]string{"--git-dir=" + r.dir, "--no-replace-objects"}, args...)
+	cmd := exec.CommandContext(ctx, cmp.Or(r.gitPath, "git"), full...)
 	cmd.Env = gitEnvironment()
 	// Git starts helpers of its own: stopping only Git would leave them running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
