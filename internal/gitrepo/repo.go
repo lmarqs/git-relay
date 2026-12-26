@@ -179,9 +179,10 @@ func (r *Repo) refs(ctx context.Context, prefixes ...string) (map[string]refValu
 	}
 	refs := map[string]refValue{}
 	for _, line := range strings.Split(out, "\n") {
-		// Ref names hold no spaces, and only a symbolic ref has a third field.
-		if fields := strings.Fields(line); len(fields) >= 2 {
-			refs[fields[0]] = refValue{object: fields[1], symbolic: len(fields) > 2}
+		// Split on the format's own spaces: a name holds none, but may hold what
+		// Unicode counts as one. The third field is empty unless the ref is symbolic.
+		if fields := strings.Split(line, " "); len(fields) == 3 {
+			refs[fields[0]] = refValue{object: fields[1], symbolic: fields[2] != ""}
 		}
 	}
 	return refs, nil

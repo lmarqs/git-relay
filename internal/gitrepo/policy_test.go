@@ -18,7 +18,9 @@ func policyPath(r *Repo) string { return filepath.Join(r.Path(), "publish-policy
 // publishRefs reads every value, the ones doltPolicy leaves out included.
 func publishRefs(t *testing.T, r *Repo) []string {
 	t.Helper()
-	return strings.Fields(relaytest.Git(t, r.Path(), "config", "--file", policyPath(r), "--get-all", "worker.publishRef"))
+	out := relaytest.Git(t, r.Path(), "config", "--file", policyPath(r), "-z", "--get-all", "worker.publishRef")
+	// Each value ends in a NUL.
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 }
 
 func editPolicy(t *testing.T, r *Repo, add, remove []string) {

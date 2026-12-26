@@ -33,7 +33,8 @@ func Isolate(t testing.TB) {
 	}
 }
 
-// Git runs git in dir and returns its trimmed output.
+// Git runs git in dir and returns its output without the trailing newlines. A ref
+// name may end in what strings.TrimSpace takes for a blank.
 func Git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -46,7 +47,7 @@ func Git(t testing.TB, dir string, args ...string) string {
 		}
 		t.Fatalf("git %q in %q: %v: %s", args, dir, err, stderr)
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimRight(string(out), "\n")
 }
 
 // NewBare creates a bare repository at path and returns path.
