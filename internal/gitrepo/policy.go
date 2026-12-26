@@ -139,8 +139,16 @@ func copyToTemporary(path string) (string, error) {
 
 // doltPolicy returns the patterns that opt Dolt refs in.
 func (r *Repo) doltPolicy(ctx context.Context) ([]string, error) {
-	out, err := r.git(ctx, "config", "--file", filepath.Join(r.dir, policyFile), "-z", "--get-all", policyKey)
-	// A repo without a policy, or with an empty one, opts nothing in.
+	policy := filepath.Join(r.dir, policyFile)
+	// git config answers "no" to a file it cannot read, and a refresh deletes the
+	// Dolt refs that nothing opts in: only a missing policy may read as empty.
+	if _, err := os.ReadFile(policy); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	out, err := r.git(ctx, "config", "--file", policy, "-z", "--get-all", policyKey)
+	// An empty policy opts nothing in either.
 	if saidNo(err) {
 		return nil, nil
 	}

@@ -167,3 +167,20 @@ func TestDoltPolicy(t *testing.T) {
 		t.Error("no error for a malformed policy")
 	}
 }
+
+// git config answers "no" to a file it cannot read, as to an absent value. A
+// directory cannot be read even by root.
+func TestUnreadablePolicyIsAnError(t *testing.T) {
+	r := newRepo(t)
+	if err := os.Mkdir(policyPath(r), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := r.doltPolicy(context.Background()); err == nil {
+		t.Errorf("doltPolicy = %q, want an error", got)
+	}
+	if err := r.EditPolicy([]string{"refs/dolt/data"}, nil); err == nil {
+		t.Error("EditPolicy: no error")
+	}
+	assertNoTemporaryPolicy(t, r)
+}
