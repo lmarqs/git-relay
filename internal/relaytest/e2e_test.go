@@ -1725,6 +1725,13 @@ func TestRequestsHoldTheSettingsLock(t *testing.T) {
 	for name, start := range map[string]request{
 		"a fetch handed to git-shell":         handedTo("GIT_SHELL", "git-upload-pack 'o/r.git'"),
 		"a request handed to the Bash server": handedTo("GIT_SERVE_BASH", "git-upload-pack 'o/other.git'"),
+		// Closing what it inherited on a descriptor it uses must not let go.
+		"a Bash server that reuses the single-digit descriptors": func(s *server) (*exec.Cmd, string, string) {
+			pause, began, release := s.pausing()
+			relaytest.WriteScript(s.t, s.path("next"), "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-\n"+pause)
+			cmd, _, _ := s.serveCommand("git-upload-pack 'o/other.git'", "GIT_SERVE_BASH="+s.path("next"))
+			return cmd, began, release
+		},
 		"a push in the hook": func(s *server) (*exec.Cmd, string, string) {
 			c := s.clone("worker-1")
 			c.commit("work", "work\n")

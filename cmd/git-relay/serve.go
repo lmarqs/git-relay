@@ -122,9 +122,10 @@ func handOver(ctx context.Context, held *os.File, replace func() error) int {
 	}
 	if held != nil {
 		// The duplicate, unlike held's own descriptor, outlives exec. It is made
-		// this late so that the refresh's auto gc, detached, does not hold the lock.
-		if _, err := syscall.Dup(int(held.Fd())); err != nil {
-			say("git-serve: pass on %s: %v", held.Name(), err)
+		// this late so that the refresh's auto gc, detached, does not hold the lock,
+		// and above the descriptors a shell script redirects, which would close it.
+		if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, held.Fd(), syscall.F_DUPFD, 10); errno != 0 {
+			say("git-serve: pass on %s: %v", held.Name(), errno)
 			return 1
 		}
 	}
