@@ -159,10 +159,7 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 		if held(ref, object) {
 			continue
 		}
-		target, there, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
-		if err != nil {
-			return nil, err
-		}
+		target, there := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
 		if !there {
 			legacy[target] = refValue{object: object}
 			fmt.Fprintf(&changes, "create %s %s\n", target, object)
@@ -179,16 +176,22 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 
 // legacyName is the ref under refs/legacy that is to keep object, which
 // refs/<name> holds, and whether it already does.
-func legacyName(legacy map[string]refValue, name, object string) (target string, held bool, err error) {
-	for _, target := range []string{legacyPrefix + name, legacyPrefix + object + "/" + name} {
+func legacyName(legacy map[string]refValue, name, object string) (target string, held bool) {
+	target = legacyPrefix + name
+	// Each ref under refs/legacy takes few of these names, so one is left.
+	for n := 1; ; n++ {
 		if legacy[target].object == object {
-			return target, true, nil
+			return target, true
 		}
 		if free(legacy, target) {
-			return target, false, nil
+			return target, false
 		}
+		dir := object
+		if n > 1 {
+			dir = fmt.Sprintf("%s-%d", object, n)
+		}
+		target = legacyPrefix + dir + "/" + name
 	}
-	return "", false, fmt.Errorf("cannot keep refs/%s at %s: its names under refs/legacy are taken", name, object)
 }
 
 // free reports whether Git can create target beside refs.

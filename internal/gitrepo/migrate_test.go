@@ -707,6 +707,47 @@ func TestSwitchOffRebuildsThePublisherRecords(t *testing.T) {
 	}
 }
 
+// Three lives of a name, the last one a branch below it.
+func TestSwitchFindsAFreeNameUnderLegacy(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+	s.u.push(t, main+":refs/heads/main")
+	s.sync()
+	first := s.commit(main, "first", map[string]string{"a": "2"})
+	second := s.commit(main, "second", map[string]string{"a": "3"})
+	s.put("refs/heads/topic", first)
+	s.switchOn()
+	s.switchOff()
+	s.put("refs/heads/topic", second)
+	s.switchOn()
+	s.switchOff()
+	s.put("refs/heads/topic/sub", second)
+
+	s.switchOn()
+
+	want := map[string]string{
+		"refs/legacy/heads/topic":                      first,
+		"refs/legacy/" + second + "/heads/topic":       second,
+		"refs/legacy/" + second + "-2/heads/topic/sub": second,
+	}
+	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, want) {
+		t.Errorf("refs/legacy = %v, want %v", got, want)
+	}
+
+	// The same once more finds the copy it made.
+	s.switchOff()
+	s.put("refs/heads/topic/sub", second)
+	reported := s.switchOn()
+
+	if got, want := reported["refs/heads/topic/sub"], "refs/legacy/"+second+"-2/heads/topic/sub"; got != want {
+		t.Errorf("SwitchOn reports %q, want %q", got, want)
+	}
+	if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, want) {
+		t.Errorf("after the same again refs/legacy = %v, want %v", got, want)
+	}
+}
+
 func TestSwitchOnNeedsUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
