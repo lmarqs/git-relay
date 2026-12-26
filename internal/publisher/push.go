@@ -70,6 +70,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		return refused(err.Error())
 	}
 	env := append(cleanEnv(p.gitDir), "GIT_DIR="+p.gitDir)
+	var views []string
 	for _, borrowed := range []struct{ variable, dir string }{
 		{"GIT_OBJECT_DIRECTORY", quarantine},
 		{"GIT_ALTERNATE_OBJECT_DIRECTORIES", objects},
@@ -79,6 +80,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 			return relay.Outcome{Result: relay.Unreachable, Detail: err.Error()}
 		}
 		defer os.RemoveAll(view)
+		views = append(views, filepath.Base(view))
 		env = append(env, borrowed.variable+"="+view)
 	}
 
@@ -103,7 +105,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		protocols = p.protocols
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
-	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs}
+	u := upload{url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views}
 	return u.push(ctx)
 }
 
@@ -235,6 +237,7 @@ type upload struct {
 	env   []string
 	token string
 	pubs  []relay.Publication
+	views []string // names of the directories that show git the pushed objects
 }
 
 // git runs git against the upstream, with the token on offer to github.com only.
@@ -350,14 +353,15 @@ func (u upload) compare(ctx context.Context) relay.Result {
 	return result
 }
 
-// detail is what git said, on one line and without the token. With
-// upstreamOnly it keeps what the upstream said and drops git's own messages,
-// which can quote files.
+// detail is what git said, on one line and without the token. It drops what git
+// said of a borrowed file: the git user may have linked it to any file, and git
+// prints the version it reads there. With upstreamOnly it keeps what the
+// upstream said and drops git's own messages.
 func (u upload) detail(stderr, stdout string, upstreamOnly bool) string {
 	var kept []string
 	keep := func(output string, fromUpstream func(string) bool) {
 		for _, line := range strings.Split(output, "\n") {
-			if upstreamOnly && !fromUpstream(line) {
+			if upstreamOnly && !fromUpstream(line) || u.namesBorrowed(line) {
 				continue
 			}
 			line = strings.TrimSpace(strings.ReplaceAll(line, "\t", " "))
@@ -377,6 +381,10 @@ func (u upload) detail(stderr, stdout string, upstreamOnly bool) string {
 		text = strings.ReplaceAll(text, u.token, "***")
 	}
 	return text
+}
+
+func (u upload) namesBorrowed(line string) bool {
+	return slices.ContainsFunc(u.views, func(view string) bool { return strings.Contains(line, view) })
 }
 
 // cleanEnv is the environment of git, built from nothing so that no one's
