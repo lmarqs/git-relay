@@ -18,7 +18,8 @@ import (
 	"github.com/lmarqs/worker/internal/sshcmd"
 )
 
-const lockWait = 150 * time.Second
+// lockWait is a variable so that a test need not wait that long.
+var lockWait = 150 * time.Second
 
 // plainName is a repository path serve reads by itself: any other goes to
 // git-shell, which judges it.
@@ -218,6 +219,10 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, err
 		return nil, err
 	}
 	if err := lock(ctx, file); err != nil {
+		// Once ctx has ended, lock's goroutine may still be using the file.
+		if ctx.Err() == nil {
+			file.Close()
+		}
 		return nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
@@ -239,7 +244,7 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, err
 // comes later.
 func lock(ctx context.Context, file *os.File) error {
 	locked := make(chan error, 1)
-	go func() { locked <- gitrepo.Lock(file, lockWait) }()
+	go func(wait time.Duration) { locked <- gitrepo.Lock(file, wait) }(lockWait)
 	select {
 	case err := <-locked:
 		return err
