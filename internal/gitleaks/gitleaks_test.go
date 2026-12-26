@@ -166,6 +166,20 @@ func TestScanFindsASecretOnlyAMergeResolutionAdds(t *testing.T) {
 	}
 }
 
+func TestScanTakesARelativeRepoPath(t *testing.T) {
+	s := newFixture(t)
+	logged(t)
+	bin := fake(t, findsSecrets)
+	leak := s.commit(t, map[string]string{"s.txt": "FAKESECRET"})
+	t.Chdir(filepath.Dir(s.repo))
+
+	got := scan(t, bin, filepath.Base(s.repo), branchRange(leak))
+
+	if !reflect.DeepEqual(got, oneLeak) {
+		t.Errorf("findings = %+v, want %+v", got, oneLeak)
+	}
+}
+
 func TestScanSeesQuarantinedObjects(t *testing.T) {
 	s := newFixture(t)
 	logged(t)

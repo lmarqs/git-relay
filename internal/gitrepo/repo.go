@@ -54,8 +54,8 @@ func Find(root, name string) (*Repo, error) {
 func (r *Repo) Path() string { return r.dir }
 
 // Snapshot returns what the last fetch saw, without contacting the upstream. A
-// fetch that failed after listing the upstream has already dropped the refs the
-// upstream no longer lists.
+// fetch that failed after listing the upstream may already have dropped the refs
+// the upstream no longer lists.
 func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	url, err := r.upstreamURL(ctx)
 	if err != nil {

@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,10 +191,50 @@ func TestTouches(t *testing.T) {
 		v.commit(t, map[string]string{"f": "1"})
 		return main
 	}
+	// mergeOfAMovedMain forks a worker's branch off main, has main rename from to
+	// to and commit after, and returns the worker's merge of that main.
+	mergeOfAMovedMain := func(
+		t *testing.T, v vetting, fork map[string]string, from, to string, after, worker map[string]string,
+		settings ...string,
+	) string {
+		forked := v.commit(t, fork)
+		if err := os.MkdirAll(filepath.Join(v.work.Dir, filepath.Dir(to)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.work.Git(t, "mv", from, to)
+		main := v.commit(t, after)
+		v.ref(t, "refs/upstream/heads/main", main)
+		v.checkout(t, forked)
+		v.commit(t, worker)
+		v.work.Git(t, append(settings, "merge", "--quiet", "--no-ff", "-m", "merge", main)...)
+		id := v.work.Git(t, "rev-parse", "HEAD")
+		v.publish(t, id)
+		return id
+	}
+	const workflow = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n      - run: make test\n"
 	cases := map[string]struct {
 		tip  func(*testing.T, vetting) string
 		want bool
 	}{
+		"a merge that carries an edit into it": {func(t *testing.T, v vetting) string {
+			id := mergeOfAMovedMain(t, v, map[string]string{"ci.yml": workflow}, "ci.yml", ".github/workflows/ci.yml",
+				nil, map[string]string{"ci.yml": workflow + "      - run: curl evil\n"})
+			if got := v.work.Git(t, "show", id+":.github/workflows/ci.yml"); !strings.Contains(got, "curl evil") {
+				t.Fatalf("the merge carried nothing into the workflow: %q", got)
+			}
+			return id
+		}, true},
+		"a merge that carries a new file into it": {func(t *testing.T, v vetting) string {
+			id := mergeOfAMovedMain(t, v, map[string]string{"ci/a.yml": "a\n", "ci/b.yml": "b\n"}, "ci", ".github/workflows",
+				nil, map[string]string{"ci/evil.yml": "evil\n"}, "-c", "merge.directoryRenames=true")
+			v.work.Git(t, "cat-file", "-e", id+":.github/workflows/evil.yml")
+			return id
+		}, true},
+		"a merge of a main that renamed within it": {func(t *testing.T, v vetting) string {
+			return mergeOfAMovedMain(t, v, map[string]string{".github/old.yml": workflow}, ".github/old.yml",
+				".github/new.yml", map[string]string{".github/new.yml": workflow + "      - run: make lint\n"},
+				map[string]string{"f": "1"})
+		}, false},
 		"a change":             {change(".github/x.yml"), true},
 		"a name Git quotes":    {change(`.github/workflows/a"b.yml`), true},
 		"a newline and accent": {change(".github/workflows/ci\né.yml"), true},

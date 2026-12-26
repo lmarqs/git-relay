@@ -50,7 +50,12 @@ func (c commits) Touches(ctx context.Context, r relay.Range, dir string) (bool, 
 	// remerge shows a merge only where it differs from a clean one; -z keeps
 	// names Git would otherwise quote.
 	args := []string{
-		"-c", "log.showRoot=true", "log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=remerge",
+		"-c", "log.showRoot=true",
+		// A security rule: with rename detection the clean merge carries an edit
+		// or a new file of an old path into a directory the upstream moved it to,
+		// so a worker could change dir with no commit or resolution that names it.
+		"-c", "merge.renames=false",
+		"log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=remerge",
 	}
 	out, err := c.repo.git(ctx, append(args, revisions(r)...)...)
 	if err != nil {

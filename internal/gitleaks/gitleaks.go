@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +26,7 @@ const (
 	leaksExit = 3
 )
 
-// Scanner returns a relay.Scan that runs bin in the bare repository at repoPath,
-// an absolute path.
+// Scanner returns a relay.Scan that runs bin in the bare repository at repoPath.
 func Scanner(bin, repoPath string) relay.Scan { return scanner(bin, repoPath, scanLimit) }
 
 func scanner(bin, repoPath string, limit time.Duration) relay.Scan {
@@ -34,14 +34,20 @@ func scanner(bin, repoPath string, limit time.Duration) relay.Scan {
 		if _, err := exec.LookPath(bin); err != nil {
 			return relay.Findings{}, fmt.Errorf("%s is missing", bin)
 		}
+		// A relative path would be applied twice: as the directory, then as
+		// GIT_DIR inside it.
+		dir, err := filepath.Abs(repoPath)
+		if err != nil {
+			return relay.Findings{}, err
+		}
 		ctx, cancel := context.WithTimeout(caller, limit)
 		defer cancel()
 
-		cmd := command(ctx, bin, repoPath, r)
+		cmd := command(ctx, bin, dir, r)
 		var stdout, stderr strings.Builder
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
-		err := cmd.Run()
+		err = cmd.Run()
 		if err == nil {
 			return relay.Findings{}, nil
 		}
