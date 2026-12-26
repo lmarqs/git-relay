@@ -55,11 +55,16 @@ func (r *Repo) Relayed(ctx context.Context) (bool, error) {
 
 // Kept is a ref the upstream lacks, and the ref under refs/legacy that keeps
 // what it holds.
-type Kept struct{ Ref, Legacy string }
+type Kept struct {
+	Ref, Legacy string
+	before      bool // Legacy held it already
+}
 
 // SwitchOn hands the repository to git-relay. Where it has an upstream, it keeps
 // under refs/legacy, and returns, what a refresh or SwitchOff would delete and
-// the upstream lacks. It hands nothing over when the upstream cannot be read.
+// the upstream lacks. On a switched repository it does so again, for what an older
+// server has put there since, and returns what it has copied now. It hands nothing
+// over when the upstream cannot be read.
 func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	lock, err := r.locked(ctx)
 	if err != nil {
@@ -67,8 +72,8 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	}
 	defer lock.Close()
 
-	// A switched repository's refs are the upstream's: nothing to keep.
-	if on, err := r.Relayed(ctx); err != nil || on {
+	switched, err := r.Relayed(ctx)
+	if err != nil {
 		return nil, err
 	}
 	url, err := r.upstreamURL(ctx)
@@ -77,9 +82,16 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	}
 	var kept []Kept
 	if url != "" {
-		if kept, err = r.keepBeforeMirroring(ctx, t); err != nil {
+		keep := r.keepBeforeMirroring
+		if switched {
+			keep = r.keepAgain
+		}
+		if kept, err = keep(ctx, t); err != nil {
 			return nil, err
 		}
+	}
+	if switched {
+		return kept, nil
 	}
 	return kept, r.config(ctx, "--replace-all", relayedKey, "true")
 }
@@ -95,13 +107,40 @@ func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error)
 		return nil, err
 	}
 	// Before the first refresh, which deletes what the upstream lacks.
-	unpublished, err := r.keep(ctx, upstream.Holds, "refs/heads", "refs/tags", "refs/dolt", queuePrefix)
+	unpublished, err := r.keepUnpublished(ctx, upstream.Holds)
 	return append(taken, unpublished...), err
 }
 
+// keepAgain keeps what a switched repository holds that the upstream neither has
+// now nor had when git-relay last fetched it, then refreshes, so that the refs and
+// that record agree the next time.
+func (r *Repo) keepAgain(ctx context.Context, t Token) ([]Kept, error) {
+	mirrored, err := r.Snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	upstream, err := r.Mirror(t).Fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	kept, err := r.keepUnpublished(ctx, func(ref, object string) bool {
+		return mirrored.Holds(ref, object) || upstream.Holds(ref, object)
+	})
+	if err != nil {
+		return nil, err
+	}
+	kept = slices.DeleteFunc(kept, func(k Kept) bool { return k.before })
+	return kept, r.Install(ctx, relay.ViewOf(upstream))
+}
+
+// keepUnpublished keeps what the Bash server has that held does not report.
+func (r *Repo) keepUnpublished(ctx context.Context, held func(ref, object string) bool) ([]Kept, error) {
+	return r.keep(ctx, held, "refs/heads", "refs/tags", "refs/dolt", queuePrefix)
+}
+
 // keep copies under refs/legacy every ref of namespaces that held does not report,
-// over no ref. In the same transaction it removes a ref named as one of
-// namespaces is.
+// over no ref. In the same transaction it takes from the publisher's queue what
+// held does report, and removes a ref named as one of namespaces is.
 func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, namespaces ...string) ([]Kept, error) {
 	local, err := r.refs(ctx, namespaces...)
 	if err != nil {
@@ -117,6 +156,11 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 	for _, ref := range slices.Sorted(maps.Keys(local)) {
 		object := local[ref].object
 		if held(ref, object) {
+			// The Bash publisher leaves what it has published queued, which would
+			// pass for unpublished once the upstream moves on.
+			if strings.HasPrefix(ref, queuePrefix) {
+				fmt.Fprintf(&changes, "delete %s %s\n", ref, object)
+			}
 			continue
 		}
 		target, there, err := legacyName(legacy, strings.TrimPrefix(ref, "refs/"), object)
@@ -132,7 +176,7 @@ func (r *Repo) keep(ctx context.Context, held func(ref, object string) bool, nam
 		if slices.Contains(namespaces, ref) {
 			fmt.Fprintf(&changes, "delete %s %s\n", ref, object)
 		}
-		kept = append(kept, Kept{Ref: ref, Legacy: target})
+		kept = append(kept, Kept{Ref: ref, Legacy: target, before: there})
 	}
 	return kept, r.updateRefs(ctx, changes.String())
 }

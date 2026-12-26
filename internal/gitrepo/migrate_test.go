@@ -429,6 +429,89 @@ func TestSwitchOffRetiresThePublishQueue(t *testing.T) {
 	}
 }
 
+// What the README has the operator do once an older checkout has been installed
+// over a switched repository, which its server then serves as its own.
+func TestSwitchOnAgainKeepsWhatAnOlderServerTook(t *testing.T) {
+	t.Parallel()
+	for name, fetched := range map[string]bool{"at once": false, "after a client has fetched": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			s.u.push(t, main+":refs/heads/main")
+			s.sync()
+			s.switchOn()
+			s.refresh()
+
+			// The older server ignores relay.enabled: a worker's push is queued, and
+			// not yet published.
+			relaytest.Git(t, s.r.Path(), "config", "--unset", "relay.enabled")
+			pending := s.commit(main, "pending", map[string]string{"a": "2"})
+			if out, err := s.push("worker-1", pending+":refs/heads/work"); err != nil {
+				t.Fatalf("push: %v: %s", err, out)
+			}
+			relaytest.Git(t, s.r.Path(), "config", "relay.enabled", "true")
+
+			aside := filepath.Join(t.TempDir(), "app.git")
+			if out, err := exec.Command("cp", "-a", s.r.Path(), aside).CombinedOutput(); err != nil {
+				t.Fatalf("copy: %v: %s", err, out)
+			}
+			if fetched {
+				s.refresh()
+			}
+			s.switchOn()
+
+			s.wantSwitched()
+			relaytest.Git(t, aside, "cat-file", "-e", pending+"^{commit}")
+			s.wantKept("refs/legacy/vetted/heads/work", pending)
+			if !fetched {
+				s.wantKept("refs/legacy/heads/work", pending)
+			}
+			s.switchOff()
+			s.wantKept("refs/legacy/vetted/heads/work", pending)
+		})
+	}
+}
+
+// Switching on again copies nothing of what the upstream had, whatever it has
+// done since.
+func TestSwitchOnAgainCopiesNothingNew(t *testing.T) {
+	t.Parallel()
+	for name, fetched := range map[string]bool{"with no fetch in between": false, "with a fetch in between": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			main := s.u.work.Commit(t, "one", map[string]string{"a": "1"})
+			done := s.commit(main, "done", map[string]string{"a": "2"})
+			s.u.work.Git(t, "tag", "v1", main)
+			s.u.push(t, main+":refs/heads/main", done+":refs/heads/agents/done", "refs/tags/v1")
+			s.sync()
+			unpublished := s.commit(main, "unpublished", map[string]string{"a": "3"})
+			s.put("refs/heads/x", unpublished)
+			// git-publish keeps what it has published in its queue.
+			s.put("refs/vetted/heads/done", done)
+			s.put("refs/vetted/heads/x", unpublished)
+			s.switchOn()
+			kept := refsIn(t, s.r.Path(), "refs/legacy")
+
+			// GitHub moves on: the worker's branch is merged and deleted.
+			moved := s.commit(main, "moved", map[string]string{"a": "4"})
+			s.u.push(t, moved+":refs/heads/main", ":refs/heads/agents/done", ":refs/tags/v1")
+			for range 2 {
+				if fetched {
+					s.refresh()
+				}
+				if reported := s.switchOn(); len(reported) > 0 {
+					t.Errorf("SwitchOn again reports %v", reported)
+				}
+				if got := refsIn(t, s.r.Path(), "refs/legacy"); !maps.Equal(got, kept) {
+					t.Errorf("refs/legacy = %v, want %v", got, kept)
+				}
+			}
+		})
+	}
+}
+
 // A branch of the server's called agents/x is agents/agents/x on GitHub.
 func TestSwitchKeepsABranchNamedAsAWorkersOnGitHub(t *testing.T) {
 	t.Parallel()
