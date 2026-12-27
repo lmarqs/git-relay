@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+#MISE description="Release what the commits on main call for (CI only)"
+set -euo pipefail
+
+if [[ "${CI:-}" != true ]]; then
+  echo "release: only CI releases, on a push to main" >&2
+  exit 1
+fi
+
+npx --yes semantic-release@26.0.3
+
+# Looked up in Git, because an earlier run may have made the tag and then failed.
+git fetch --tags --force
+tag="$(git tag --points-at HEAD --list 'v*')"
+if [[ -z "$tag" ]]; then
+  echo "release: these commits need no release"
+  exit
+fi
+goreleaser release --clean

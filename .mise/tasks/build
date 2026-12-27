@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Build git-relay into dist/"
+#USAGE flag "--os <os>" help="System to build for; this machine's by default"
+#USAGE flag "--arch <arch>" help="Processor to build for, such as amd64 or arm64; this machine's by default"
+set -euo pipefail
+
+GOOS="${usage_os:-}" GOARCH="${usage_arch:-}" go build -trimpath -o dist/git-relay ./cmd/git-relay
