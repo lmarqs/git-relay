@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Check the Go code: format, vet and tests"
+#MISE description="Check the cooked files and the Go code: format, vet and tests"
 set -euo pipefail
+
+cook check
 
 unformatted="$(gofmt -l cmd internal)"
 if [[ -n "$unformatted" ]]; then

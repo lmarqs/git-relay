@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Create .env, from the main checkout or .env.example, and the .data/ it names"
+set -euo pipefail
+
+# The hook is a link to what `mise run build` writes.
+mkdir -p .data/git .data/hooks .data/state
+touch .data/git/.relay-settings.lock
+ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
+
+[ ! -e .env ] || exit 0
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+if [ -f "$main/.env" ]; then
+  sed "s|$main/|$PWD/|" "$main/.env" > .env
+else
+  sed "s|/path/to/git-relay/|$PWD/|" .env.example > .env
+fi
