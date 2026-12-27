@@ -292,9 +292,9 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 			f := newFixture(t)
 			a := attempt{f.pusher(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}}
 			minted := false
-			a.pusher.token = func(context.Context, string) (string, error) {
+			a.pusher.logIn = func(context.Context, string) (relay.Login, error) {
 				minted = true
-				return "", nil
+				return relay.Login{}, nil
 			}
 			change(f, &a)
 
@@ -480,9 +480,9 @@ func TestPublishRefusesARefListedTwice(t *testing.T) {
 	pub := relay.Publication{Ref: branch, New: f.quarantined("tip")}
 	p := f.pusher()
 	minted := false
-	p.token = func(context.Context, string) (string, error) {
+	p.logIn = func(context.Context, string) (relay.Login, error) {
 		minted = true
-		return "", nil
+		return relay.Login{}, nil
 	}
 
 	got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{pub, pub}))
@@ -757,7 +757,7 @@ func TestPublishTokenFailure(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			p := f.pusher()
-			p.token = func(context.Context, string) (string, error) { return "", c.err }
+			p.logIn = func(context.Context, string) (relay.Login, error) { return relay.Login{}, c.err }
 
 			got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}))
 
@@ -778,7 +778,7 @@ func TestDetailHidesTheToken(t *testing.T) {
 	f := newFixture(t)
 	f.hook(f.upstream, "pre-receive", `printf 'saw\t%s\n' `+token+` >&2; exit 1`)
 	p := f.pusher()
-	p.token = fixedToken(token)
+	p.logIn = fixedLogin(token)
 
 	got := outcomeOf(t)(p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}))
 
@@ -909,7 +909,7 @@ func TestTokenGoesToGitHubOnly(t *testing.T) {
 	log := logGit(f)
 	p := f.pusher()
 	p.protocols = ""
-	p.token = fixedToken(token)
+	p.logIn = fixedLogin(token)
 	p.extraEnv = []string{"https_proxy=" + w.proxy, "GIT_SSL_NO_VERIFY=true"}
 	publish := func(host string, pub relay.Publication) relay.Outcome {
 		session := f.session()

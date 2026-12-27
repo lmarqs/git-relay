@@ -25,9 +25,9 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 		repo.UsePublisherState(s.bashPublisherState)
 		client := publisher.Client{Socket: s.socket}
 		if on {
-			kept, err = repo.SwitchOn(ctx, client.ReadToken)
+			kept, err = repo.SwitchOn(ctx, client.ReadLogin)
 		} else {
-			err = repo.SwitchOff(ctx, client.ReadToken)
+			err = repo.SwitchOff(ctx, client.ReadLogin)
 		}
 	}
 	if err != nil {

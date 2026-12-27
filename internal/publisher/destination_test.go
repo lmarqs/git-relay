@@ -149,9 +149,9 @@ func TestPublishRefusesNamesGitWouldNotTake(t *testing.T) {
 			tip := f.quarantined("tip", f.shared("base"))
 			minted := false
 			p := f.pusher()
-			p.token = func(context.Context, string) (string, error) {
+			p.logIn = func(context.Context, string) (relay.Login, error) {
 				minted = true
-				return "", nil
+				return relay.Login{}, nil
 			}
 
 			got := outcomeOf(t)(p.publish(context.Background(), f.session(),

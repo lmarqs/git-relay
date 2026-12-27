@@ -184,7 +184,7 @@ func (f *fixture) session() Session {
 func (f *fixture) pusher() pusher {
 	f.daemonMade = true
 	return pusher{
-		root: f.root, scratch: f.scratch, token: fixedToken(""), protocols: "https:file", gitPath: f.gitPath,
+		root: f.root, scratch: f.scratch, logIn: fixedLogin(""), protocols: "https:file", gitPath: f.gitPath,
 	}
 }
 
@@ -204,7 +204,7 @@ func outcomeOf(t *testing.T) func(relay.Outcome, error) relay.Outcome {
 	}
 }
 
-// tokenError is a failure of a Token's, of the kind it names.
+// tokenError is a failure of a LogIn's, of the kind it names.
 type tokenError struct {
 	text string
 	kind error
@@ -213,9 +213,10 @@ type tokenError struct {
 func (e tokenError) Error() string { return e.text }
 func (e tokenError) Unwrap() error { return e.kind }
 
-// fixedToken answers every URL with token.
-func fixedToken(token string) Token {
-	return func(context.Context, string) (string, error) { return token, nil }
+// fixedLogin answers every URL with GitHub's login and token.
+func fixedLogin(token string) LogIn {
+	login := relay.Login{Host: "github.com", User: "x-access-token", Token: token}
+	return func(context.Context, string) (relay.Login, error) { return login, nil }
 }
 
 func wantResult(t *testing.T, got relay.Outcome, want relay.Result) {

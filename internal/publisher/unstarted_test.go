@@ -21,9 +21,9 @@ func TestPushThatDoesNotStartIsNoOutcome(t *testing.T) {
 			defer cancel()
 			p := f.pusher()
 			// The token is the last thing before the push.
-			p.token = func(context.Context, string) (string, error) {
+			p.logIn = func(context.Context, string) (relay.Login, error) {
 				stop(t, cancel)
-				return "", nil
+				return relay.Login{}, nil
 			}
 
 			got, err := p.publish(ctx, f.session(), pubs)

@@ -24,6 +24,7 @@ import (
 
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
 	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
@@ -171,9 +172,9 @@ func newServer(t *testing.T, settings ...string) *server {
 // own process so that the test can set what the command has no setting for.
 func (s *server) serveFromHere(daemon *publisher.Server) {
 	s.t.Helper()
-	none := func(context.Context, string) (string, error) { return "", nil }
+	none := func(context.Context, string) (relay.Login, error) { return relay.Login{}, nil }
 	daemon.Root, daemon.State, daemon.Protocols = s.root, s.path("own-state"), "https:file"
-	daemon.PushToken, daemon.ReadToken = none, none
+	daemon.PushLogin, daemon.ReadLogin = none, none
 	socket := s.path("own.sock")
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)
@@ -1325,7 +1326,7 @@ func TestServeAsksTheDaemonForAGitHubToken(t *testing.T) {
 	}
 	select {
 	case request := <-asked:
-		if want := "/read-token https://github.com/o/r.git"; request != want {
+		if want := "/read-login https://github.com/o/r.git"; request != want {
 			t.Errorf("the daemon was asked %q, want %q", request, want)
 		}
 	default:

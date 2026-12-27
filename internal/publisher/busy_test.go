@@ -22,10 +22,10 @@ type gate struct {
 
 func newGate() *gate { return &gate{open: make(chan struct{})} }
 
-func (g *gate) token(context.Context, string) (string, error) {
+func (g *gate) logIn(context.Context, string) (relay.Login, error) {
 	g.entered.Add(1)
 	<-g.open
-	return "", nil
+	return relay.Login{}, nil
 }
 
 func (g *gate) release(count int) {
@@ -86,7 +86,7 @@ func wantAccepted(t *testing.T, done <-chan published) {
 func busyDaemon(t *testing.T, f *fixture, s *Server) (d *daemon, g *gate, tip string, held []<-chan published) {
 	t.Helper()
 	g = newGate()
-	s.PushToken = g.token
+	s.PushLogin = g.logIn
 	d = startGated(t, s, g)
 	tip = f.quarantined("tip", f.shared("base"))
 	for n := range 4 {
@@ -217,13 +217,13 @@ func TestReadsFourTokensAtOnce(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	g := newGate()
-	s.ReadToken = g.token
+	s.ReadLogin = g.logIn
 	s.tokenTimeout = time.Second
 	d := startGated(t, s, g)
 	held := make(chan error, 4)
 	for range 4 {
 		go func() {
-			_, err := d.client.ReadToken(context.Background(), url)
+			_, err := d.client.ReadLogin(context.Background(), url)
 			held <- err
 		}()
 	}
@@ -233,10 +233,10 @@ func TestReadsFourTokensAtOnce(t *testing.T) {
 	wantAccepted(t, f.publishNew(context.Background(), d, f.quarantined("tip"), 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, err := d.client.ReadToken(ctx, url)
+	_, err := d.client.ReadLogin(ctx, url)
 
 	if err == nil || !strings.Contains(err.Error(), "busy") || errors.Is(err, relay.ErrUnreachable) {
-		t.Errorf("ReadToken = %v, want busy, and GitHub not blamed", err)
+		t.Errorf("ReadLogin = %v, want busy, and GitHub not blamed", err)
 	}
 	if got := g.entered.Load(); got != 4 {
 		t.Errorf("%d token requests are under way", got)
@@ -249,7 +249,7 @@ func TestReadsFourTokensAtOnce(t *testing.T) {
 	}
 	for range 4 {
 		go func() {
-			_, err := d.client.ReadToken(context.Background(), url)
+			_, err := d.client.ReadLogin(context.Background(), url)
 			held <- err
 		}()
 	}

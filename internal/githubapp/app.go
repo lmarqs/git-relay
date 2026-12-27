@@ -29,6 +29,7 @@ import (
 )
 
 const (
+	host           = "github.com"
 	githubAPI      = "https://api.github.com"
 	callTimeout    = 30 * time.Second
 	readTokenReuse = 30 * time.Minute
@@ -69,59 +70,67 @@ func New(id string, key []byte) (*App, error) {
 	return &App{id: id, key: key}, nil
 }
 
-// ReadToken returns a token that reads the repository at url, or "" when url
-// gets none: it is not on github.com, or the App is absent or not installed.
-func (a *App) ReadToken(ctx context.Context, url string) (string, error) {
+// ReadLogin returns the login that reads the repository at url. It is the zero
+// Login when url is not on github.com, and has no token when the App is absent or
+// not installed.
+func (a *App) ReadLogin(ctx context.Context, url string) (relay.Login, error) {
 	repo, ok := parseRepository(url)
 	if !ok {
-		return "", nil
+		return relay.Login{}, nil
 	}
 	if a.key == nil {
-		return "", nil
+		return loginWith(""), nil
 	}
 	if token := a.cached(repo); token != "" {
-		return token, nil
+		return loginWith(token), nil
 	}
 	jwt, err := a.jwt()
 	if err != nil {
-		return "", err
+		return relay.Login{}, err
 	}
 	minted := a.clock()
 	token, err := a.mint(ctx, jwt, repo, "read")
 	if errors.Is(err, errNotInstalled) {
-		return "", nil
+		return loginWith(""), nil
 	}
 	if err != nil {
-		return "", err
+		return relay.Login{}, err
 	}
 	a.remember(repo, readToken{token, minted})
-	return token, nil
+	return loginWith(token), nil
 }
 
-// PushToken returns a new token that writes to the repository at url, or "" when
-// url is not on github.com. A push to github.com needs one, so an address there
-// that no token can be minted for is refused.
-func (a *App) PushToken(ctx context.Context, url string) (string, error) {
+// PushLogin returns a login with a new token that writes to the repository at
+// url, or the zero Login when url is not on github.com. A push to github.com
+// needs one, so an address there that no token can be minted for is refused.
+func (a *App) PushLogin(ctx context.Context, url string) (relay.Login, error) {
 	if !mayBeGitHub(url) {
-		return "", nil
+		return relay.Login{}, nil
 	}
 	if a.key == nil {
-		return "", refusal("no GitHub App on this server")
+		return relay.Login{}, refusal("no GitHub App on this server")
 	}
 	repo, ok := parseRepository(url)
 	if !ok {
 		// url is not quoted: it may hold a password.
-		return "", refusal("unsupported GitHub address: use https://github.com/<owner>/<repo>")
+		return relay.Login{}, refusal("unsupported GitHub address: use https://github.com/<owner>/<repo>")
 	}
 	jwt, err := a.jwt()
 	if err != nil {
-		return "", err
+		return relay.Login{}, err
 	}
 	token, err := a.mint(ctx, jwt, repo, "write")
 	if errors.Is(err, errNotInstalled) {
-		return "", refusal(fmt.Sprintf("the GitHub App is not installed on %s/%s", repo.owner, repo.name))
+		return relay.Login{}, refusal(fmt.Sprintf("the GitHub App is not installed on %s/%s", repo.owner, repo.name))
 	}
-	return token, err
+	if err != nil {
+		return relay.Login{}, err
+	}
+	return loginWith(token), nil
+}
+
+func loginWith(token string) relay.Login {
+	return relay.Login{Host: host, User: "x-access-token", Token: token}
 }
 
 // mayBeGitHub reports whether address leads to github.com, or cannot be read to
@@ -131,7 +140,7 @@ func mayBeGitHub(address string) bool {
 	if err != nil {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), "github.com")
+	return strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), host)
 }
 
 type repository struct{ owner, name string }

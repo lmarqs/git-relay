@@ -68,7 +68,7 @@ func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
 	defer lock.Close()
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
-	snapshot, err = repo.Mirror(client.ReadToken).Fetch(ctx)
+	snapshot, err = repo.Mirror(client.ReadLogin).Fetch(ctx)
 	if errors.Is(err, relay.ErrUnreachable) {
 		say("git-relay status: %s: comparing with the last fetch: %s", fullName(repo), oneLine(err))
 		snapshot, err = repo.Snapshot(ctx)

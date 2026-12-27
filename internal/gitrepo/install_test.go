@@ -42,9 +42,10 @@ func (u upstream) unrelatedCommit(t *testing.T) string {
 	return u.work.Git(t, "commit-tree", "-m", "unrelated", u.work.Git(t, "write-tree"))
 }
 
-func anonymous(context.Context, string) (string, error) { return "", nil }
+func anonymous(context.Context, string) (relay.Login, error) { return relay.Login{}, nil }
 
-// refsIn maps the refs of the repository at dir that match the patterns to their objects.
+// refsIn maps the refs of the repository at dir that match the patterns to
+// their objects.
 func refsIn(t *testing.T, dir string, patterns ...string) map[string]string {
 	t.Helper()
 	out := relaytest.Git(t, dir, append([]string{"for-each-ref", "--format=%(refname) %(objectname)"}, patterns...)...)

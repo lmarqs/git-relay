@@ -24,7 +24,7 @@ const DefaultSocket = "/run/git-relay/publisher.sock"
 
 const (
 	publishPath   = "/publish"
-	readTokenPath = "/read-token"
+	readLoginPath = "/read-login"
 	// What one request can make the daemon hold: the git user sends what it
 	// likes. The limit counts the body as encoded, where a quote takes two bytes
 	// and U+2028 six: 100 publications with plain names of 1 kB fit, and fewer
@@ -39,8 +39,8 @@ const (
 	maxLogged       = 4 << 10
 	// For a publish, waiting for a slot included.
 	publishTimeout = 120 * time.Second
-	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
-	// hangs before it gives up.
+	// Under the 30 s a caller has for a refresh, so that it hears that the
+	// upstream hangs before it gives up.
 	maxTokenWait = 20 * time.Second
 	// Publishes under way at once, and token requests apart from them; of each,
 	// maxHeld are read at once, those that wait included.
@@ -60,16 +60,12 @@ type tokenRequest struct {
 	URL string `json:"url"`
 }
 
-type tokenReply struct {
-	Token string `json:"token"`
-}
-
 // Server is the publisher daemon.
 type Server struct {
 	Root           string // git root the sessions' paths must lie in
 	State          string // the daemon's own directory
-	PushToken      Token
-	ReadToken      Token
+	PushLogin      LogIn
+	ReadLogin      LogIn
 	Protocols      string        // the setting publisher.protocols
 	PublishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
 	// Limit is context.WithTimeout when nil; only tests set it, to start the clock
@@ -77,7 +73,7 @@ type Server struct {
 	Limit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 
 	readTimeout     time.Duration // for a request to arrive; 0 is 10 s
-	tokenTimeout    time.Duration // for ReadToken; 0 is 20 s
+	tokenTimeout    time.Duration // for ReadLogin; 0 is 20 s
 	writeTimeout    time.Duration // for a response to leave; 0 is 10 s
 	shutdownTimeout time.Duration // for requests to end on a stop; 0 is 10 s
 	gitPath         string        // "" is git from PATH; only tests set it
@@ -191,7 +187,7 @@ func listen(socket string) (*net.UnixListener, error) {
 }
 
 func (s *Server) handler(scratch string) http.Handler {
-	p := pusher{root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath}
+	p := pusher{root: s.Root, scratch: scratch, logIn: s.PushLogin, protocols: s.Protocols, gitPath: s.gitPath}
 	limit := s.Limit
 	if limit == nil {
 		limit = context.WithTimeout
@@ -230,17 +226,17 @@ func (s *Server) handler(scratch string) http.Handler {
 		}
 		reply(w, report(session.Repo, outcome))
 	})
-	handle(readTokenPath, func(w http.ResponseWriter, r *http.Request) {
+	handle(readLoginPath, func(w http.ResponseWriter, r *http.Request) {
 		var request tokenRequest
 		if !decode(w, r, &request) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), cmp.Or(s.tokenTimeout, maxTokenWait))
 		defer cancel()
-		var token string
+		var login relay.Login
 		var err error
-		if !tokens.run(ctx, func() { token, err = s.ReadToken(ctx, request.URL) }) {
-			log.Print("read-token: gave up waiting for a free slot")
+		if !tokens.run(ctx, func() { login, err = s.ReadLogin(ctx, request.URL) }) {
+			log.Print("read-login: gave up waiting for a free slot")
 			http.Error(w, busy, http.StatusServiceUnavailable)
 			return
 		}
@@ -253,7 +249,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			http.Error(w, err.Error(), status)
 			return
 		}
-		reply(w, tokenReply{Token: token})
+		reply(w, login)
 	})
 	return mux
 }

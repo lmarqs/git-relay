@@ -23,7 +23,7 @@ func TestPublishWithoutAnApp(t *testing.T) {
 	}
 	p := f.pusher()
 	p.protocols = ""
-	p.token = app.PushToken
+	p.logIn = app.PushLogin
 	p.extraEnv = []string{"https_proxy=" + w.proxy, "GIT_SSL_NO_VERIFY=true"}
 	tip := f.quarantined("tip", f.shared("base"))
 	publish := func(host string) relay.Outcome {
@@ -81,7 +81,7 @@ func TestPublishToAnUnsupportedGitHubAddress(t *testing.T) {
 		app.API = api.URL
 		p := f.pusher()
 		p.protocols = ""
-		p.token = app.PushToken
+		p.logIn = app.PushLogin
 		p.extraEnv = []string{"https_proxy=" + w.proxy, "GIT_SSL_NO_VERIFY=true"}
 		for _, url := range []string{"https://github.com/o/r.git/", "https://github.com:443/o/r.git"} {
 			session := f.session()

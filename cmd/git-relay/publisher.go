@@ -28,8 +28,8 @@ func runPublisher(ctx context.Context, s settings) int {
 	server := &publisher.Server{
 		Root:           s.root,
 		State:          s.state,
-		PushToken:      app.PushToken,
-		ReadToken:      app.ReadToken,
+		PushLogin:      app.PushLogin,
+		ReadLogin:      app.ReadLogin,
 		Protocols:      s.protocols,
 		PublishTimeout: s.pushTimeout,
 	}

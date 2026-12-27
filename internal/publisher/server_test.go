@@ -88,11 +88,11 @@ func TestPublishTimeoutAboveTheDefault(t *testing.T) {
 	s.PublishTimeout = 5 * time.Minute
 	var left time.Duration
 	// The token is asked for with the context the push then runs under.
-	s.PushToken = func(ctx context.Context, _ string) (string, error) {
+	s.PushLogin = func(ctx context.Context, _ string) (relay.Login, error) {
 		if deadline, ok := ctx.Deadline(); ok {
 			left = time.Until(deadline)
 		}
-		return "", nil
+		return relay.Login{}, nil
 	}
 	d := start(t, s, shortSocket(t))
 
@@ -112,18 +112,19 @@ func TestClientReadsToken(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	var bound time.Duration
-	s.ReadToken = func(ctx context.Context, asked string) (string, error) {
+	s.ReadLogin = func(ctx context.Context, asked string) (relay.Login, error) {
 		if deadline, ok := ctx.Deadline(); ok {
 			bound = time.Until(deadline)
 		}
-		return "fake-token-for " + asked, nil
+		return relay.Login{Host: "git.example.test", User: "bot", Token: "fake-token-for " + asked}, nil
 	}
 	d := start(t, s, shortSocket(t))
 
-	got, err := d.client.ReadToken(context.Background(), url)
+	got, err := d.client.ReadLogin(context.Background(), url)
 
-	if want := "fake-token-for " + url; err != nil || got != want {
-		t.Errorf("ReadToken = %q, %v, want %q", got, err, want)
+	want := relay.Login{Host: "git.example.test", User: "bot", Token: "fake-token-for " + url}
+	if err != nil || got != want {
+		t.Errorf("ReadLogin = %+v, %v, want %+v", got, err, want)
 	}
 	// Under the 30 s the caller has for a refresh.
 	if bound <= 15*time.Second || bound > 20*time.Second {
@@ -135,13 +136,15 @@ func TestReadTokenError(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
-	s.ReadToken = func(context.Context, string) (string, error) { return "", errors.New("GitHub answered 503") }
+	s.ReadLogin = func(context.Context, string) (relay.Login, error) {
+		return relay.Login{}, errors.New("GitHub answered 503")
+	}
 	d := start(t, s, shortSocket(t))
 
-	got, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
+	got, err := d.client.ReadLogin(context.Background(), "https://github.com/o/r.git")
 
-	if got != "" || err == nil || !strings.Contains(err.Error(), "GitHub answered 503") {
-		t.Errorf("ReadToken = %q, %v", got, err)
+	if got != (relay.Login{}) || err == nil || !strings.Contains(err.Error(), "GitHub answered 503") {
+		t.Errorf("ReadLogin = %q, %v", got, err)
 	}
 	if errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("%v: GitHub was reached", err)
@@ -152,15 +155,15 @@ func TestReadTokenUnreachable(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
-	s.ReadToken = func(context.Context, string) (string, error) {
-		return "", fmt.Errorf("GitHub answered 503: %w", relay.ErrUnreachable)
+	s.ReadLogin = func(context.Context, string) (relay.Login, error) {
+		return relay.Login{}, fmt.Errorf("GitHub answered 503: %w", relay.ErrUnreachable)
 	}
 	d := start(t, s, shortSocket(t))
 
-	_, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
+	_, err := d.client.ReadLogin(context.Background(), "https://github.com/o/r.git")
 
 	if !errors.Is(err, relay.ErrUnreachable) || !strings.Contains(err.Error(), "GitHub answered 503") {
-		t.Errorf("ReadToken = %v", err)
+		t.Errorf("ReadLogin = %v", err)
 	}
 }
 
@@ -169,36 +172,48 @@ func TestOnlyAGatewayTimeoutIsUnreachable(t *testing.T) {
 	for status, want := range map[int]bool{400: false, 500: false, 502: false, 503: false, 504: true} {
 		client := Client{Socket: fakeDaemon(t, status, "no token")}
 
-		_, err := client.ReadToken(context.Background(), "https://github.com/o/r.git")
+		_, err := client.ReadLogin(context.Background(), "https://github.com/o/r.git")
 
 		if err == nil || errors.Is(err, relay.ErrUnreachable) != want {
-			t.Errorf("%d: ReadToken = %v, unreachable want %t", status, err, want)
+			t.Errorf("%d: ReadLogin = %v, unreachable want %t", status, err, want)
 		}
 	}
 }
 
-// hangingToken fails once its context ends, as githubapp's does, and reports
+// hangingLogIn fails once its context ends, as githubapp's does, and reports
 // how it ended.
-func hangingToken(ended chan<- error) Token {
-	return func(ctx context.Context, _ string) (string, error) {
+func hangingLogIn(ended chan<- error) LogIn {
+	return func(ctx context.Context, _ string) (relay.Login, error) {
 		<-ctx.Done()
 		ended <- ctx.Err()
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("no answer: %w", relay.ErrUnreachable)
+			return relay.Login{}, fmt.Errorf("no answer: %w", relay.ErrUnreachable)
 		}
-		return "", ctx.Err()
+		return relay.Login{}, ctx.Err()
 	}
 }
 
-// observed is token, closing asked and setting at when the daemon calls it, once.
-func observed(token Token) (wrapped Token, asked <-chan struct{}, at *time.Time) {
+// observed is logIn, closing asked and setting at when the daemon calls it, once.
+func observed(logIn LogIn) (wrapped LogIn, asked <-chan struct{}, at *time.Time) {
 	called := make(chan struct{})
 	at = new(time.Time)
-	return func(ctx context.Context, url string) (string, error) {
+	return func(ctx context.Context, url string) (relay.Login, error) {
 		*at = time.Now()
 		close(called)
-		return token(ctx, url)
+		return logIn(ctx, url)
 	}, called, at
+}
+
+// Such a daemon does not know the path.
+func TestADaemonOfAnOlderReleaseIsNamed(t *testing.T) {
+	t.Parallel()
+	client := Client{Socket: fakeDaemon(t, http.StatusNotFound, "404 page not found")}
+
+	login, err := client.ReadLogin(context.Background(), "https://github.com/o/r.git")
+
+	if err == nil || !strings.Contains(err.Error(), "restart it") || login != (relay.Login{}) {
+		t.Errorf("ReadLogin = %+v, %v, want an error that says to restart the daemon", login, err)
+	}
 }
 
 func wantEnded(t *testing.T, ended <-chan error, want error) {
@@ -218,17 +233,17 @@ func TestReadTokenHonoursTheCallersDeadline(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	ended := make(chan error, 1)
-	token, asked, askedAt := observed(hangingToken(ended))
-	s.ReadToken = token
+	logIn, asked, askedAt := observed(hangingLogIn(ended))
+	s.ReadLogin = logIn
 	d := start(t, s, shortSocket(t))
 	// The caller's clock starts once the daemon has the request.
 	ctx, cancel := relaytest.ClockFrom(asked)(context.Background(), 500*time.Millisecond)
 	defer cancel()
 
-	_, err := d.client.ReadToken(ctx, "https://github.com/o/r.git")
+	_, err := d.client.ReadLogin(ctx, "https://github.com/o/r.git")
 
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, relay.ErrUnreachable) {
-		t.Errorf("ReadToken = %v", err)
+		t.Errorf("ReadLogin = %v", err)
 	}
 	if took := time.Since(*askedAt); took > 5*time.Second {
 		t.Errorf("returned %s after the daemon was asked", took)
@@ -242,17 +257,17 @@ func TestReadTokenBoundsTheTokenFunction(t *testing.T) {
 	f := newFixture(t)
 	s := f.server()
 	ended := make(chan error, 1)
-	token, _, askedAt := observed(hangingToken(ended))
-	s.ReadToken = token
+	logIn, _, askedAt := observed(hangingLogIn(ended))
+	s.ReadLogin = logIn
 	s.tokenTimeout = 200 * time.Millisecond
 	d := start(t, s, shortSocket(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := d.client.ReadToken(ctx, "https://github.com/o/r.git")
+	_, err := d.client.ReadLogin(ctx, "https://github.com/o/r.git")
 
 	if !errors.Is(err, relay.ErrUnreachable) || ctx.Err() != nil {
-		t.Errorf("ReadToken = %v, the caller's context: %v", err, ctx.Err())
+		t.Errorf("ReadLogin = %v, the caller's context: %v", err, ctx.Err())
 	}
 	// Well under the 20 s the daemon has without a limit of its own.
 	if took := time.Since(*askedAt); took > 5*time.Second {
@@ -269,14 +284,14 @@ func TestDaemonNotAnswering(t *testing.T) {
 	if err == nil || got != (relay.Outcome{}) {
 		t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
 	}
-	token, err := client.ReadToken(context.Background(), "https://github.com/o/r.git")
-	if err == nil || token != "" || errors.Is(err, relay.ErrUnreachable) {
-		t.Errorf("ReadToken = %q, %v, want an error that is not the upstream's", token, err)
+	login, err := client.ReadLogin(context.Background(), "https://github.com/o/r.git")
+	if err == nil || login != (relay.Login{}) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("ReadLogin = %q, %v, want an error that is not the upstream's", login, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := client.ReadToken(ctx, "https://github.com/o/r.git"); !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
-		t.Errorf("ReadToken with a cancelled context = %v", err)
+	if _, err := client.ReadLogin(ctx, "https://github.com/o/r.git"); !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) {
+		t.Errorf("ReadLogin with a cancelled context = %v", err)
 	}
 }
 
@@ -471,18 +486,18 @@ func TestRejectsBadRequests(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	s := f.server()
-	started := func(context.Context, string) (string, error) {
+	started := func(context.Context, string) (relay.Login, error) {
 		t.Error("work started on a bad request")
-		return "", nil
+		return relay.Login{}, nil
 	}
-	s.PushToken, s.ReadToken = started, started
+	s.PushLogin, s.ReadLogin = started, started
 	d := start(t, s, shortSocket(t))
 	// Valid but for its size, so that only the limit can stop it.
 	oversized := `{"repo":"` + f.relayRepo + `","url":"file://` + f.upstream + `","quarantine":"` + f.quarantine +
 		`","publications":[{"Ref":"` + branch + `","New":"` + f.quarantined("tip") + `"}]` +
 		strings.Repeat(" ", 128<<10) + `}`
 
-	for _, path := range []string{"/publish", "/read-token"} {
+	for _, path := range []string{"/publish", "/read-login"} {
 		for name, body := range map[string]string{"invalid JSON": `{"url":`, "over 128 KiB": oversized} {
 			response, err := unixHTTP(d.client.Socket).Post("http://publisher"+path, "application/json", strings.NewReader(body))
 			if err != nil {
@@ -504,7 +519,7 @@ func TestDaemonLogsWhatIsNotAccepted(t *testing.T) {
 	logged := captureLog(t)
 	f := newFixture(t)
 	s := f.server()
-	s.PushToken = fixedToken(token)
+	s.PushLogin = fixedLogin(token)
 	d := start(t, s, shortSocket(t))
 	publish := func() relay.Outcome {
 		t.Helper()
@@ -591,8 +606,8 @@ func (f *fixture) server() *Server {
 		gitPath:   f.gitPath,
 		Root:      f.root,
 		State:     filepath.Join(f.base, "state"),
-		PushToken: fixedToken(""),
-		ReadToken: fixedToken("fake-read-token"),
+		PushLogin: fixedLogin(""),
+		ReadLogin: fixedLogin("fake-read-token"),
 		Protocols: "https:file",
 	}
 }

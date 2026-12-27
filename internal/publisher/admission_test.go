@@ -100,8 +100,8 @@ func TestHoldsSixteenPublishes(t *testing.T) {
 	}
 
 	// Tokens are counted apart.
-	if _, err := d.client.ReadToken(ctx, "https://github.com/o/r.git"); err != nil {
-		t.Errorf("ReadToken = %v", err)
+	if _, err := d.client.ReadLogin(ctx, "https://github.com/o/r.git"); err != nil {
+		t.Errorf("ReadLogin = %v", err)
 	}
 
 	wantRoomAgain(t, d, publishPath, held[0])
@@ -117,8 +117,8 @@ func TestReadsOnAfterTurningARequestAway(t *testing.T) {
 	s := newFixture(t).server()
 	s.readTimeout = time.Minute
 	d := start(t, s, shortSocket(t))
-	fill(t, d, readTokenPath, maxHeld)
-	connection, answer := sendHeaders(t, d, readTokenPath, "Connection: close\r\n")
+	fill(t, d, readLoginPath, maxHeld)
+	connection, answer := sendHeaders(t, d, readLoginPath, "Connection: close\r\n")
 	response, err := http.ReadResponse(answer, nil)
 	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("answer = %v, %v", response, err)
@@ -138,22 +138,22 @@ func TestHoldsSixteenTokenRequests(t *testing.T) {
 	s := f.server()
 	s.readTimeout = time.Minute
 	g := newGate()
-	s.ReadToken = g.token
+	s.ReadLogin = g.logIn
 	d := startGated(t, s, g)
 	answered := make(chan error, 4)
 	for range 4 {
 		go func() {
-			_, err := d.client.ReadToken(context.Background(), url)
+			_, err := d.client.ReadLogin(context.Background(), url)
 			answered <- err
 		}()
 	}
 	g.wantEntered(t, 4)
-	held := fill(t, d, readTokenPath, 12)
+	held := fill(t, d, readLoginPath, 12)
 
-	wantBusy(t, d, readTokenPath)
+	wantBusy(t, d, readLoginPath)
 	wantAccepted(t, f.publishNew(context.Background(), d, f.quarantined("tip"), 0))
 
-	wantRoomAgain(t, d, readTokenPath, held[0])
+	wantRoomAgain(t, d, readLoginPath, held[0])
 	g.release(4)
 	for range 4 {
 		if err := <-answered; err != nil {

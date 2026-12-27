@@ -147,7 +147,7 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 					link(f, tip, base, secret)
 					shadowGit(f, movesOnceListed(f, elsewhere))
 					p := f.pusher()
-					p.token = fixedToken(linkedToken)
+					p.logIn = fixedLogin(linkedToken)
 
 					got, err := p.publish(context.Background(), f.session(), []relay.Publication{pub})
 
@@ -224,7 +224,7 @@ func TestPublishShowsNothingWhenADirectoryIsReplaced(t *testing.T) {
 				shadowGit(f, moves+`case " $* " in *'`+command+`'*) if [ ! -e '`+swapped+`' ]; then : > '`+swapped+`'; `+
 					`mv '`+dir+`' '`+dir+`.was' && ln -s '`+filepath.Join(planted, directory.by)+`' '`+dir+`'; fi ;; esac`)
 				p := f.pusher()
-				p.token = fixedToken(linkedToken)
+				p.logIn = fixedLogin(linkedToken)
 
 				got, err := p.publish(context.Background(), f.session(), []relay.Publication{{Ref: branch, Old: base, New: tip}})
 
