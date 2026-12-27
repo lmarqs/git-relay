@@ -120,10 +120,11 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 						except = r.Except
 						return relay.Findings{}, nil
 					},
-					Lock: func(context.Context) (map[string]string, relay.Publish, error) {
-						return map[string]string{c.update.Ref: c.update.Old}, func(context.Context, []relay.Publication) (relay.Outcome, error) {
-							return relay.Outcome{Result: relay.Accepted}, nil
-						}, nil
+					Lock: func(context.Context) (map[string]string, error) {
+						return map[string]string{c.update.Ref: c.update.Old}, nil
+					},
+					Publish: func(context.Context, []relay.Publication) (relay.Outcome, error) {
+						return relay.Outcome{Result: relay.Accepted}, nil
 					},
 				})
 

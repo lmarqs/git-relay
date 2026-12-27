@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -68,19 +69,24 @@ type Outcome struct {
 // Publish writes every publication to the upstream in one atomic push, each
 // leased on its Old, which is "" for a ref that must not exist yet. An upstream
 // that already holds New has Accepted it. An error means the upstream did not
-// confirm the push.
+// confirm the push, and relay does not show it: whoever implements Publish tells
+// the pusher why. One that matches ErrNotSent is the exception.
 type Publish func(ctx context.Context, p []Publication) (Outcome, error)
+
+// ErrNotSent marks an error of a Publish that sent nothing. The refusal carries
+// the error's text.
+var ErrNotSent = errors.New("nothing was sent")
 
 // PushDeps is what AcceptPush needs from outside.
 type PushDeps struct {
 	Commits Commits
 	Scan    Scan
 	// Lock takes the repository's lock and returns the refs read under it, name
-	// to object, and what publishes to the upstream. An error means nothing was
-	// sent. The refusal carries Lock's error but not send's, which send tells the
-	// pusher itself. The lock stays held after AcceptPush returns: the caller must
-	// keep it until Git has updated the refs and ended, which relay cannot enforce.
-	Lock func(context.Context) (installed map[string]string, send Publish, err error)
+	// to object. An error means nothing was sent, and the refusal carries its
+	// text. The lock stays held after AcceptPush returns: the caller must keep it
+	// until Git has updated the refs and ended, which relay cannot enforce.
+	Lock    func(context.Context) (installed map[string]string, err error)
+	Publish Publish
 	// MarkOutage remembers that the upstream could not be reached. It returns no
 	// error: a failure changes no answer.
 	MarkOutage func()
@@ -263,36 +269,36 @@ func publications(decisions []Decision) []Publication {
 	return p
 }
 
+// publishTogether publishes p under the repository's lock, unless a refresh
+// since the push was judged has left no room for it.
 func publishTogether(ctx context.Context, d PushDeps, us []Update, p []Publication) string {
 	if len(p) == 0 {
 		return ""
 	}
-	outcome, err := publishIfRoom(ctx, d, us, p)
+	refs := refNames(us)
+	installed, err := d.Lock(ctx)
 	if err != nil {
-		return WithoutRetryPhrases("push refused: " + refNames(us) + ": " + err.Error())
-	}
-	if outcome.Result == Unreachable {
-		d.MarkOutage()
-	}
-	return outcomeRefusal(outcome, refNames(us))
-}
-
-// publishIfRoom publishes under the repository's lock, unless a refresh since
-// the push was judged has left no room for it. An error means nothing was sent.
-func publishIfRoom(ctx context.Context, d PushDeps, us []Update, p []Publication) (Outcome, error) {
-	installed, send, err := d.Lock(ctx)
-	if err != nil {
-		return Outcome{}, err
+		return errorRefusal(refs, err)
 	}
 	if !roomFor(installed, us) {
-		return Outcome{Result: Moved}, nil
+		return outcomeRefusal(Outcome{Result: Moved}, refs)
 	}
-	outcome, err := send(ctx, p)
-	if err != nil {
+	outcome, err := d.Publish(ctx, p)
+	switch {
+	case errors.Is(err, ErrNotSent):
+		return errorRefusal(refs, err)
+	case err != nil:
 		// It may have gone out: the zero Outcome leaves it unconfirmed.
-		return Outcome{}, nil
+		outcome = Outcome{}
+	case outcome.Result == Unreachable:
+		d.MarkOutage()
 	}
-	return outcome, nil
+	return outcomeRefusal(outcome, refs)
+}
+
+// errorRefusal refuses a push that was never sent.
+func errorRefusal(refs string, err error) string {
+	return WithoutRetryPhrases("push refused: " + refs + ": " + err.Error())
 }
 
 func outcomeRefusal(o Outcome, refs string) string {

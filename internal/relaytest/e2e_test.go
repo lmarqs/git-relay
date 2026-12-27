@@ -2331,20 +2331,14 @@ func TestPushReadsTheRefsUnderTheLock(t *testing.T) {
 	s := newServer(t)
 	c := s.clone("worker-1")
 	c.commit("work", "work\n")
-	pause, began, release := s.pausing()
-	s.gitleaks(pause)
+	began, release := s.pauseListingInstalledRefs()
 	pushed := c.start("push", "origin", "HEAD:refs/heads/x")
 	waitFor(t, began)
-	lock := s.openLock()
-	defer lock.Close()
-	if err := gitrepo.Lock(lock, 10*time.Second); err != nil {
-		t.Fatal(err)
+	if err := s.lockWithin(200 * time.Millisecond); !errors.Is(err, gitrepo.ErrLocked) {
+		t.Errorf("while the installed refs are listed, locking = %v, want ErrLocked", err)
 	}
-	touch(t, release)
-	// Long enough for the hook to be waiting for the lock.
-	time.Sleep(time.Second)
 	relaytest.Git(t, s.repo, "update-ref", "refs/heads/x", "main")
-	lock.Close()
+	touch(t, release)
 
 	got := <-pushed
 
@@ -2353,6 +2347,74 @@ func TestPushReadsTheRefsUnderTheLock(t *testing.T) {
 	}
 	if held := objectAt(t, s.upstream, "refs/heads/agents/x"); held != "" {
 		t.Errorf("the upstream got %s", held)
+	}
+}
+
+// pauseListingInstalledRefs pauses the hook's Git before it lists the refs the
+// repository holds. Git puts GIT_EXEC_PATH first on a hook's PATH.
+func (s *server) pauseListingInstalledRefs() (began, release string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	pause, began, release := s.pausing()
+	relaytest.WriteScript(s.t, s.path("exec", "git"),
+		"case \"$*\" in *for-each-ref*' refs/heads refs/tags refs/dolt')\n"+pause+"\n;; esac\nexec "+quote(git)+` "$@"`)
+	s.settings = append(s.settings, "GIT_EXEC_PATH="+s.path("exec"))
+	s.writeShim()
+	return began, release
+}
+
+// Git closes the objects of a push to all but the hook's user, which the hook
+// undoes for the publisher.
+func TestPushSharesTheQuarantineOnlyWhereThereIsRoom(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory closed to everyone")
+	}
+	tests := map[string]struct {
+		moved bool
+		want  string
+	}{
+		"no room": {true, "the upstream changed (non-fast-forward)"},
+		"room":    {false, "push refused: refs/heads/x: nothing was sent: "},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			c := s.clone("worker-1")
+			c.commit("work", "work\n")
+			pause, began, release := s.pausing()
+			s.gitleaks(pause)
+			pushed := c.start("push", "origin", "HEAD:refs/heads/x")
+			waitFor(t, began)
+			quarantine, err := filepath.Glob(filepath.Join(s.repo, "objects", "*incoming*"))
+			if err != nil || len(quarantine) != 1 {
+				t.Fatalf("quarantine = %q, %v", quarantine, err)
+			}
+			// Sharing cannot walk into it.
+			if err := os.Mkdir(filepath.Join(quarantine[0], "closed"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if test.moved {
+				relaytest.Git(t, s.repo, "update-ref", "refs/heads/x", "main")
+			}
+			touch(t, release)
+
+			got := <-pushed
+
+			if got.err == nil || !strings.Contains(got.stderr, test.want) {
+				t.Errorf("push = %v, want it refused with %q\n%s", got.err, test.want, got.stderr)
+			}
+			if strings.Contains(got.stderr, "did not confirm") {
+				t.Errorf("a push that was never sent is called unconfirmed:\n%s", got.stderr)
+			}
+			if held := objectAt(t, s.upstream, "refs/heads/agents/x"); held != "" {
+				t.Errorf("the upstream got %s", held)
+			}
+		})
 	}
 }
 
