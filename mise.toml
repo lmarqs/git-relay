@@ -1,6 +1,6 @@
 [env]
 CGO_ENABLED = "0" # a static binary, whatever C library the server has
-_.file = ".env"
+_.file = ".env.yaml"
 # GNU stand-ins (see tests/bin/_gnu) only on macOS or with PORTABLE_FORCE set; elsewhere the
 # path entry names a directory that does not exist, so Linux runs the system tools.
 _.path = ["{% if os() == 'macos' or get_env(name='PORTABLE_FORCE', default='') != '' %}tests/bin{% else %}tests/bin/.off{% endif %}"]
@@ -14,3 +14,4 @@ goreleaser = "2.20.7"
 jq = "1.8.2"
 node = "26.15.1"
 pnpm = "12.31.0"
+yq = "4.55.1"

@@ -2,7 +2,7 @@
 /dist/
 /node_modules/
 /.data/
-/.env
+/.env.yaml
 # GitHub App private keys belong only on the server.
 *.pem
 .superpowers/
