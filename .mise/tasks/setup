@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Install the Node packages and create the development environment"
-set -euo pipefail
-
-pnpm install --frozen-lockfile
-mise run environment:setup

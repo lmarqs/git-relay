@@ -83,8 +83,8 @@ input. For each push, it gets a token that writes to that one repository. Withou
 
 ## Develop
 
-`mise run setup` creates `.env.yaml`, which points git-relay at `.data/` in the checkout. Then build it and
-start the publisher:
+`.worktrees/setup` installs the tools and creates `.env.yaml`, which points git-relay at `.data/` in the checkout. Then
+build it and start the publisher:
 
 ```sh
 mise run build

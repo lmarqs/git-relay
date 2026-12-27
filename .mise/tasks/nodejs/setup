@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Install the Node packages from the lockfile"
+set -euo pipefail
+
+pnpm install --frozen-lockfile
