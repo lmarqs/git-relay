@@ -167,7 +167,7 @@ own config:
 | Setting | Default | Meaning |
 |---|---|---|
 | `relay.root` | `/srv/git` | Where the repositories are |
-| `relay.hooks` | `/usr/local/share/git-relay-hooks` | Directory of the `pre-receive` link |
+| `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Directory of the `pre-receive` link |
 | `relay.gitleaks` | `/usr/local/bin/gitleaks` | The secret scanner: a path, or a name on `PATH` |
 | `relay.gitShell` | `git-shell` | What `serve` hands a request to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Limit of a refresh's fetch |
