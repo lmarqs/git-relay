@@ -228,8 +228,8 @@ upstream's change and the server's.
   nothing else but Metadata: Read, so give the App no other permission.
 - Each repository, created as `git`: bare, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to
   `https://github.com/OWNER/REPO` if it has an upstream. git-relay has a login for no other host, and refuses pushes to
-  one. The first refresh deletes the branches and tags that the upstream lacks, so push those you want to keep to
-  GitHub before you set the address.
+  one. The first refresh deletes every branch, tag and Dolt ref that the view lacks, and resets those that
+  differ from it. Before you set the address, push what you want to keep to GitHub and add its Dolt refs with `policy`.
 
 ## Build and test
 

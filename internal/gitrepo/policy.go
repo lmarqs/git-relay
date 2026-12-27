@@ -238,13 +238,6 @@ func (r *Repo) doltPolicy(ctx context.Context) ([]string, error) {
 	}), err
 }
 
-// ProtectedBeyondDefault returns the paths that only the repository's policy
-// protects.
-func (r *Repo) ProtectedBeyondDefault(ctx context.Context) ([]string, error) {
-	paths, err := protectedPaths(ctx, filepath.Join(r.dir, policyFile))
-	return without(paths, defaultProtected), err
-}
-
 // protectedPaths returns the paths that the policy in file protects.
 func protectedPaths(ctx context.Context, file string) ([]string, error) {
 	entries, err := policyEntries(ctx, file)

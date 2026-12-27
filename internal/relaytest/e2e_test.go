@@ -1391,9 +1391,10 @@ func TestServeRefusesAPathThatNamesNoRepository(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	s.newRepo("ownerless")
+	s.newRepo("o/plain")
 	for _, path := range []string{
 		"other/tool.git", "ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
-		"~nobody-here/o/r.git", "o/r/x.git", "",
+		"~nobody-here/o/r.git", "o/r/x.git", "./o/plain.git", "",
 	} {
 		got := s.serve("git-upload-pack '"+path+"'", s.fakeShell())
 		if want := "git-serve: " + path + noSuchRepository; got.exit != 1 || got.stdout != "" || got.stderr != want {

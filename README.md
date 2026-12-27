@@ -72,8 +72,10 @@ git init --bare OWNER/REPO.git
 git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   # leave out for one that stays local
 ```
 
-With an address, the repository mirrors GitHub: the first refresh deletes the branches and tags that GitHub lacks.
-git-relay can push to github.com only.
+With an address, the repository mirrors GitHub. The first refresh deletes every branch, tag and `refs/dolt/` ref that
+the mirror does not show, and resets those that differ from GitHub's, losing commits that only this server has. Before
+you set the address of a repository with work in it, push that work to GitHub, and add the Dolt refs to keep with
+`git-relay policy`. git-relay can push to github.com only.
 
 Run these on the server as the `git` user. `OWNER/REPO` is a repository under the Git root.
 
