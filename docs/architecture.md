@@ -124,7 +124,8 @@ its root. The commits vetted are those the upstream's branches lack (without an 
 of a Dolt ref also leaves out what that ref already holds upstream. In those commits:
 
 - no commit has more than two parents;
-- nothing under `.github/` changes, a merge counting only where it differs from a clean merge of its parents;
+- no protected path changes, a merge counting only where it differs from a clean merge of its parents. `git-relay
+  policy` sets these for each repository; until it does, `.github` is the only one;
 - no blob that Git's object walk lists as new is over 5 MiB, or 100 MiB on a Dolt ref, so a new path that reuses a
   large file of the commit it builds on passes;
 - gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
@@ -146,8 +147,9 @@ The binary is linked under the names `git-serve` and `pre-receive`, which stand 
 | `git-relay publisher` | The daemon |
 | `git-relay sync [OWNER/REPO]` | Refreshes one switched repository, or all. Runs the Bash `git-sync` when given no repository, or one not switched |
 | `git-relay switch OWNER/REPO on\|off` | Takes a repository over from the Bash server, or hands it back |
-| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and, with an upstream, whether each ref matches it. An upstream it cannot reach makes it warn on stderr, compare with the last fetch and exit 0 |
-| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out; needs at least one `--add` or `--remove`. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
+| `git-relay status OWNER/REPO` | Prints a switched repository's policy, last refresh and, with an upstream, whether each ref matches it. An upstream it cannot reach makes it warn on stderr, compare with the last fetch and exit 0 |
+| `git-relay policy OWNER/REPO [--add REF]... [--remove REF]...` | Opts Dolt refs in or out; `policy` needs at least one flag. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
+| `git-relay policy OWNER/REPO [--protect PATH]... [--unprotect PATH]...` | Sets the files and directories a push may not change. A path is matched in its exact case, and where Git stores it: what a symbolic link there points to is not. Unprotecting `.github` lifts that rule. GitHub itself still refuses changes to `.github/workflows`, because git-relay never asks for the App's Workflows permission, but takes others, such as actions that workflows run with the repository's secrets |
 
 Run `sync`, `switch`, `status` and `policy` as `git`, which owns the repositories.
 
@@ -184,7 +186,7 @@ In each switched repository:
 | `relay.enabled` in `config` | The repository is git-relay's |
 | `refs/relay/*` | The upstream's refs as last fetched |
 | `refs/legacy/*` | What `switch on` found on the server and not in the upstream. `switch off` leaves it |
-| `publish-policy` | The Dolt patterns, shared with the Bash server |
+| `publish-policy` | The Dolt patterns, shared with the Bash server, and the protected paths, which that server ignores: it refuses `.github/` to `worker-*` keys and protects nothing else |
 | `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
 | `git-sync.lock` | The repository lock |
 

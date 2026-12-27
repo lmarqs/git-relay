@@ -27,10 +27,10 @@ type Commits interface {
 	IsAncestor(ctx context.Context, old, new string) (bool, error)
 	// HasOctopus reports whether a commit of r has more than two parents.
 	HasOctopus(ctx context.Context, r Range) (bool, error)
-	// Touches reports whether a commit of r changes a file under the directory
-	// dir. A merge counts only where it differs from a clean merge of its parents,
-	// and renaming a file out of dir changes it.
-	Touches(ctx context.Context, r Range, dir string) (bool, error)
+	// Touches returns the first of paths that a commit of r changes, or changes a
+	// file below or a submodule or link above, "" when none does. A merge counts only where it differs from a
+	// clean merge of its parents, and renaming a file away changes its old path.
+	Touches(ctx context.Context, r Range, paths []string) (path string, err error)
 	// BlobOver returns the path of a blob of r larger than bytes, "" when none is.
 	BlobOver(ctx context.Context, r Range, bytes int64) (path string, err error)
 }
@@ -93,8 +93,7 @@ type PushDeps struct {
 }
 
 const (
-	workflowsDir = ".github"
-	maxBlob      = 5 << 20
+	maxBlob = 5 << 20
 	// Dolt compacts its store into parts of 50 MiB; GitHub refuses a file over 100 MiB.
 	maxDoltBlob = 100 << 20
 	// A failing scanner says why in its last lines.
@@ -138,7 +137,7 @@ func vetAll(ctx context.Context, s Snapshot, us []Update, decisions []Decision, 
 		if !decisions[i].Vet {
 			continue
 		}
-		c := candidate{update: u, toVet: ToVet(s, u), deps: d}
+		c := candidate{update: u, toVet: ToVet(s, u), protected: s.ProtectedPaths, deps: d}
 		if refusal := c.vet(ctx); refusal != "" {
 			return refusal
 		}
@@ -148,13 +147,14 @@ func vetAll(ctx context.Context, s Snapshot, us []Update, decisions []Decision, 
 
 // candidate is one pushed ref under vetting.
 type candidate struct {
-	update Update
-	toVet  Range
-	deps   PushDeps
+	update    Update
+	toVet     Range
+	protected []string
+	deps      PushDeps
 }
 
 func (c candidate) vet(ctx context.Context) string {
-	checks := []func(context.Context) string{c.kind, c.fastForward, c.octopus, c.workflows, c.blobSize, c.secrets}
+	checks := []func(context.Context) string{c.kind, c.fastForward, c.octopus, c.protectedPaths, c.blobSize, c.secrets}
 	for _, check := range checks {
 		if refusal := check(ctx); refusal != "" {
 			return refusal
@@ -207,13 +207,16 @@ func (c candidate) octopus(ctx context.Context) string {
 	return ""
 }
 
-func (c candidate) workflows(ctx context.Context) string {
-	touched, err := c.deps.Commits.Touches(ctx, c.toVet, workflowsDir)
+func (c candidate) protectedPaths(ctx context.Context) string {
+	if len(c.protected) == 0 {
+		return ""
+	}
+	path, err := c.deps.Commits.Touches(ctx, c.toVet, c.protected)
 	switch {
 	case err != nil:
 		return c.uncheckable(err)
-	case touched:
-		return "push refused: " + c.name() + " changes .github/; workers may not change workflows"
+	case path != "":
+		return "push refused: " + c.name() + " changes " + path + ", a protected path"
 	}
 	return ""
 }

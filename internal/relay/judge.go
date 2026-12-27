@@ -41,7 +41,7 @@ func judge(actor string, s Snapshot, u Update, branches []string) Decision {
 		return Decision{Vet: true}
 	}
 	if _, owned := s.Heads[name]; owned {
-		return refuse(name + " belongs to GitHub; push a new branch")
+		return refuse(name + " belongs to the upstream; push a new branch")
 	}
 	if other := firstConflict(name, branches); other != "" {
 		return refuse("push refused: " + name + " cannot exist beside " + other)

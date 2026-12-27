@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
@@ -40,6 +41,17 @@ func switchRepo(ctx context.Context, s settings, name string, on bool) int {
 		fmt.Println(fullName(repo), "is switched to git-relay")
 	} else {
 		fmt.Println(fullName(repo), "is served by the Bash server")
+		warnOfLostProtection(ctx, repo)
 	}
 	return 0
+}
+
+func warnOfLostProtection(ctx context.Context, repo *gitrepo.Repo) {
+	switch paths, err := repo.ProtectedBeyondDefault(ctx); {
+	case err != nil:
+		say("git-relay switch: %s: read the protected paths: %s", fullName(repo), oneLine(err))
+	case len(paths) > 0:
+		say("git-relay switch: %s: no longer protected, because the Bash server ignores the setting: %s",
+			fullName(repo), strings.Join(paths, ", "))
+	}
 }

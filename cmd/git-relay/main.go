@@ -15,7 +15,7 @@ import (
 )
 
 const usage = "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|switch OWNER/REPO on|off|" +
-	"status OWNER/REPO|policy OWNER/REPO [--add P]... [--remove P]..."
+	"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]..."
 
 func main() { os.Exit(run(os.Args)) }
 
@@ -44,12 +44,12 @@ func run(args []string) int {
 	case command == "status" && len(operands) == 1:
 		start = func(ctx context.Context, s settings) int { return status(ctx, s, operands[0]) }
 	case command == "policy" && len(operands) > 1:
-		add, remove, ok := policyFlags(operands[1:])
+		edit, ok := policyFlags(operands[1:])
 		if !ok {
 			say(usage)
 			return 2
 		}
-		start = func(ctx context.Context, s settings) int { return editPolicy(ctx, s, operands[0], add, remove) }
+		start = func(ctx context.Context, s settings) int { return editPolicy(ctx, s, operands[0], edit) }
 	default:
 		say(usage)
 		return 2

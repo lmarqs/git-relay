@@ -78,6 +78,8 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 		Tags:       map[string]string{"v1": tag},
 		Dolt:       map[string]string{"data": main},
 		DoltPolicy: []string{"refs/dolt/data"},
+
+		ProtectedPaths: []string{".github"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Snapshot = %+v, want %+v", got, want)

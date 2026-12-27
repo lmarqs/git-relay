@@ -23,14 +23,15 @@ type call struct {
 
 // fakePush stands in for every dependency of a push and records what it is asked.
 type fakePush struct {
-	kind                       Kind
-	ancestor, octopus, touches bool
-	blob                       string
-	findings                   Findings
-	errs                       map[string]error // by method
-	outcome                    Outcome
-	publishErr                 error
-	installed                  map[string]string
+	kind              Kind
+	ancestor, octopus bool
+	touches           string
+	blob              string
+	findings          Findings
+	errs              map[string]error // by method
+	outcome           Outcome
+	publishErr        error
+	installed         map[string]string
 
 	calls     []call
 	steps     []string // what is asked for in order to publish
@@ -73,8 +74,8 @@ func (f *fakePush) HasOctopus(_ context.Context, r Range) (bool, error) {
 	return f.octopus, f.record("HasOctopus", r)
 }
 
-func (f *fakePush) Touches(_ context.Context, r Range, dir string) (bool, error) {
-	return f.touches, f.record("Touches", r, dir)
+func (f *fakePush) Touches(_ context.Context, r Range, paths []string) (string, error) {
+	return f.touches, f.record("Touches", r, paths)
 }
 
 func (f *fakePush) BlobOver(_ context.Context, r Range, bytes int64) (string, error) {
@@ -129,6 +130,8 @@ func pushSnapshot() Snapshot {
 		Agents:     map[string]string{"x": "old", "y": "old"},
 		Dolt:       map[string]string{"data": "olddata"},
 		DoltPolicy: []string{"refs/dolt/data"},
+
+		ProtectedPaths: []string{".github", "infra"},
 	}
 }
 
@@ -154,7 +157,7 @@ func TestAcceptRefusedRefPublishesNothing(t *testing.T) {
 		f := passingPush()
 		got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate,
 			Update{"refs/heads/main", "m", "new"}, Update{"refs/tags/v1", "", "new"})
-		checkRefusal(t, got, "main belongs to GitHub; push a new branch")
+		checkRefusal(t, got, "main belongs to the upstream; push a new branch")
 		f.checkNothingPublished(t)
 		if len(f.calls) != 0 {
 			t.Errorf("calls = %+v, want none", f.calls)
@@ -199,7 +202,7 @@ func TestAcceptRefusesBranchesOfOnePushThatCannotCoexist(t *testing.T) {
 }
 
 func TestAcceptCheckOrder(t *testing.T) {
-	f := &fakePush{kind: NotCommit, octopus: true, touches: true, blob: "big.bin", findings: Findings{Found: true}}
+	f := &fakePush{kind: NotCommit, octopus: true, touches: "infra", blob: "big.bin", findings: Findings{Found: true}}
 	steps := []struct {
 		want string
 		fix  func()
@@ -207,7 +210,7 @@ func TestAcceptCheckOrder(t *testing.T) {
 		{"refs/heads/x requires a commit", func() { f.kind = PlainCommit }},
 		{"push refused: x rewrites commits already pushed; push a new branch", func() { f.ancestor = true }},
 		{"push refused: x has an octopus merge; workers may merge two parents at most", func() { f.octopus = false }},
-		{"push refused: x changes .github/; workers may not change workflows", func() { f.touches = false }},
+		{"push refused: x changes infra, a protected path", func() { f.touches = "" }},
 		{"push refused: x adds big.bin, over 5 MiB", func() { f.blob = "" }},
 		{"push refused: x carries a secret gitleaks found; remove it from history", func() { f.findings = Findings{} }},
 	}
@@ -215,6 +218,16 @@ func TestAcceptCheckOrder(t *testing.T) {
 		checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), branchUpdate), step.want)
 		f.checkNothingPublished(t)
 		step.fix()
+	}
+}
+
+func TestAcceptWithoutProtectedPaths(t *testing.T) {
+	f := passingPush()
+	s := pushSnapshot()
+	s.ProtectedPaths = nil
+	checkRefusal(t, f.accept(t, "worker-1", s, branchUpdate), "")
+	if slices.Contains(f.methods(), "Touches") {
+		t.Error("asked for changes to no paths")
 	}
 }
 
@@ -240,8 +253,8 @@ func TestAcceptContentRules(t *testing.T) {
 	}{
 		{"octopus", branchUpdate, func(f *fakePush) { f.octopus = true },
 			"push refused: x has an octopus merge; workers may merge two parents at most"},
-		{"workflows", branchUpdate, func(f *fakePush) { f.touches = true },
-			"push refused: x changes .github/; workers may not change workflows"},
+		{"protected path", branchUpdate, func(f *fakePush) { f.touches = "infra" },
+			"push refused: x changes infra, a protected path"},
 		{"blob", branchUpdate, func(f *fakePush) { f.blob = "a b.bin" },
 			"push refused: x adds a b.bin, over 5 MiB"},
 		{"Dolt blob", doltUpdate, func(f *fakePush) { f.blob = "part" },
@@ -272,7 +285,7 @@ func TestAcceptChecksWhatTheUpstreamLacks(t *testing.T) {
 	s := pushSnapshot()
 	checks := func(u Update, maxBlob int64) []call {
 		r := ToVet(s, u)
-		return []call{{"HasOctopus", []any{r}}, {"Touches", []any{r, ".github"}}, {"BlobOver", []any{r, maxBlob}}, {"Scan", []any{r}}}
+		return []call{{"HasOctopus", []any{r}}, {"Touches", []any{r, []string{".github", "infra"}}}, {"BlobOver", []any{r, maxBlob}}, {"Scan", []any{r}}}
 	}
 	kind := func(u Update) call { return call{"Kind", []any{u.New}} }
 	tests := []struct {
@@ -585,7 +598,7 @@ func TestNoFixedTextButTheMovedOneHoldsARetryPhrase(t *testing.T) {
 }
 
 func TestAcceptUserWithoutUpstreamSkipsChecks(t *testing.T) {
-	s := Snapshot{Head: "main"}
+	s := Snapshot{Head: "main", ProtectedPaths: []string{".github"}}
 	u := Update{"refs/heads/x", "", "new"}
 	t.Run("user", func(t *testing.T) {
 		f := passingPush()

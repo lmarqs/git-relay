@@ -6,26 +6,25 @@ import (
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 )
 
-// policyFlags reads --add PATTERN and --remove PATTERN pairs.
-func policyFlags(args []string) (add, remove []string, ok bool) {
+// policyFlags reads pairs of a flag and its value.
+func policyFlags(args []string) (edit gitrepo.PolicyEdit, ok bool) {
 	if len(args)%2 != 0 {
-		return nil, nil, false
+		return edit, false
+	}
+	flags := map[string]*[]string{
+		"--add": &edit.Add, "--remove": &edit.Remove, "--protect": &edit.Protect, "--unprotect": &edit.Unprotect,
 	}
 	for i := 0; i < len(args); i += 2 {
-		switch args[i] {
-		case "--add":
-			add = append(add, args[i+1])
-		case "--remove":
-			remove = append(remove, args[i+1])
-		default:
-			return nil, nil, false
+		values, known := flags[args[i]]
+		if !known {
+			return edit, false
 		}
+		*values = append(*values, args[i+1])
 	}
-	return add, remove, true
+	return edit, true
 }
 
-// editPolicy adds and removes publish patterns, all of them or none.
-func editPolicy(ctx context.Context, s settings, name string, add, remove []string) int {
+func editPolicy(ctx context.Context, s settings, name string, edit gitrepo.PolicyEdit) int {
 	held, err := gitrepo.ChangeSettings(ctx, s.root, gitrepo.SettingsWait)
 	if err != nil {
 		say("git-relay policy: %s: %s", name, oneLine(err))
@@ -35,11 +34,19 @@ func editPolicy(ctx context.Context, s settings, name string, add, remove []stri
 
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
-		err = repo.EditPolicy(ctx, add, remove)
+		err = repo.EditPolicy(ctx, edit)
+	}
+	var relayed bool
+	if err == nil {
+		relayed, err = repo.Relayed(ctx)
 	}
 	if err != nil {
 		say("git-relay policy: %s: %s", name, oneLine(err))
 		return 1
+	}
+	if !relayed && len(edit.Protect)+len(edit.Unprotect) > 0 {
+		say("git-relay policy: %s: the protected paths apply once the repository is switched to git-relay; "+
+			"until then the Bash server refuses .github/ to workers and nothing else", fullName(repo))
 	}
 	return 0
 }

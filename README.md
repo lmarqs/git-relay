@@ -22,7 +22,8 @@ follow the same rules:
 
 A push is also refused when its new commits:
 
-- change anything in `.github/`, other than by merging what GitHub already has;
+- change a protected path, other than by merging what GitHub already has. `.github` is protected until the repository's
+  policy says otherwise;
 - hold a secret that gitleaks finds;
 - add a file over 5 MiB, or 100 MiB on a Dolt ref, that no branch on GitHub has yet;
 - merge more than two parents.
@@ -69,10 +70,12 @@ Run these on the server as the `git` user. `OWNER/REPO` is a repository under th
 | `git-relay switch OWNER/REPO off` | Hands it back to the older server, written in Bash, that git-relay replaces |
 | `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's, or with the last fetch, warning on stderr, when GitHub cannot be reached |
 | `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all, which also runs the older server's sync and fails without it |
-| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Changes which `refs/dolt/` refs a push may publish |
+| `git-relay policy OWNER/REPO [--add REF]... [--remove REF]...` | Changes which `refs/dolt/` refs a push may publish |
+| `git-relay policy OWNER/REPO [--protect PATH]... [--unprotect PATH]...` | Changes which files and directories a push may not change |
 
 When `switch on` finds branches, tags or Dolt refs that GitHub lacks, it keeps them under `refs/legacy/` and lists them.
-Push a branch you still need under a name GitHub does not have. Tags cannot be pushed through git-relay.
+Push a branch you still need under a name GitHub does not have. Tags cannot be pushed to a repository that mirrors
+GitHub.
 
 ## Configure
 

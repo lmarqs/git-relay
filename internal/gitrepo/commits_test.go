@@ -69,9 +69,9 @@ func (v vetting) orphan(t *testing.T, branch string) {
 	v.work.Git(t, "rm", "--quiet", "-r", "-f", "--ignore-unmatch", ".")
 }
 
-func (v vetting) touches(t *testing.T, r relay.Range) bool {
+func (v vetting) touches(t *testing.T, r relay.Range, paths ...string) string {
 	t.Helper()
-	touched, err := v.repo.Commits().Touches(context.Background(), r, ".github")
+	touched, err := v.repo.Commits().Touches(context.Background(), r, paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestTouches(t *testing.T) {
 		}, true},
 		"a .github below the root":      {change("x/.github/y"), false},
 		"a name that only starts so":    {change(".githubx/y"), false},
-		"a file named as the directory": {change(".github"), false},
+		"a file named as the directory": {change(".github"), true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -278,10 +278,30 @@ func TestTouches(t *testing.T) {
 
 			tip := c.tip(t, v)
 
-			if got := v.touches(t, toVet(mirrored, workerBranch, tip)); got != c.want {
-				t.Errorf("Touches = %v, want %v", got, c.want)
+			if got := v.touches(t, toVet(mirrored, workerBranch, tip), ".github"); (got == ".github") != c.want {
+				t.Errorf("Touches = %q, want a change: %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestTouchesNamesTheFirstPathChanged(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	tip := v.commit(t, map[string]string{"infra/prod/main.tf": "x", "CODEOWNERS": "x", "infrared": "x"})
+	r := toVet(mirrored, workerBranch, tip)
+	for _, c := range []struct {
+		paths []string
+		want  string
+	}{
+		{[]string{".github", "CODEOWNERS", "infra"}, "CODEOWNERS"},
+		{[]string{"infra/prod"}, "infra/prod"},
+		{[]string{".github", "infra/dev", "OWNERS", "main.tf"}, ""},
+		{nil, ""},
+	} {
+		if got := v.touches(t, r, c.paths...); got != c.want {
+			t.Errorf("Touches(%q) = %q, want %q", c.paths, got, c.want)
+		}
 	}
 }
 
@@ -412,7 +432,7 @@ func TestRanges(t *testing.T) {
 		v := newVetting(t)
 		v.ref(t, workerBranch, v.commit(t, workflow))
 
-		if !v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean))) {
+		if v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean)), ".github") == "" {
 			t.Error("the commit on the local branch is not vetted")
 		}
 	})
@@ -423,7 +443,7 @@ func TestRanges(t *testing.T) {
 		relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/relay/heads/main")
 		v.ref(t, "refs/heads/main", v.commit(t, workflow))
 
-		if !v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean))) {
+		if v.touches(t, toVet(mirrored, workerBranch, v.commit(t, clean)), ".github") == "" {
 			t.Error("the history is not vetted")
 		}
 	})
@@ -434,7 +454,7 @@ func TestRanges(t *testing.T) {
 			v := newVetting(t)
 			v.ref(t, ref, v.commit(t, workflow))
 
-			if v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean))) {
+			if v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean)), ".github") != "" {
 				t.Errorf("the commit on %s is vetted", ref)
 			}
 		}
@@ -495,7 +515,7 @@ func TestCommitsReportGitFailure(t *testing.T) {
 		"IsAncestor of missing": func() error { _, err := commits.IsAncestor(ctx, absentObject, v.base); return err },
 		"IsAncestor to missing": func() error { _, err := commits.IsAncestor(ctx, v.base, absentObject); return err },
 		"HasOctopus":            func() error { _, err := commits.HasOctopus(ctx, absentRange); return err },
-		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, ".github"); return err },
+		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, []string{".github"}); return err },
 		"BlobOver":              func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
 	}
 	for name, call := range calls {
@@ -514,5 +534,23 @@ func TestCommitsReportGitFailure(t *testing.T) {
 	fakeGit(t, v.repo, on("cat-file", "exit 1"))
 	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, tip), blobLimit); err == nil {
 		t.Error("BlobOver: no error when cat-file fails")
+	}
+}
+
+func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	relaytest.Git(t, v.repo.Path(), "config", "diff.ignoreSubmodules", "all")
+	v.work.Git(t, "update-index", "--add", "--cacheinfo", "160000,"+v.base+",vendor/sdk")
+	v.work.Git(t, "commit", "--quiet", "-m", "submodule")
+	tip := v.work.Git(t, "rev-parse", "HEAD")
+	v.publish(t, tip)
+
+	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor"); got != "vendor" {
+		t.Errorf("Touches = %q, want vendor", got)
+	}
+	// What is below a submodule changes with it.
+	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor/sdk/config.yml"); got != "vendor/sdk/config.yml" {
+		t.Errorf("Touches = %q, want vendor/sdk/config.yml", got)
 	}
 }
