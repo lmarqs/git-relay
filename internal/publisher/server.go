@@ -37,6 +37,8 @@ const (
 	responseTimeout = 10 * time.Second
 	stopTimeout     = 10 * time.Second
 	maxLogged       = 4 << 10
+	// For a publish, waiting for a slot included.
+	publishTimeout = 120 * time.Second
 	// Under the 30 s a caller has for a refresh, so that it hears that GitHub
 	// hangs before it gives up.
 	maxTokenWait = 20 * time.Second
@@ -189,8 +191,10 @@ func listen(socket string) (*net.UnixListener, error) {
 }
 
 func (s *Server) handler(scratch string) http.Handler {
-	p := pusher{
-		root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath, limit: s.Limit,
+	p := pusher{root: s.Root, scratch: scratch, token: s.PushToken, protocols: s.Protocols, gitPath: s.gitPath}
+	limit := s.Limit
+	if limit == nil {
+		limit = context.WithTimeout
 	}
 	publishes, tokens := make(slots, maxConcurrent), make(slots, maxConcurrent)
 	mux := http.NewServeMux()
@@ -208,7 +212,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			reply(w, report(session.Repo, refused(err.Error())))
 			return
 		}
-		ctx, cancel := timeLimit(s.Limit).of(r.Context(), cmp.Or(s.PublishTimeout, pushTimeout))
+		ctx, cancel := limit(r.Context(), cmp.Or(s.PublishTimeout, publishTimeout))
 		defer cancel()
 		var outcome relay.Outcome
 		var failed error

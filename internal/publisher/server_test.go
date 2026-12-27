@@ -81,6 +81,31 @@ func TestClientPublishes(t *testing.T) {
 	})
 }
 
+func TestPublishTimeoutAboveTheDefault(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	s := f.server()
+	s.PublishTimeout = 5 * time.Minute
+	var left time.Duration
+	// The token is asked for with the context the push then runs under.
+	s.PushToken = func(ctx context.Context, _ string) (string, error) {
+		if deadline, ok := ctx.Deadline(); ok {
+			left = time.Until(deadline)
+		}
+		return "", nil
+	}
+	d := start(t, s, shortSocket(t))
+
+	got, err := d.client.Publish(f.session())(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
+
+	if err != nil || got != (relay.Outcome{Result: relay.Accepted}) {
+		t.Fatalf("outcome = %+v, %v", got, err)
+	}
+	if left <= 4*time.Minute {
+		t.Errorf("the push had %s left, want 5 min", left)
+	}
+}
+
 func TestClientReadsToken(t *testing.T) {
 	t.Parallel()
 	const url = "https://github.com/o/r.git"

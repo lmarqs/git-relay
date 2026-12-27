@@ -436,34 +436,22 @@ func hang(f *fixture, subcommand string) (ran string) {
 
 func TestPublishTimesOutInTheWalk(t *testing.T) {
 	t.Parallel()
-	cases := map[string]struct{ push, caller time.Duration }{
-		"the push timeout":      {push: time.Second, caller: time.Minute},
-		"the caller's deadline": {push: time.Minute, caller: time.Second},
+	f := newFixture(t)
+	old := f.shared("old")
+	f.setRef(branch, old)
+	pubs := []relay.Publication{{Ref: branch, Old: old, New: f.quarantined("tip", old)}}
+	ran := hang(f, "cat-file")
+	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, ran))(context.Background(), time.Second)
+	defer cancel()
+
+	got, err := f.pusher().publish(ctx, f.session(), pubs)
+
+	// Nothing was asked of the upstream, so nothing is said of it.
+	if got != (relay.Outcome{}) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("publish = %+v, %v, want no outcome and the deadline", got, err)
 	}
-	for name, limit := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			old := f.shared("old")
-			f.setRef(branch, old)
-			pubs := []relay.Publication{{Ref: branch, Old: old, New: f.quarantined("tip", old)}}
-			ran := hang(f, "cat-file")
-			p := f.pusher()
-			p.timeout = limit.push
-			p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
-			ctx, cancel := p.limit(context.Background(), limit.caller)
-			defer cancel()
-
-			got, err := p.publish(ctx, f.session(), pubs)
-
-			// Nothing was asked of the upstream, so nothing is said of it.
-			if got != (relay.Outcome{}) || !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("publish = %+v, %v, want no outcome and the deadline", got, err)
-			}
-			if late := relaytest.Since(t, ran) - min(limit.push, limit.caller); late >= pipeWait {
-				t.Errorf("returned %s after the time ran out", late)
-			}
-		})
+	if late := relaytest.Since(t, ran) - time.Second; late >= pipeWait {
+		t.Errorf("returned %s after the time ran out", late)
 	}
 }
 
@@ -473,14 +461,13 @@ func TestPublishTimesOutListingRefs(t *testing.T) {
 	f.hook(f.upstream, "pre-receive", "exit 1")
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 	ran := hang(f, "ls-remote")
-	p := f.pusher()
-	p.timeout = 3 * time.Second
-	p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
+	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, ran))(context.Background(), 3*time.Second)
+	defer cancel()
 
-	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
+	got := outcomeOf(t)(f.pusher().publish(ctx, f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
-	if late := relaytest.Since(t, ran) - p.timeout; late >= pipeWait {
+	if late := relaytest.Since(t, ran) - 3*time.Second; late >= pipeWait {
 		t.Errorf("returned %s after the time ran out", late)
 	}
 }
@@ -734,16 +721,15 @@ func TestPublishTimesOut(t *testing.T) {
 	f := newFixture(t)
 	ran := filepath.Join(f.base, "hung")
 	f.hook(f.upstream, "pre-receive", "(: > '"+ran+"'; exec sleep 30); exit 1")
-	p := f.pusher()
-	p.timeout = time.Second
-	p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))
+	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, ran))(context.Background(), time.Second)
+	defer cancel()
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 
-	got := outcomeOf(t)(p.publish(context.Background(), f.session(), pubs))
+	got := outcomeOf(t)(f.pusher().publish(ctx, f.session(), pubs))
 
 	wantResult(t, got, relay.Unreachable)
 	// A helper left running would hold git's pipes until pipeWait closes them.
-	if late := relaytest.Since(t, ran) - p.timeout; late >= pipeWait {
+	if late := relaytest.Since(t, ran) - time.Second; late >= pipeWait {
 		t.Errorf("returned %s after the time ran out", late)
 	}
 	if at := f.ref(branch); at != "" {

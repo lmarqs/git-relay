@@ -29,7 +29,6 @@ type Session struct{ Repo, URL, Quarantine string }
 
 const (
 	maxPublications = 100
-	pushTimeout     = 120 * time.Second
 	// How long a killed git may hold its pipes open before they are closed.
 	pipeWait = 5 * time.Second
 	// The upstream writes to stderr as much as it likes; stdout has room for a
@@ -49,22 +48,9 @@ type pusher struct {
 	root      string // git root: the session's paths lie inside it
 	scratch   string // the daemon's own directory, where each push's repository is made
 	token     Token
-	protocols string        // value of GIT_RELAY_PROTOCOLS
-	timeout   time.Duration // for the upstream push; 0 is 120 s
-	extraEnv  []string      // added to git's environment; only tests set it
-	gitPath   string        // "" is git from PATH; only tests set it
-	limit     timeLimit
-}
-
-// timeLimit is context.WithTimeout when nil; only tests set it, to start the
-// clock later.
-type timeLimit func(context.Context, time.Duration) (context.Context, context.CancelFunc)
-
-func (l timeLimit) of(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if l == nil {
-		return context.WithTimeout(ctx, d)
-	}
-	return l(ctx, d)
+	protocols string   // value of GIT_RELAY_PROTOCOLS
+	extraEnv  []string // added to git's environment; only tests set it
+	gitPath   string   // "" is git from PATH; only tests set it
 }
 
 // publish writes pubs upstream in one atomic push, each leased on its Old. The
@@ -96,12 +82,6 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		env = append(env, borrowed.variable+"="+view)
 	}
 
-	timeout := p.timeout
-	if timeout == 0 {
-		timeout = pushTimeout
-	}
-	ctx, cancel := p.limit.of(ctx, timeout)
-	defer cancel()
 	if err := fastForwards(ctx, p.gitPath, env, pubs); err != nil {
 		if ctx.Err() != nil {
 			return relay.Outcome{}, fmt.Errorf("checking the history did not finish: %w", ctx.Err())

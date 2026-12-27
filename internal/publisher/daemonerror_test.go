@@ -83,7 +83,9 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
 			}
 			if hung != "" {
-				relaytest.Since(t, hung)
+				if late := relaytest.Since(t, hung) - s.PublishTimeout; late >= pipeWait {
+					t.Errorf("answered %s after the time ran out", late)
+				}
 			}
 			if asked.Load() != c.asked {
 				t.Errorf("the token function ran %d times, want %d", asked.Load(), c.asked)
