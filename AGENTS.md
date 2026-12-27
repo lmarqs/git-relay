@@ -36,7 +36,7 @@ Always:
 - Send text for clients through `say` or `relay.WithoutRetryPhrases`: `bd sync` retries on some phrases, which only the
   refusal of a ref that moved may carry.
 - Start commit messages with `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `ci:` or `chore:`. On `main`, `fix:`
-  and `feat:` publish a release.
+  and `feat:` publish a release. Give a breaking change a `BREAKING CHANGE:` footer too: a `!` alone publishes none.
 
 Ask first:
 

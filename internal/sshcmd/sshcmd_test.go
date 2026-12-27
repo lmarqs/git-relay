@@ -119,10 +119,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// replaceThisProcess takes the service, the path, and then the environment
-// git-shell is to get.
+// replaceThisProcess takes the shell, the service, the path, and then the
+// environment the shell is to get.
 func replaceThisProcess(call string, args []string) error {
-	return sshcmd.Exec(args[0], args[1], args[2:])
+	return sshcmd.Exec(args[0], args[1], args[2], args[3:])
 }
 
 // fakeShell reports how it was run.
@@ -144,8 +144,8 @@ func TestExec(t *testing.T) {
 	shell := filepath.Join(t.TempDir(), "shell")
 	relaytest.WriteScript(t, shell, fakeShell)
 
-	out, err := replaced(t, "exec", []string{"GIT_SHELL=" + shell},
-		"git upload-pack", "Medprev/r.git", "GIT_RELAY_LOCK_FD=7")
+	out, err := replaced(t, "exec", nil,
+		shell, "git upload-pack", "Medprev/r.git", "GIT_RELAY_LOCK_FD=7")
 
 	want := "args=2\narg=-c\narg=git upload-pack 'Medprev/r.git'\nlock=7\n"
 	if err != nil || out != want {
@@ -157,11 +157,10 @@ func TestExecRunsTheGitShellOnPathInTheEnvironmentGiven(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	relaytest.WriteScript(t, filepath.Join(dir, "git-shell"), fakeShell)
-	// With no GIT_SHELL, git-shell is the one on PATH. It is given an empty
-	// environment, so it sees none of this process's variables.
+	// It is given an empty environment, so it sees none of this process's variables.
 	env := []string{"PATH=" + dir, "GIT_RELAY_LOCK_FD=1"}
 
-	out, err := replaced(t, "exec", env, "git-upload-pack", "x")
+	out, err := replaced(t, "exec", env, "git-shell", "git-upload-pack", "x")
 
 	if want := "args=2\narg=-c\narg=git-upload-pack 'x'\nlock=unset\n"; err != nil || out != want {
 		t.Errorf("git-shell got %q, %v; want %q", out, err, want)
@@ -171,7 +170,7 @@ func TestExecRunsTheGitShellOnPathInTheEnvironmentGiven(t *testing.T) {
 func TestExecReportsAMissingGitShell(t *testing.T) {
 	t.Parallel()
 	missing := filepath.Join(t.TempDir(), "git-shell")
-	out, err := replaced(t, "exec", []string{"GIT_SHELL=" + missing}, "git-upload-pack", "x")
+	out, err := replaced(t, "exec", nil, missing, "git-upload-pack", "x")
 	if err == nil || !strings.Contains(out, missing) {
 		t.Errorf("Exec = %q, %v; want an error naming %s", out, err, missing)
 	}

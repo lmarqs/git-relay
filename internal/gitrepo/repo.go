@@ -156,7 +156,7 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
-	protected, err := r.protectedPaths(ctx, filepath.Join(r.dir, policyFile))
+	protected, err := protectedPaths(ctx, filepath.Join(r.dir, policyFile))
 	if err != nil {
 		return relay.Snapshot{}, err
 	}

@@ -79,16 +79,29 @@ GitHub.
 
 ## Configure
 
-git-relay reads environment variables. [The architecture page](docs/architecture.md#settings-come-from-the-environment)
-lists them with the defaults a server uses.
+Every command reads `/etc/git-relay/config`, in the format of Git's own config, and fails without it. Set only what
+differs from the defaults, or `relay.root` if nothing does: a file that sets nothing is refused.
 
-The credential is a GitHub App: the publisher takes its ID from `GIT_RELAY_APP_ID` and its private key from standard
-input. For each push, it gets a token that writes to that one repository. Without an App, it cannot push to GitHub.
+```ini
+[relay]
+    root = /srv/git
+[publisher "credentials.github"]
+    appId = 123456
+```
+
+Only root may write the file, and the `git` and `git-relay` users must be able to read it.
+[The architecture page](docs/architecture.md#settings-come-from-one-file) lists every setting. To use another file, put
+its absolute path in `GIT_RELAY_CONFIG`, for `sshd` (`SetEnv`), for the publisher's unit (`Environment=`) and in the
+shell you run the commands from: they must all read the same file.
+
+The credential is a GitHub App: the publisher takes its ID from `publisher.credentials.github.appId`, and its private
+key from standard input, where the systemd unit puts it. For each push, it gets a token that writes to that one
+repository. Without an App, it cannot push to GitHub.
 
 ## Develop
 
-`.worktrees/setup` installs the tools and creates `.env.yaml`, which points git-relay at `.data/` in the checkout. Then
-build it and start the publisher:
+`.worktrees/setup` installs the tools and creates `.data/config` from [config.example](config.example), which keeps
+everything but a socket in the checkout. `mise` points git-relay at it. Then build it and start the publisher:
 
 ```sh
 mise run build

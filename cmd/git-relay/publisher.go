@@ -20,7 +20,7 @@ func runPublisher(ctx context.Context, s settings) int {
 		say("git-relay publisher: read the App key: %v", err)
 		return 1
 	}
-	app, err := githubapp.New(os.Getenv("GIT_RELAY_APP_ID"), key)
+	app, err := githubapp.New(s.appID, key)
 	if err != nil {
 		say("git-relay publisher: %v", err)
 		return 1

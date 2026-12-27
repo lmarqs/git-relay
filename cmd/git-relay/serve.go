@@ -109,16 +109,16 @@ func serve(ctx context.Context, s settings) int {
 		if err != nil {
 			return err
 		}
-		return sshcmd.Exec(service, found+".git", env)
+		return sshcmd.Exec(s.gitShell, service, found+".git", env)
 	})
 }
 
 // delegate replaces this process with the Bash server's git-serve, which finds
-// the command, the environment and the directory as sshd left them.
+// the command and the directory as sshd left them.
 func delegate(ctx context.Context, s settings, held *gitrepo.SettingsLock) int {
 	return handOver(ctx, held, func() error {
-		err := syscall.Exec(s.serveBash, []string{s.serveBash}, os.Environ())
-		return fmt.Errorf("run %s: %w", s.serveBash, err)
+		err := syscall.Exec(s.bashServe, []string{s.bashServe}, s.bashEnvironment())
+		return fmt.Errorf("run %s: %w", s.bashServe, err)
 	})
 }
 

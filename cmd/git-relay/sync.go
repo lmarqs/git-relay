@@ -92,7 +92,8 @@ func switchedRepos(ctx context.Context, root string, names []string, report func
 }
 
 func bashSync(ctx context.Context, s settings, names []string) error {
-	cmd := exec.CommandContext(ctx, s.gitSync, names...)
+	cmd := exec.CommandContext(ctx, s.bashSync, names...)
+	cmd.Env = s.bashEnvironment()
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	// git-sync starts Git, which stopping the script alone would leave running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

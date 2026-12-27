@@ -1,7 +1,6 @@
 package gitrepo
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -132,7 +131,7 @@ func cleanPaths(paths []string) ([]string, error) {
 }
 
 func (r *Repo) editProtected(ctx context.Context, file string, protect, unprotect []string) error {
-	paths, err := r.protectedPaths(ctx, file)
+	paths, err := protectedPaths(ctx, file)
 	if err != nil {
 		return err
 	}
@@ -198,43 +197,34 @@ func (r *Repo) holdsPattern(ctx context.Context, file, pattern string) (bool, er
 	return err == nil, err
 }
 
-var errNoPolicy = errors.New("no policy")
-
-func ignoreNoPolicy(err error) error {
-	if errors.Is(err, errNoPolicy) {
-		return nil
+// readPolicy takes a missing policy for an empty one, but not a link that lost
+// its target.
+func readPolicy(file string) (Config, error) {
+	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
+		return Config{}, nil
 	}
-	return err
+	return ReadConfig(file)
 }
 
-// readPolicy returns what the policy file holds, or errNoPolicy when there is
-// none. A link to nothing is no missing policy, but one that was lost.
-func readPolicy(file string) ([]byte, error) {
-	if _, err := os.Lstat(file); errors.Is(err, fs.ErrNotExist) {
-		return nil, errNoPolicy
-	}
-	content, err := os.ReadFile(file)
+func policyEntries(ctx context.Context, file string) ([]ConfigEntry, error) {
+	policy, err := readPolicy(file)
 	if err != nil {
 		return nil, err
 	}
-	// Git ends a value at a NUL, so that it could read as an empty one.
-	if bytes.IndexByte(content, 0) >= 0 {
-		return nil, fmt.Errorf("%s: holds a NUL byte", file)
-	}
-	return content, nil
+	return policy.Entries(ctx)
 }
 
 // copyToTemporary copies path, which may not exist yet, to a new file beside it.
 func copyToTemporary(path string) (string, error) {
-	content, err := readPolicy(path)
-	if ignoreNoPolicy(err) != nil {
+	policy, err := readPolicy(path)
+	if err != nil {
 		return "", err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
 		return "", err
 	}
-	_, err = f.Write(content)
+	_, err = f.Write(policy.content)
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(f.Name())
 		return "", err
@@ -244,12 +234,8 @@ func copyToTemporary(path string) (string, error) {
 
 // doltPolicy returns the patterns that opt Dolt refs in.
 func (r *Repo) doltPolicy(ctx context.Context) ([]string, error) {
-	content, err := readPolicy(filepath.Join(r.dir, policyFile))
-	if err != nil {
-		return nil, ignoreNoPolicy(err)
-	}
-	patterns, err := r.policyValues(ctx, content, policyKey)
-	return slices.DeleteFunc(patterns, func(pattern string) bool {
+	entries, err := policyEntries(ctx, filepath.Join(r.dir, policyFile))
+	return slices.DeleteFunc(valuesOf(entries, policyKey), func(pattern string) bool {
 		return !strings.HasPrefix(pattern, doltPatternPrefix)
 	}), err
 }
@@ -257,46 +243,25 @@ func (r *Repo) doltPolicy(ctx context.Context) ([]string, error) {
 // ProtectedBeyondDefault returns the paths that only the repository's policy
 // protects.
 func (r *Repo) ProtectedBeyondDefault(ctx context.Context) ([]string, error) {
-	paths, err := r.protectedPaths(ctx, filepath.Join(r.dir, policyFile))
+	paths, err := protectedPaths(ctx, filepath.Join(r.dir, policyFile))
 	return without(paths, defaultProtected), err
 }
 
 // protectedPaths returns the paths that the policy in file protects.
-func (r *Repo) protectedPaths(ctx context.Context, file string) ([]string, error) {
-	// Read once: another policy may replace it between two reads.
-	content, err := readPolicy(file)
-	if ignoreNoPolicy(err) != nil {
+func protectedPaths(ctx context.Context, file string) ([]string, error) {
+	entries, err := policyEntries(ctx, file)
+	if err != nil {
 		return nil, err
 	}
-	var listed [2][]string
-	for i, key := range []string{protectedKey, unprotectedKey} {
-		values, err := r.policyValues(ctx, content, key)
-		if err != nil {
-			return nil, err
-		}
-		// Written by hand, one may be spelled as no changed file's name is.
-		if listed[i], err = cleanPaths(values); err != nil {
-			return nil, fmt.Errorf("%s: %s: %w", file, key, err)
-		}
-	}
-	protected, unprotected := listed[0], listed[1]
-	return append(without(defaultProtected, unprotected), protected...), nil
-}
-
-// policyValues returns the values that a policy has for key.
-func (r *Repo) policyValues(ctx context.Context, content []byte, key string) ([]string, error) {
-	// Git gets what was read: it takes a file that it cannot open, an included one
-	// too, for an empty one.
-	call := r.command(ctx, "config", "--file", "-", "--no-includes", "-z", "--get-all", key)
-	call.cmd.Stdin = bytes.NewReader(content)
-	out, err := call.run()
-	if saidNo(err) {
-		return nil, nil
-	}
+	protected, err := cleanPaths(valuesOf(entries, protectedKey))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", policyFile, err)
+		return nil, fmt.Errorf("%s: %s: %w", file, protectedKey, err)
 	}
-	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
+	unprotected, err := cleanPaths(valuesOf(entries, unprotectedKey))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", file, unprotectedKey, err)
+	}
+	return append(without(defaultProtected, unprotected), protected...), nil
 }
 
 // saidNo reports whether Git's answer was "no", which it gives as exit code 1.

@@ -107,10 +107,12 @@ const limit = 60 * time.Second
 type server struct {
 	t                                 *testing.T
 	dir, root, upstream, repo, socket string
-	settings                          []string // for serve, the hook and the daemon
-	shim                              string   // what GIT_SSH_COMMAND names
-	daemonLog                         *buffer
-	daemon                            *exec.Cmd
+	// For serve, the hook and the daemon: a name with a dot in it is a key of the
+	// configuration file, any other a variable.
+	settings  []string
+	shim      string // what GIT_SSH_COMMAND names
+	daemonLog *buffer
+	daemon    *exec.Cmd
 }
 
 func newServer(t *testing.T, settings ...string) *server {
@@ -148,15 +150,17 @@ func newServer(t *testing.T, settings ...string) *server {
 
 	s.gitleaks("exit 0")
 	s.settings = append([]string{
-		"GIT_ROOT=" + s.root,
-		"GITLEAKS=" + s.path("gitleaks"),
-		"GIT_RELAY_SOCKET=" + s.socket,
-		"GIT_SHELL=" + gitShell,
+		"relay.root=" + s.root,
+		"relay.gitleaks=" + s.path("gitleaks"),
+		"publisher.socket=" + s.socket,
+		"publisher.state=" + s.path("state"),
+		"publisher.protocols=https:file",
+		"relay.gitShell=" + gitShell,
 		// What the server installs for the repositories git-relay does not serve.
-		"GIT_SERVE_BASH=" + relaytest.BashScript(t, "git-serve"),
-		"GIT_SYNC=" + relaytest.BashScript(t, "git-sync"),
-		"GIT_RELAY_HOOKS=" + filepath.Join(dir, "hooks"),
-		"PUBLISH_STATE=" + s.path("published"),
+		"bash.serve=" + relaytest.BashScript(t, "git-serve"),
+		"bash.sync=" + relaytest.BashScript(t, "git-sync"),
+		"relay.hooks=" + filepath.Join(dir, "hooks"),
+		"bash.publisherState=" + s.path("published"),
 	}, settings...)
 	s.writeShim()
 	s.startDaemon()
@@ -190,7 +194,7 @@ func (s *server) serveFromHere(daemon *publisher.Server) {
 			s.t.Fatalf("no daemon on %s: %v", socket, err)
 		}
 	}
-	s.settings = append(s.settings, "GIT_RELAY_SOCKET="+socket)
+	s.settings = append(s.settings, "publisher.socket="+socket)
 	s.writeShim()
 }
 
@@ -236,11 +240,43 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 
 // environment is all that a process of the server's gets.
 func (s *server) environment(more ...string) []string {
-	env := []string{
+	s.t.Helper()
+	var config, variables []string
+	for _, setting := range slices.Concat(s.settings, more) {
+		if name, _, _ := strings.Cut(setting, "="); strings.Contains(name, ".") {
+			config = append(config, setting)
+		} else {
+			variables = append(variables, setting)
+		}
+	}
+	return append([]string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + s.root,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_RELAY_CONFIG=" + s.writeNewConfig(config),
+	}, variables...)
+}
+
+func (s *server) writeNewConfig(settings []string) (file string) {
+	s.t.Helper()
+	var content strings.Builder
+	for _, setting := range settings {
+		name, value, _ := strings.Cut(setting, "=")
+		// Between a section and a key, the subsection: any dots in it are its own.
+		section, key, _ := strings.Cut(name, ".")
+		if last := strings.LastIndex(key, "."); last >= 0 {
+			section, key = fmt.Sprintf("%s %q", section, key[:last]), key[last+1:]
+		}
+		fmt.Fprintf(&content, "[%s]\n\t%s = %q\n", section, key, value)
 	}
-	return append(append(env, s.settings...), more...)
+	f, err := os.CreateTemp(s.dir, "config-")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content.String()); err != nil {
+		s.t.Fatal(err)
+	}
+	return f.Name()
 }
 
 // writeShim makes the command that stands in for ssh and sshd: the user of the
@@ -260,7 +296,7 @@ func (s *server) startDaemon() {
 	s.t.Helper()
 	s.daemon = exec.Command(filepath.Join(binaries, "git-relay"), "publisher")
 	s.daemon.Dir = s.dir
-	s.daemon.Env = s.environment("STATE_DIRECTORY="+s.path("state"), "GIT_RELAY_PROTOCOLS=https:file")
+	s.daemon.Env = s.environment()
 	s.daemon.Stderr = s.daemonLog
 	if err := s.daemon.Start(); err != nil {
 		s.t.Fatal(err)
@@ -334,7 +370,7 @@ func (s *server) fakeShell() string {
 	path := s.path("shell")
 	relaytest.WriteScript(s.t, path, `echo "shell $*"
 echo "lock=${GIT_RELAY_LOCK_FD-unset}"`)
-	return "GIT_SHELL=" + path
+	return "relay.gitShell=" + path
 }
 
 // The number of the lock's descriptor is the kernel's choice.
@@ -713,7 +749,7 @@ func TestThirtyTwoRetriesAreFast(t *testing.T) {
 	// Set after the clone, and long enough for the first push to reach the
 	// upstream on a slow machine.
 	const fetchTimeout = 10 * time.Second
-	s.settings = append(s.settings, "GIT_RELAY_FETCH_TIMEOUT="+fetchTimeout.String())
+	s.settings = append(s.settings, "relay.fetchTimeout="+fetchTimeout.String())
 	s.writeShim()
 	push := func() { c.refused(unreachablePush, "push", "origin", "HEAD:refs/heads/x") }
 
@@ -774,7 +810,7 @@ func TestCrashAfterUpstreamAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	s.settings = append(s.settings, "GIT_RELAY_SOCKET="+proxy)
+	s.settings = append(s.settings, "publisher.socket="+proxy)
 	s.writeShim()
 	cmd, _, stderr := c.command("push", "origin", "HEAD:refs/heads/x")
 	if err := cmd.Start(); err != nil {
@@ -818,7 +854,7 @@ func TestCrashAfterUpstreamAccepted(t *testing.T) {
 	if relay, upstream := objectAt(t, s.repo, "refs/heads/x"), objectAt(t, s.upstream, "refs/heads/agents/x"); relay != "" || upstream != head {
 		t.Fatalf("the crash left the relay at %q and the upstream at %q, want none and %q", relay, upstream, head)
 	}
-	s.settings = append(s.settings, "GIT_RELAY_SOCKET="+s.socket)
+	s.settings = append(s.settings, "publisher.socket="+s.socket)
 	s.writeShim()
 	c.git("fetch", "-q", "origin")
 	if got := c.git("rev-parse", "origin/x"); got != head {
@@ -1047,7 +1083,7 @@ func TestPushOutsideServeRefused(t *testing.T) {
 	// Nothing, a descriptor that is not the lock's, one that is not open and no number.
 	for _, descriptor := range []string{"", "2", "99", "x"} {
 		cmd, _, stderr := c.command("push", s.repo, "HEAD:refs/heads/x")
-		cmd.Env = append(append(cmd.Env, s.settings...), "GIT_ACTOR=worker-1", "GIT_RELAY_LOCK_FD="+descriptor)
+		cmd.Env = append(append(cmd.Env, s.environment()...), "GIT_ACTOR=worker-1", "GIT_RELAY_LOCK_FD="+descriptor)
 		err := cmd.Run()
 		if want := "push refused: o/r takes pushes only through git-serve"; err == nil || !strings.Contains(stderr.String(), want) {
 			t.Errorf("with GIT_RELAY_LOCK_FD=%q: %v, want %q in:\n%s", descriptor, err, want, stderr)
@@ -1124,8 +1160,8 @@ func TestUsage(t *testing.T) {
 			t.Errorf("git-relay %q = %+v, want exit 2 and %q", args, got, want)
 		}
 	}
-	s.settings = append(s.settings, "GIT_RELAY_FETCH_TIMEOUT=soon")
-	if got := s.relay("sync"); got.exit != 1 || !strings.Contains(got.stderr, "GIT_RELAY_FETCH_TIMEOUT") {
+	s.settings = append(s.settings, "relay.fetchTimeout=soon")
+	if got := s.relay("sync"); got.exit != 1 || !strings.Contains(got.stderr, "relay.fetchtimeout: ") {
 		t.Errorf("a limit that is no duration = %+v", got)
 	}
 }
@@ -1133,8 +1169,8 @@ func TestUsage(t *testing.T) {
 func TestPublisherNeedsBothHalvesOfTheApp(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.settings = append(s.settings, "GIT_RELAY_APP_ID=123", "STATE_DIRECTORY="+s.path("other-state"),
-		"GIT_RELAY_SOCKET="+s.path("o.sock"))
+	s.settings = append(s.settings, "publisher.credentials.github.appId=123", "publisher.state="+s.path("other-state"),
+		"publisher.socket="+s.path("o.sock"))
 	got := s.relay("publisher")
 	if got.exit != 1 || !strings.Contains(got.stderr, "the App ID is set and its key is empty") {
 		t.Errorf("publisher with an ID and no key = %+v", got)
@@ -1146,7 +1182,7 @@ func TestPushWithoutADaemonIsNoOutage(t *testing.T) {
 	s := newServer(t)
 	c := s.clone("worker-1")
 	c.commit("work", "work\n")
-	s.settings = append(s.settings, "GIT_RELAY_SOCKET="+s.path("none.sock"))
+	s.settings = append(s.settings, "publisher.socket="+s.path("none.sock"))
 	s.writeShim()
 
 	_, stderr := c.refused(unconfirmed, "push", "origin", "HEAD:refs/heads/x")
@@ -1283,7 +1319,7 @@ func TestServeAsksTheDaemonForAGitHubToken(t *testing.T) {
 	go daemon.Serve(listener)
 	defer daemon.Close()
 
-	got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell(), "GIT_RELAY_SOCKET="+socket)
+	got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell(), "publisher.socket="+socket)
 	if got.exit != 1 || got.stderr != unreachableFetch+"\n" || got.stdout != "" {
 		t.Errorf("serve = %+v", got)
 	}
@@ -1938,7 +1974,7 @@ func (s *server) recordWhoHasTheLock(repo string) (record string) {
 	}
 	// Git puts GIT_EXEC_PATH first on a hook's PATH. --no-replace-objects marks
 	// the hook's own Git.
-	relaytest.WriteScript(s.t, s.path("exec", "git"), "case \"$*\" in receive-pack*|*--no-replace-objects*)\n"+
+	relaytest.WriteScript(s.t, s.path("exec", "git"), "case \"$*\" in receive-pack*|config*|*--no-replace-objects*)\n"+
 		look(`"$*"`)+"\n;; esac\nexec "+quote(git)+` "$@"`)
 	s.gitleaks(look("gitleaks"))
 	s.settings = append(s.settings, "GIT_EXEC_PATH="+s.path("exec"))
@@ -1978,7 +2014,7 @@ func TestServeGivesTheLocksToGitShellAlone(t *testing.T) {
 	relaytest.WriteScript(t, s.path("bin", "git"), look(`"$*"`)+"\nexec "+quote(git)+` "$@"`)
 	relaytest.WriteScript(t, s.path("shell"), look("git-shell"))
 
-	got := s.serve("git-upload-pack 'o/r.git'", "GIT_SHELL="+s.path("shell"),
+	got := s.serve("git-upload-pack 'o/r.git'", "relay.gitShell="+s.path("shell"),
 		"PATH="+s.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	record, err := os.ReadFile(seen)
@@ -2100,22 +2136,22 @@ func (s *server) pausingGit() (setting, began, release string) {
 func TestRequestsHoldTheSettingsLock(t *testing.T) {
 	t.Parallel()
 	type request func(s *server) (cmd *exec.Cmd, began, release string)
-	handedTo := func(variable string, command string) request {
+	handedTo := func(setting string, command string) request {
 		return func(s *server) (*exec.Cmd, string, string) {
 			pause, began, release := s.pausing()
 			relaytest.WriteScript(s.t, s.path("next"), pause)
-			cmd, _, _ := s.serveCommand(command, variable+"="+s.path("next"))
+			cmd, _, _ := s.serveCommand(command, setting+"="+s.path("next"))
 			return cmd, began, release
 		}
 	}
 	for name, start := range map[string]request{
-		"a fetch handed to git-shell":         handedTo("GIT_SHELL", "git-upload-pack 'o/r.git'"),
-		"a request handed to the Bash server": handedTo("GIT_SERVE_BASH", "git-upload-pack 'o/other.git'"),
+		"a fetch handed to git-shell":         handedTo("relay.gitShell", "git-upload-pack 'o/r.git'"),
+		"a request handed to the Bash server": handedTo("bash.serve", "git-upload-pack 'o/other.git'"),
 		// Closing what it inherited on a descriptor it uses must not let go.
 		"a Bash server that reuses the single-digit descriptors": func(s *server) (*exec.Cmd, string, string) {
 			pause, began, release := s.pausing()
 			relaytest.WriteScript(s.t, s.path("next"), "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-\n"+pause)
-			cmd, _, _ := s.serveCommand("git-upload-pack 'o/other.git'", "GIT_SERVE_BASH="+s.path("next"))
+			cmd, _, _ := s.serveCommand("git-upload-pack 'o/other.git'", "bash.serve="+s.path("next"))
 			return cmd, began, release
 		},
 		"a push in the hook": func(s *server) (*exec.Cmd, string, string) {
@@ -2185,8 +2221,8 @@ func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
 		}, []string{"relay.enabled", "true"}, "shell -c git-upload-pack 'o/r.git'"},
 		"a sync": {func(s *server) (*exec.Cmd, *buffer) {
 			relaytest.WriteScript(s.t, s.path("sync"), `echo "git-sync $*"`)
+			s.settings = append(s.settings, "bash.sync="+s.path("sync"))
 			cmd, stdout, _ := s.relayCommand("sync")
-			cmd.Env = append(cmd.Env, "GIT_SYNC="+s.path("sync"))
 			return cmd, stdout
 		}, []string{"--unset", "relay.enabled"}, "git-sync"},
 		"a status": {func(s *server) (*exec.Cmd, *buffer) {
@@ -2348,7 +2384,7 @@ func (s *server) reportingBash() string {
 	relaytest.WriteScript(s.t, path, `echo "args=$#"
 pwd -P
 env`)
-	return "GIT_SERVE_BASH=" + path
+	return "bash.serve=" + path
 }
 
 // variables is an environment without what a shell sets for itself, sorted.
@@ -2371,7 +2407,7 @@ func variables(environment []string) []string {
 }
 
 // delegated runs serve for command from dir, and checks that git-serve-bash got
-// it there with the environment as it was.
+// it there with the environment as it was and the settings the scripts read.
 func (s *server) delegated(dir, command string, env ...string) {
 	s.t.Helper()
 	cmd, stdout, stderr := s.serveCommand(command, append([]string{s.reportingBash()}, env...)...)
@@ -2389,7 +2425,9 @@ func (s *server) delegated(dir, command string, env ...string) {
 		s.t.Errorf("serve %q said %q and %q, want git-serve-bash run in %s", command, stdout, stderr, physical)
 		return
 	}
-	if got, want := variables(lines[2:]), variables(cmd.Env); !slices.Equal(got, want) {
+	if got, want := variables(lines[2:]), variables(append(cmd.Env,
+		"GIT_ROOT="+s.root, "GITLEAKS="+s.path("gitleaks"), "GIT_SHELL="+gitShell,
+		"GIT_SYNC="+relaytest.BashScript(s.t, "git-sync"), "PUBLISH_STATE="+s.path("published"))); !slices.Equal(got, want) {
 		s.t.Errorf("serve %q gave git-serve-bash\n%q\nwant\n%q", command, got, want)
 	}
 }
@@ -2468,7 +2506,7 @@ func TestServeStopsWhenItCannotHandOver(t *testing.T) {
 		},
 		"there is no git-serve-bash": func(s *server) []string {
 			relaytest.Git(s.t, s.repo, "config", "--unset", "relay.enabled")
-			return []string{"GIT_SERVE_BASH=" + s.path("missing")}
+			return []string{"bash.serve=" + s.path("missing")}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2550,7 +2588,7 @@ func TestSyncDelegates(t *testing.T) {
 	sync := s.path("sync")
 	relaytest.WriteScript(t, sync, `echo "$#:$*" >> `+quote(log)+`
 exit ${SYNC_STATUS:-0}`)
-	s.settings = append(s.settings, "GIT_SYNC="+sync)
+	s.settings = append(s.settings, "bash.sync="+sync)
 	synced := func() string {
 		t.Helper()
 		content, err := os.ReadFile(log)

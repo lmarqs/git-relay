@@ -436,6 +436,7 @@ func TestInheritedLock(t *testing.T) {
 	name, value, _ := strings.Cut(env[0], "=")
 	t.Setenv(name, value)
 
+	KeepLockFromChildren()
 	inherited := InheritedLock(r.Path())
 
 	if inherited == nil {

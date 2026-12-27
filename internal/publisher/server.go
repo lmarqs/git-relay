@@ -70,7 +70,7 @@ type Server struct {
 	State          string // the daemon's own directory
 	PushToken      Token
 	ReadToken      Token
-	Protocols      string        // value of GIT_RELAY_PROTOCOLS
+	Protocols      string        // the setting publisher.protocols
 	PublishTimeout time.Duration // for a publish, waiting included; 0 is 120 s
 	// Limit is context.WithTimeout when nil; only tests set it, to start the clock
 	// of a publish later.

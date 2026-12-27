@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
@@ -54,13 +55,14 @@ func run(args []string) int {
 		say(usage)
 		return 2
 	}
-	s, err := loadSettings()
+	gitrepo.KeepLockFromChildren()
+	ctx, stop := signal.NotifyContext(context.Background(), signals...)
+	defer stop()
+	s, err := loadSettings(ctx)
 	if err != nil {
 		say("git-relay: %v", err)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), signals...)
-	defer stop()
 	return start(ctx, s)
 }
 

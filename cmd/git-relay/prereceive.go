@@ -20,8 +20,6 @@ import (
 // preReceive is the pre-receive hook. Git runs it in the repository, with the
 // ref updates of a push on standard input, and takes all of them or none.
 func preReceive(ctx context.Context, s settings) int {
-	// Before any Git runs, which would be given the file. Git starts the hook in
-	// the repository.
 	lock := gitrepo.InheritedLock(".")
 	updates, err := readUpdates(os.Stdin)
 	if err != nil {

@@ -3,10 +3,8 @@
 package sshcmd
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -45,10 +43,10 @@ func Parse(command string) (service, repo string, err error) {
 	return parts[1], unescape.Replace(quoted[1]), nil
 }
 
-// Exec replaces this process with git-shell running service on repoPath, which
+// Exec replaces this process with shell, the git-shell to use, running service on repoPath, which
 // holds no quote, in the environment env. It returns only on failure.
-func Exec(service, repoPath string, env []string) error {
-	path, err := exec.LookPath(cmp.Or(os.Getenv("GIT_SHELL"), "git-shell"))
+func Exec(shell, service, repoPath string, env []string) error {
+	path, err := exec.LookPath(shell)
 	if err != nil {
 		return err
 	}

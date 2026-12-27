@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Create .env.yaml from .env.example.yaml, and the .data/ it names"
+#MISE description="Create .data/, with its configuration from config.example"
 set -euo pipefail
 
 # The hook is a link to what `mise run build` writes.
@@ -7,10 +7,13 @@ mkdir -p .data/git .data/hooks .data/state
 touch .data/git/.relay-settings.lock
 ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
 
-[ ! -e .env.yaml ] || exit 0
-socket="$(mktemp -u /tmp/git-relay-XXXXXX)" yq '
-  (.GIT_ROOT, .GIT_RELAY_HOOKS, .STATE_DIRECTORY) |= strenv(PWD) + "/" + . |
-  .GIT_RELAY_SOCKET = strenv(socket)
-' .env.example.yaml > .env.yaml.new
+[ ! -e .data/config ] || exit 0
+cp config.example .data/config.new
+for key in relay.root relay.hooks publisher.state; do
+  path=$(git config --file config.example "$key")
+  git config --file .data/config.new "$key" "$PWD/$path"
+done
+socket=$(mktemp -u /tmp/git-relay-XXXXXX)
+git config --file .data/config.new publisher.socket "$socket"
 # Not written in place: what a failed run left would pass for a finished one.
-mv .env.yaml.new .env.yaml
+mv .data/config.new .data/config

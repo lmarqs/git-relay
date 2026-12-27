@@ -205,7 +205,7 @@ func TestUnreadablePolicyIsAnError(t *testing.T) {
 	if got, err := r.doltPolicy(context.Background()); err == nil {
 		t.Errorf("doltPolicy = %q, want an error", got)
 	}
-	if got, err := r.protectedPaths(context.Background(), policyPath(r)); err == nil {
+	if got, err := protectedPaths(context.Background(), policyPath(r)); err == nil {
 		t.Errorf("protectedPaths = %q, want an error", got)
 	}
 	if err := r.EditPolicy(context.Background(), PolicyEdit{Add: []string{"refs/dolt/data"}}); err == nil {

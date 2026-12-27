@@ -153,29 +153,49 @@ The binary is linked under the names `git-serve` and `pre-receive`, which stand 
 
 Run `sync`, `switch`, `status` and `policy` as `git`, which owns the repositories.
 
-## Settings come from the environment
+## Settings come from one file
 
-The daemon takes them from its unit, which reads `/etc/git-relay/env`; the other commands take them from the
-environment `sshd` or your shell gives them. `sshd` must not accept any of them from clients (`AcceptEnv`).
+`sshd`, Git and systemd each start git-relay with an environment of their own, so every command reads
+`/etc/git-relay/config`, or the file whose absolute path `GIT_RELAY_CONFIG` holds. A missing file, one that sets
+nothing, an unknown setting and a value that does not parse each stop every command. The file has the format of Git's
+own config:
 
-| Variable | Default | Meaning |
+```ini
+[relay]
+    root = /srv/git
+[publisher "credentials.github"]
+    appId = 123456
+```
+
+| Setting | Default | Meaning |
 |---|---|---|
-| `GIT_ROOT` | `/srv/git` | Where the repositories are |
-| `GIT_ACTOR` | none | Who is pushing |
-| `GITLEAKS` | `/usr/local/bin/gitleaks` | The secret scanner |
-| `GIT_SHELL` | `git-shell` | What `serve` hands a request to |
-| `GIT_RELAY_HOOKS` | `/usr/local/share/git-relay-hooks` | Directory of the `pre-receive` link |
-| `GIT_RELAY_SOCKET` | `/run/git-relay/publisher.sock` | The daemon's socket |
-| `GIT_RELAY_APP_ID` | empty | The App's ID (daemon). Empty, with an empty key, means no App |
-| `STATE_DIRECTORY` | `/var/lib/git-relay` | The daemon's own directory; systemd sets it |
-| `GIT_RELAY_FETCH_TIMEOUT` | `30s` | Limit of a refresh's fetch |
-| `GIT_RELAY_PUSH_TIMEOUT` | `120s` | Limit of a publish, waiting included (daemon) |
-| `GIT_RELAY_PROTOCOLS` | empty | `https:file` lets the daemon push to `file://`, for tests |
-| `GIT_SERVE_BASH` | `/usr/local/bin/git-serve-bash` | The Bash server's `git-serve` |
-| `GIT_SYNC` | `/usr/local/bin/git-sync` | The Bash server's `git-sync` |
-| `PUBLISH_STATE` | `/var/lib/git-publish` | Where the Bash publisher keeps its receipts |
+| `relay.root` | `/srv/git` | Where the repositories are |
+| `relay.hooks` | `/usr/local/share/git-relay-hooks` | Directory of the `pre-receive` link |
+| `relay.gitleaks` | `/usr/local/bin/gitleaks` | The secret scanner: a path, or a name on `PATH` |
+| `relay.gitShell` | `git-shell` | What `serve` hands a request to: a path, or a name on `PATH` |
+| `relay.fetchTimeout` | `30s` | Limit of a refresh's fetch |
+| `publisher.socket` | `/run/git-relay/publisher.sock` | The daemon's socket |
+| `publisher.state` | `/var/lib/git-relay` | The daemon's own directory. The unit creates the default one and lets the daemon write only there: for another under `/var/lib`, change `StateDirectory=` too; elsewhere, create it, owned by `git-relay`, and add `ReadWritePaths=` |
+| `publisher.credentials.github.appId` | empty | The App's ID. Empty, with an empty key, means no App |
+| `publisher.pushTimeout` | `120s` | Limit of a publish, waiting included |
+| `publisher.protocols` | empty | `https:file` lets the daemon push to `file://`, for tests |
+| `bash.serve` | `/usr/local/bin/git-serve-bash` | The Bash server's `git-serve` |
+| `bash.sync` | `/usr/local/bin/git-sync` | The Bash server's `git-sync`: a path, or a name on `PATH` |
+| `bash.publisherState` | `/var/lib/git-publish` | Where the Bash publisher keeps its receipts |
 
-The two timeouts take a duration such as `90s`; one that does not parse or is not positive stops every command.
+Every process must read the same file, so set `GIT_RELAY_CONFIG`, if at all, both for `sshd` (`SetEnv`) and in the
+daemon's unit (`Environment=`).
+
+Paths are absolute, except for a program's name where the table allows it. `git` and `git-relay` must be able to read
+the file, and only root to write it: it names the programs a request runs. The daemon reads it when it starts, the other
+commands each time they run.
+
+The file holds no secret, and no setting names the App's key: `git` can point the daemon's Git at any file the daemon
+may read, so systemd opens the key and the daemon reads it from standard input.
+
+Who is pushing is not a setting: `sshd` puts it in `GIT_ACTOR` for each key. `sshd` must accept neither `GIT_ACTOR` nor
+`GIT_RELAY_CONFIG` from clients (`AcceptEnv`). The Bash server's scripts get `GIT_ROOT`, `GITLEAKS`, `GIT_SHELL`,
+`GIT_SYNC` and `PUBLISH_STATE` from git-relay when it runs them.
 
 ## What git-relay keeps on disk
 
@@ -190,7 +210,7 @@ In each switched repository:
 | `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
 | `git-sync.lock` | The repository lock |
 
-Outside them: `<GIT_ROOT>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
+Outside them: `<root>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
 
 `switch off` on a repository with an upstream needs the upstream reachable, as `switch on` does. It writes what the
 Bash server reads: `refs/upstream/*` and `refs/mirrored/dolt/*` (what the upstream has), and `refs/vetted/heads/*` (the
@@ -203,7 +223,7 @@ Both are `flock` locks, shared with the Bash scripts. Take the settings lock fir
 
 | Lock | Held shared | Held alone |
 |---|---|---|
-| Settings, `<GIT_ROOT>/.relay-settings.lock`, one for the server | To serve, sync or print status. `serve` passes it to `git-shell`, so it lasts until the request and what it started have ended | By `switch` and `policy`, which wait up to 5 minutes for every request on the server to end, then give up, changing nothing |
+| Settings, `<root>/.relay-settings.lock`, one for the server | To serve, sync or print status. `serve` passes it to `git-shell`, so it lasts until the request and what it started have ended | By `switch` and `policy`, which wait up to 5 minutes for every request on the server to end, then give up, changing nothing |
 | Repository, `<repo>/git-sync.lock` | By Bash scripts that only read | To refresh, publish, switch, edit the policy or compare in `status`. Waits up to 150 s |
 
 For a push, `serve` passes the open lock file on to `receive-pack` and the hook. The hook locks it just before
@@ -213,19 +233,19 @@ upstream's change and the server's.
 ## What a server needs
 
 - Git with `git-shell` and `git log --diff-merges=remerge`, and OpenSSH.
-- gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `GITLEAKS` says.
-- A user `git` whose shell is `git-shell` and whose home is `GIT_ROOT`, and a user `git-relay` in group `git`, which
+- gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `relay.gitleaks` says.
+- A user `git` whose shell is `git-shell` and whose home is `relay.root`, and a user `git-relay` in group `git`, which
   must be able to read the repositories.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
   `restrict,environment="GIT_ACTOR=user-NAME" ssh-ed25519 ...`. The forced command is what applies git-relay's rules.
-- Links to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `GIT_ROOT`, and `pre-receive`
-  in `GIT_RELAY_HOOKS`.
+- Links to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `relay.root`, and `pre-receive`
+  in `relay.hooks`.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
-  only, and `/etc/git-relay/env` holding `GIT_RELAY_APP_ID`. Both files must exist; without an App, `key.pem` is empty
-  and `GIT_RELAY_APP_ID` has no value.
+  only, and the App's ID as `publisher.credentials.github.appId` in `/etc/git-relay/config`. Without an App, `key.pem`
+  must exist and be empty, and the ID is left out.
 - A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
   nothing else but Metadata: Read, so give the App no other permission.
-- Each repository, created as `git`: bare, at `GIT_ROOT/OWNER/REPO.git`, with `remote.github.url` set to an `https`
+- Each repository, created as `git`: bare, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to an `https`
   URL without credentials if it has an upstream, then `git-relay switch OWNER/REPO on`. For one with an upstream, that
   needs the upstream reachable and, on github.com, the daemon running. A repository not switched is served by the Bash
   server's `git-serve`.

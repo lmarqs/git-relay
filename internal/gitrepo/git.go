@@ -33,16 +33,20 @@ type gitCommand struct {
 // subcommand, the only argument an error names.
 func (r *Repo) command(ctx context.Context, args ...string) *gitCommand {
 	full := append([]string{"--git-dir=" + r.dir, "--no-replace-objects"}, args...)
-	cmd := exec.CommandContext(ctx, cmp.Or(r.gitPath, "git"), full...)
+	for len(args) > 2 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return newGitCommand(ctx, cmp.Or(r.gitPath, "git"), args[0], full...)
+}
+
+func newGitCommand(ctx context.Context, git, subcommand string, args ...string) *gitCommand {
+	cmd := exec.CommandContext(ctx, git, args...)
 	cmd.Env = gitEnvironment()
 	// Git starts helpers of its own: stopping only Git would leave them running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return stopGroup(cmd) }
 	cmd.WaitDelay = gitWaitDelay
-	for len(args) > 2 && args[0] == "-c" {
-		args = args[2:]
-	}
-	return &gitCommand{cmd: cmd, ctx: ctx, subcommand: args[0]}
+	return &gitCommand{cmd: cmd, ctx: ctx, subcommand: subcommand}
 }
 
 // run returns what Git printed, also when it failed.
