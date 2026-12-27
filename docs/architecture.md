@@ -225,8 +225,9 @@ mise x -- go build ./cmd/git-relay
 [`tests/bin`](../tests/bin) stands in for the first three of those, and needs `perl`. The tests open Unix sockets, which
 some command sandboxes refuse.
 
-The check of Unix users and file permissions (`test:relay-users`) runs in lmarqs/worker. The Bash scripts the tests
-run are [copies of that project's](../internal/relaytest/testdata/bash-server/README.md).
+No check here covers the Unix users and file permissions. lmarqs/worker's `test:relay-users` does, for the git-relay
+built in that repository. The Bash scripts the tests run are
+[copies of that project's](../internal/relaytest/testdata/bash-server/README.md).
 
 ## Why it is built this way
 
