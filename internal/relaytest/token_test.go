@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +23,7 @@ import (
 )
 
 // The daemon tells the App's failures apart only by the kinds relay names, which
-// neither package's own tests see the other side of. No case gets a token, so
-// nothing reaches github.com.
+// neither package's own tests see the other side of.
 func TestPublishWithoutAnAppToken(t *testing.T) {
 	t.Parallel()
 	generated, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -70,7 +70,7 @@ func TestPublishWithoutAnAppToken(t *testing.T) {
 			}
 			app.API = c.api
 
-			got, err := publishWith(t, app.PushToken)
+			got, err := publishWith(t, withholding(t, app.PushToken))
 
 			if got != c.want {
 				t.Errorf("outcome = %+v, want %+v", got, c.want)
@@ -79,6 +79,18 @@ func TestPublishWithoutAnAppToken(t *testing.T) {
 				t.Errorf("Publish = %v, want the error %q", err, c.failure)
 			}
 		})
+	}
+}
+
+// withholding is token, except that it gives none out: with one, or with none
+// and no error, the daemon would push to github.com itself.
+func withholding(t *testing.T, token publisher.Token) publisher.Token {
+	return func(ctx context.Context, url string) (string, error) {
+		if _, err := token(ctx, url); err != nil {
+			return "", err
+		}
+		t.Error("the App answered with no error")
+		return "", errors.New("the test lets no push out")
 	}
 }
 
