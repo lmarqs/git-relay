@@ -8,10 +8,8 @@ User=git-relay
 Group=git
 # The git user can point the daemon's git at any file the daemon may read, so
 # the daemon may not read the App key's: systemd opens it, and the daemon reads
-# it from standard input. Both files are there without an App too, with the key
-# and GIT_RELAY_APP_ID empty.
+# it from standard input. The file is there without an App too, empty.
 StandardInput=file:/etc/git-relay/key.pem
-EnvironmentFile=/etc/git-relay/env
 ExecStart=/usr/local/bin/git-relay publisher
 RuntimeDirectory=git-relay
 RuntimeDirectoryMode=0750

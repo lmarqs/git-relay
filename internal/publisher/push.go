@@ -53,7 +53,7 @@ type pusher struct {
 	root      string // git root: the session's paths lie inside it
 	scratch   string // the daemon's own directory, where each push's repository is made
 	token     Token
-	protocols string   // value of GIT_RELAY_PROTOCOLS
+	protocols string   // the setting publisher.protocols
 	extraEnv  []string // added to git's environment; only tests set it
 	gitPath   string   // "" is git from PATH; only tests set it
 }

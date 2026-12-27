@@ -62,11 +62,18 @@ func (r *Repo) Lock(ctx context.Context) (*RepoLock, error) {
 	return lock, nil
 }
 
+// KeepLockFromChildren keeps the lock file that HandOn passed to this process, if
+// any, from the processes that it starts from then on.
+func KeepLockFromChildren() {
+	if descriptor, err := strconv.Atoi(os.Getenv(lockVariable)); err == nil {
+		syscall.CloseOnExec(descriptor)
+	}
+}
+
 // InheritedLock takes over the lock file of the repository at dir as HandOn
 // passed it to this process, open and unlocked: a lock taken on it lasts until
-// every process that holds that open file has ended. From then on nothing this
-// process starts is given the file, so call it before starting anything. It is
-// nil when the environment names no descriptor of the file.
+// every process that holds that open file has ended. It is nil when the
+// environment names no descriptor of the file.
 func InheritedLock(dir string) *RepoLock {
 	descriptor, err := strconv.Atoi(os.Getenv(lockVariable))
 	if err != nil {
@@ -79,7 +86,6 @@ func InheritedLock(dir string) *RepoLock {
 	if held.Dev != wanted.Dev || held.Ino != wanted.Ino {
 		return nil
 	}
-	syscall.CloseOnExec(descriptor)
 	return &RepoLock{file: os.NewFile(uintptr(descriptor), repoLockFile), wait: defaultLockWait}
 }
 
