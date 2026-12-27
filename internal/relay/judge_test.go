@@ -64,8 +64,8 @@ func TestJudgeWithUpstream(t *testing.T) {
 	}{
 		{"new branch", Update{"refs/heads/x", "", "new"}, published("refs/heads/agents/x", "", "new")},
 		{"update of an agent branch", Update{"refs/heads/fix", "old", "new"}, published("refs/heads/agents/fix", "old", "new")},
-		{"upstream branch", Update{"refs/heads/dev", "old", "new"}, refused("dev belongs to GitHub; push a new branch")},
-		{"upstream default branch", Update{"refs/heads/main", "old", "new"}, refused("main belongs to GitHub; push a new branch")},
+		{"upstream branch", Update{"refs/heads/dev", "old", "new"}, refused("dev belongs to the upstream; push a new branch")},
+		{"upstream default branch", Update{"refs/heads/main", "old", "new"}, refused("main belongs to the upstream; push a new branch")},
 		{"delete", Update{"refs/heads/x", "old", ""}, refused("workers cannot delete branches: x")},
 		{"delete of an upstream branch", Update{"refs/heads/dev", "old", ""}, refused("workers cannot delete branches: dev")},
 		{"below a branch", Update{"refs/heads/foo/bar", "", "new"}, refused("push refused: foo/bar cannot exist beside foo")},

@@ -105,7 +105,7 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 				{relay.Update{Ref: "refs/heads/" + name, New: large},
 					"push refused: " + name + " adds big.bin, over 5 MiB", nil},
 				{relay.Update{Ref: "refs/heads/up-" + name, New: clean},
-					"up-" + name + " belongs to GitHub; push a new branch", nil},
+					"up-" + name + " belongs to the upstream; push a new branch", nil},
 				{relay.Update{Ref: "refs/dolt/" + name, Old: store, New: grown}, "",
 					append(branches, "refs/relay/dolt/"+name)},
 			} {

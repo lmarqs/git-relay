@@ -156,11 +156,15 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
+	protected, err := r.protectedPaths(ctx, filepath.Join(r.dir, policyFile))
+	if err != nil {
+		return relay.Snapshot{}, err
+	}
 	head, err := r.symrefBranch(ctx, "HEAD", branchPrefix)
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
-	s := relay.Snapshot{Upstream: url, Head: head, DoltPolicy: policy}
+	s := relay.Snapshot{Upstream: url, Head: head, DoltPolicy: policy, ProtectedPaths: protected}
 	if url == "" {
 		return s, nil
 	}

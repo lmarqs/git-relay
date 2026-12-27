@@ -5,7 +5,7 @@
 set -eu
 
 # Git ignores .data/, so it would remove these with the worktree and say nothing.
-for repo in .data/git/*/*.git; do
+for repo in .data/git/*/*.git .data/git/*/.*.git; do
   [ -d "$repo" ] || continue
   echo "teardown: $repo would be lost with this worktree; move or delete it first" >&2
   exit 1

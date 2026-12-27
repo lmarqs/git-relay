@@ -542,7 +542,7 @@ func (s *server) optIn(pattern string) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if err := repo.EditPolicy(context.Background(), []string{pattern}, nil); err != nil {
+	if err := repo.EditPolicy(context.Background(), gitrepo.PolicyEdit{Add: []string{pattern}}); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -1119,7 +1119,7 @@ func TestUsage(t *testing.T) {
 	} {
 		got := s.relay(args...)
 		want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|switch OWNER/REPO on|off|" +
-			"status OWNER/REPO|policy OWNER/REPO [--add P]... [--remove P]...\n"
+			"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]...\n"
 		if got.exit != 2 || got.stderr != want {
 			t.Errorf("git-relay %q = %+v, want exit 2 and %q", args, got, want)
 		}
@@ -1305,7 +1305,7 @@ func TestServeRefreshesBeforeReceivePack(t *testing.T) {
 	// The upstream gains dev after the worker last fetched.
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
 
-	c.refused("dev belongs to GitHub; push a new branch", "push", "origin", "HEAD:refs/heads/dev")
+	c.refused("dev belongs to the upstream; push a new branch", "push", "origin", "HEAD:refs/heads/dev")
 }
 
 func TestServeDoesNotRefreshARepoWithoutUpstream(t *testing.T) {
@@ -1582,7 +1582,7 @@ func TestSwitchedRepoShowsNoPrivateRefs(t *testing.T) {
 	c.commit("work", "work\n")
 	c.refused("deny updating a hidden ref", "push", "origin", "HEAD:refs/legacy/heads/work")
 	// The hook runs although the repo names no directory that has one.
-	c.refused("main belongs to GitHub; push a new branch", "push", "origin", "HEAD:refs/heads/main")
+	c.refused("main belongs to the upstream; push a new branch", "push", "origin", "HEAD:refs/heads/main")
 }
 
 func TestServeRefusesArchiveOfASwitchedRepo(t *testing.T) {
@@ -1838,7 +1838,7 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 			t.Parallel()
 			s := newServer(t)
 			flocked(t, filepath.Join(s.repo, "git-sync.lock"), syscall.LOCK_EX)
-			cmd, _, stderr := s.relayCommand(args...)
+			cmd, stdout, stderr := s.relayCommand(args...)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -1848,6 +1848,13 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 			case <-exited:
 				t.Fatalf("git-relay %q did not wait: %v: %s", args, cmd.ProcessState, stderr)
 			case <-time.After(time.Second):
+			}
+			// status reads the repository first, which can take a loaded machine longer.
+			for deadline := time.Now().Add(limit); name == "status" && !strings.Contains(stdout.String(), "last refresh: "); {
+				if time.Now().After(deadline) {
+					t.Fatalf("git-relay %q never got to the lock: %s", args, stderr)
+				}
+				time.Sleep(10 * time.Millisecond)
 			}
 
 			cmd.Process.Signal(syscall.SIGTERM)
@@ -2813,7 +2820,7 @@ func TestStatus(t *testing.T) {
 	s.optIn("refs/dolt/data")
 	s.optIn("refs/dolt/beads/")
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
-	const policy = "allow refs/dolt/data\nallow refs/dolt/beads/\n"
+	const policy = "allow refs/dolt/data\nallow refs/dolt/beads/\nprotect .github\n"
 	status := func(want string) served {
 		t.Helper()
 		got := s.relay("status", "O/R")
@@ -2852,7 +2859,7 @@ func TestStatus(t *testing.T) {
 	}
 	plain := s.newRelayRepo("o/plain")
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
-	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
+	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "protect .github\nlast refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
 	}
 }
@@ -2877,5 +2884,54 @@ func TestPolicy(t *testing.T) {
 	got = s.relay("policy", "o/r", "--add", "refs/tags/v1")
 	if got.exit != 1 || !strings.Contains(got.stderr, "unsupported publish ref: refs/tags/v1") {
 		t.Errorf("policy --add of a tag = %+v", got)
+	}
+}
+
+func TestPushToAProtectedPath(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	change := func(branch, path string) {
+		t.Helper()
+		c.git("checkout", "-q", "-B", branch, "origin/main")
+		file := filepath.Join(c.dir, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(branch+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		c.git("add", path)
+		c.git("commit", "-q", "-m", branch)
+	}
+	policy := func(args ...string) {
+		t.Helper()
+		if got := s.relay(append([]string{"policy", "o/r"}, args...)...); got.exit != 0 {
+			t.Fatalf("policy %q = %+v", args, got)
+		}
+	}
+
+	change("workflow", ".github/workflows/ci.yml")
+	c.refused("push refused: workflow changes .github, a protected path", "push", "origin", "workflow")
+	change("infra", "infra/main.tf")
+	c.git("push", "-q", "origin", "infra")
+
+	policy("--protect", "infra/", "--unprotect", ".github")
+	c.git("push", "-q", "origin", "workflow")
+	change("more-infra", "infra/more.tf")
+	c.refused("push refused: more-infra changes infra, a protected path", "push", "origin", "more-infra")
+
+	off := s.relay("switch", "o/r", "off")
+	if want := "because the Bash server ignores the setting: infra\n"; off.exit != 0 || !strings.HasSuffix(off.stderr, want) {
+		t.Errorf("switch off = %+v, want a warning that ends in %q", off, want)
+	}
+
+	s.newBashRepo("o/bash")
+	got := s.relay("policy", "o/bash", "--protect", "infra")
+	if got.exit != 0 || !strings.Contains(got.stderr, "apply once the repository is switched to git-relay") {
+		t.Errorf("policy --protect of a repo not switched = %+v, want a warning", got)
+	}
+	if got := s.relay("policy", "o/bash", "--add", "refs/dolt/data"); got.exit != 0 || got.stderr != "" {
+		t.Errorf("policy --add of a repo not switched = %+v", got)
 	}
 }

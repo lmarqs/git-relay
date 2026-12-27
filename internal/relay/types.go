@@ -9,6 +9,7 @@ type Snapshot struct {
 	Head                      string            // branch HEAD names, even if unborn
 	Heads, Agents, Tags, Dolt map[string]string // upstream refs: short name -> object, which for a tag may be a tag object
 	DoltPolicy                []string          // patterns that opt Dolt refs in
+	ProtectedPaths            []string          // files and directories, from the root, that a push may not change
 }
 
 type View struct {

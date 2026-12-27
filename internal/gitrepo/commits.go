@@ -2,6 +2,7 @@ package gitrepo
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -46,27 +47,33 @@ func (c commits) HasOctopus(ctx context.Context, r relay.Range) (bool, error) {
 	return err == nil && out != "", err
 }
 
-func (c commits) Touches(ctx context.Context, r relay.Range, dir string) (bool, error) {
+func (c commits) Touches(ctx context.Context, r relay.Range, paths []string) (string, error) {
 	// remerge shows a merge only where it differs from a clean one; -z keeps
 	// names Git would otherwise quote.
 	args := []string{
 		"-c", "log.showRoot=true",
 		// A security rule: with rename detection the clean merge carries an edit
 		// or a new file of an old path into a directory the upstream moved it to,
-		// so a worker could change dir with no commit or resolution that names it.
+		// so a worker could change paths with no commit or resolution that names it.
 		"-c", "merge.renames=false",
 		"log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=remerge",
+		// The server's own config could otherwise hide a changed submodule.
+		"--ignore-submodules=none",
 	}
 	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	for _, name := range strings.Split(out, "\x00") {
-		if strings.HasPrefix(name, dir+"/") {
-			return true, nil
+	names := strings.Split(out, "\x00")
+	for _, path := range paths {
+		if slices.ContainsFunc(names, func(name string) bool {
+			// A submodule or a link above path decides what is at path.
+			return name == path || strings.HasPrefix(name, path+"/") || strings.HasPrefix(path, name+"/")
+		}) {
+			return path, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {
