@@ -1724,6 +1724,151 @@ func TestServeStoppedDuringTheRefresh(t *testing.T) {
 	}
 }
 
+// flocked locks path as how says, as a script would and without gitrepo, until
+// the test closes the file.
+func flocked(t *testing.T, path string, how int) *os.File {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Not parallel: the umask, which would hide a mode wider than 0644, is the whole
+// process's.
+func TestLockFiles(t *testing.T) {
+	s := newServer(t)
+	files := []string{filepath.Join(s.root, ".relay-settings.lock"), filepath.Join(s.repo, "git-sync.lock")}
+	for _, file := range files {
+		if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is there before any command: %v", file, err)
+		}
+	}
+	umask := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(umask) })
+
+	if got := s.relay("sync"); got.exit != 0 {
+		t.Fatalf("sync = %+v", got)
+	}
+
+	for _, file := range files {
+		info, err := os.Stat(file)
+		if err != nil {
+			t.Error(err)
+		} else if info.Mode().Perm() != 0o644 {
+			t.Errorf("%s mode = %o, want 644", file, info.Mode().Perm())
+		}
+	}
+}
+
+// The Bash scripts flock the same files: git-ref-policy status shares a
+// repository's lock, and git-serve the settings'.
+func TestRelayHonoursTheScriptsFlocks(t *testing.T) {
+	t.Parallel()
+	t.Run("a shared lock on the repository", func(t *testing.T) {
+		t.Parallel()
+		s := newServer(t)
+		held := flocked(t, filepath.Join(s.repo, "git-sync.lock"), syscall.LOCK_SH)
+		added := s.upstreamCommit("added")
+
+		cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+		if stdout.String() != "" || objectAt(t, s.repo, "refs/heads/main") != "" {
+			t.Errorf("serve went ahead while the repo was locked: %q", stdout)
+		}
+		held.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("serve: %v: %s", err, stderr)
+		}
+		if main := objectAt(t, s.repo, "refs/heads/main"); main != added {
+			t.Errorf("main is %q, want %q", main, added)
+		}
+	})
+	t.Run("a shared lock on the settings", func(t *testing.T) {
+		t.Parallel()
+		s := newServer(t)
+		flocked(t, filepath.Join(s.root, ".relay-settings.lock"), syscall.LOCK_SH)
+
+		if got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell()); got.exit != 0 {
+			t.Errorf("serve = %+v", got)
+		}
+	})
+}
+
+func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"status":     {"status", "o/r"},
+		"sync":       {"sync", "o/r"},
+		"switch off": {"switch", "o/r", "off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			flocked(t, filepath.Join(s.repo, "git-sync.lock"), syscall.LOCK_EX)
+			cmd, _, stderr := s.relayCommand(args...)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() { cmd.Wait(); close(exited) }()
+			select {
+			case <-exited:
+				t.Fatalf("git-relay %q did not wait: %v: %s", args, cmd.ProcessState, stderr)
+			case <-time.After(time.Second):
+			}
+
+			cmd.Process.Signal(syscall.SIGTERM)
+
+			select {
+			case <-exited:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("git-relay %q still waits 10 s after SIGTERM", args)
+			}
+			want := "git-relay " + args[0] + ": o/r: context canceled\n"
+			if cmd.ProcessState.ExitCode() != 1 || stderr.String() != want {
+				t.Errorf("git-relay %q ended with %v, saying %q, want %q", args, cmd.ProcessState, stderr, want)
+			}
+			if got := relaytest.Git(t, s.repo, "config", "--default", "unset", "relay.enabled"); got != "true" {
+				t.Errorf("relay.enabled is %q, want it left set", got)
+			}
+			if _, err := os.Stat(filepath.Join(s.repo, "publish-policy")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a policy was written: %v", err)
+			}
+		})
+	}
+}
+
+// What gitleaks starts may outlive the push, and would keep the lock.
+func TestNothingTheHookStartsInheritsTheLock(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ran, leaked := s.path("ran"), s.path("leaked")
+	// bash, because sh need not redirect to a descriptor above 9.
+	s.gitleaks(`echo "$GIT_RELAY_LOCK_FD" > ` + quote(ran) + `
+bash -c ': >&"$GIT_RELAY_LOCK_FD"' 2>/dev/null && : > ` + quote(leaked) + `
+exit 0`)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+	if got, err := os.ReadFile(ran); err != nil || strings.TrimSpace(string(got)) == "" {
+		t.Fatalf("gitleaks ran with GIT_RELAY_LOCK_FD=%q: %v", got, err)
+	}
+	if _, err := os.Stat(leaked); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("what the hook started has the lock's descriptor: %v", err)
+	}
+}
+
 // countingReads returns the setting that puts first on PATH a git that records
 // each read of relay.enabled once it is done, and a wait for that many of them.
 func (s *server) countingReads() (wait func(n int), setting string) {
