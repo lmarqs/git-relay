@@ -1,5 +1,6 @@
 /bin/
 /dist/
+/node_modules/
 /.data/
 /.env
 # GitHub App private keys belong only on the server.
