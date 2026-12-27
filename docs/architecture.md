@@ -9,7 +9,8 @@ vets what they push and, for a repository on GitHub, accepts a push only once Gi
 git-relay is `agents/fix` on GitHub. The server holds the key of a GitHub App. Before you give it one, read
 [what the key is and is not protected from](decisions/only-the-publisher-daemon-holds-the-app-key.md).
 
-git-relay can run beside the older Bash server of lmarqs/worker, taking repositories over from it one at a time:
+git-relay is young, private for now and used by one server. It can run beside the older Bash server of lmarqs/worker,
+taking repositories over from it one at a time:
 
 - A repository is git-relay's once `git-relay switch OWNER/REPO on` has run.
 - `serve` hands every request that opens no switched repository, a login without a command included, to the Bash
@@ -131,7 +132,8 @@ of a Dolt ref also leaves out what that ref already holds upstream. In those com
 
 One push publishes at most 100 refs.
 
-Vetting does not review code. The secret scan reads the diffs `git log` prints, which have no text for a binary file.
+Vetting does not review code. The secret scan reads the diffs `git log` prints, which have no text for a binary file. A
+branch published as `agents/<branch>` starts whatever workflows the repository already runs on pushes to it.
 
 ## Commands
 
@@ -144,8 +146,8 @@ The binary is linked under the names `git-serve` and `pre-receive`, which stand 
 | `git-relay publisher` | The daemon |
 | `git-relay sync [OWNER/REPO]` | Refreshes one switched repository, or all. Runs the Bash `git-sync` when given no repository, or one not switched |
 | `git-relay switch OWNER/REPO on\|off` | Takes a repository over from the Bash server, or hands it back |
-| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and, with an upstream, whether each ref matches it |
-| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
+| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and, with an upstream, whether each ref matches it. An upstream it cannot reach makes it warn on stderr, compare with the last fetch and exit 0 |
+| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out; needs at least one `--add` or `--remove`. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
 
 Run `sync`, `switch`, `status` and `policy` as `git`, which owns the repositories.
 
