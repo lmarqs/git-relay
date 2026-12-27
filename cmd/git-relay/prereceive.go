@@ -20,6 +20,9 @@ import (
 // preReceive is the pre-receive hook. Git runs it in the repository, with the
 // ref updates of a push on standard input, and takes all of them or none.
 func preReceive(ctx context.Context, s settings) int {
+	// Before any Git runs, which would be given the file. Git starts the hook in
+	// the repository.
+	lock := gitrepo.InheritedLock(".")
 	updates, err := readUpdates(os.Stdin)
 	if err != nil {
 		say("push refused: %v", err)
@@ -35,12 +38,9 @@ func preReceive(ctx context.Context, s settings) int {
 		say("push refused: %s: %v", fullName(repo), err)
 		return 1
 	}
-	var lock *gitrepo.RepoLock
-	if snapshot.Upstream != "" {
-		if lock = repo.InheritedLock(); lock == nil {
-			say("push refused: %s takes pushes only through git-serve", fullName(repo))
-			return 1
-		}
+	if snapshot.Upstream != "" && lock == nil {
+		say("push refused: %s takes pushes only through git-serve", fullName(repo))
+		return 1
 	}
 	refusal := relay.AcceptPush(ctx, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits: repo.Commits(),

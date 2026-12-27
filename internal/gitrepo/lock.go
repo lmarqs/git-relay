@@ -62,25 +62,25 @@ func (r *Repo) Lock(ctx context.Context) (*RepoLock, error) {
 	return lock, nil
 }
 
-// InheritedLock is the repository's lock file as HandOn passed it to this
-// process, open and unlocked: a lock taken on it lasts until every process that
-// holds that open file has ended. It is nil when the environment names no
-// descriptor of the file.
-func (r *Repo) InheritedLock() *RepoLock {
+// InheritedLock takes over the lock file of the repository at dir as HandOn
+// passed it to this process, open and unlocked: a lock taken on it lasts until
+// every process that holds that open file has ended. From then on nothing this
+// process starts is given the file, so call it before starting anything. It is
+// nil when the environment names no descriptor of the file.
+func InheritedLock(dir string) *RepoLock {
 	descriptor, err := strconv.Atoi(os.Getenv(lockVariable))
 	if err != nil {
 		return nil
 	}
 	var held, wanted syscall.Stat_t
-	if syscall.Fstat(descriptor, &held) != nil || syscall.Stat(filepath.Join(r.dir, repoLockFile), &wanted) != nil {
+	if syscall.Fstat(descriptor, &held) != nil || syscall.Stat(filepath.Join(dir, repoLockFile), &wanted) != nil {
 		return nil
 	}
 	if held.Dev != wanted.Dev || held.Ino != wanted.Ino {
 		return nil
 	}
-	// Nothing this process starts is to hold the lock.
 	syscall.CloseOnExec(descriptor)
-	return &RepoLock{file: os.NewFile(uintptr(descriptor), repoLockFile), wait: r.lockWait}
+	return &RepoLock{file: os.NewFile(uintptr(descriptor), repoLockFile), wait: defaultLockWait}
 }
 
 // LimitLock sets how long to wait for the repository's lock; 0 keeps 150 s.

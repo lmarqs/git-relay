@@ -425,7 +425,7 @@ func TestInheritedLock(t *testing.T) {
 	held := takeLock(t, r)
 	for _, value := range []string{"", "2", "99", "x"} {
 		t.Setenv("GIT_RELAY_LOCK_FD", value)
-		if l := r.InheritedLock(); l != nil {
+		if l := InheritedLock(r.Path()); l != nil {
 			t.Errorf("with GIT_RELAY_LOCK_FD=%q, InheritedLock = %v, want nil", value, l.file.Name())
 		}
 	}
@@ -436,7 +436,7 @@ func TestInheritedLock(t *testing.T) {
 	name, value, _ := strings.Cut(env[0], "=")
 	t.Setenv(name, value)
 
-	inherited := r.InheritedLock()
+	inherited := InheritedLock(r.Path())
 
 	if inherited == nil {
 		t.Fatalf("InheritedLock = nil with %s", env[0])

@@ -32,7 +32,34 @@ var (
 	gitShell string
 )
 
-func TestMain(m *testing.M) { os.Exit(buildAndRun(m)) }
+// lookForVariable has the test binary, run by a script, look for the file it
+// names among the descriptors the script was given.
+const lookForVariable = "RELAYTEST_LOOK_FOR"
+
+func TestMain(m *testing.M) {
+	if file := os.Getenv(lookForVariable); file != "" {
+		os.Exit(lookFor(file, strings.Join(os.Args[1:], " ")))
+	}
+	os.Exit(buildAndRun(m))
+}
+
+// lookFor prints "held label" where a descriptor of this process is open on
+// file, and "free label" where none is.
+func lookFor(file, label string) int {
+	var wanted, open syscall.Stat_t
+	if err := syscall.Stat(file, &wanted); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	holds := "free"
+	for descriptor := range 1024 {
+		if syscall.Fstat(descriptor, &open) == nil && open.Dev == wanted.Dev && open.Ino == wanted.Ino {
+			holds = "held"
+		}
+	}
+	fmt.Println(holds, label)
+	return 0
+}
 
 func buildAndRun(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "gr")
@@ -1854,26 +1881,73 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 	}
 }
 
-// What gitleaks starts may outlive the push, and would keep the lock.
+// What the hook starts may outlive the push, and would keep the lock: its Git,
+// from the first one, and its scanner. git-receive-pack, which starts the hook,
+// has the lock's file, which shows that the test would see it.
 func TestNothingTheHookStartsInheritsTheLock(t *testing.T) {
 	t.Parallel()
-	s := newServer(t)
-	ran, leaked := s.path("ran"), s.path("leaked")
-	// bash, because sh need not redirect to a descriptor above 9.
-	s.gitleaks(`echo "$GIT_RELAY_LOCK_FD" > ` + quote(ran) + `
-bash -c ': >&"$GIT_RELAY_LOCK_FD"' 2>/dev/null && : > ` + quote(leaked) + `
-exit 0`)
-	c := s.clone("worker-1")
-	c.commit("work", "work\n")
+	for name, upstream := range map[string]bool{"with an upstream": true, "without an upstream": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			c, repo := s.clone("worker-1"), s.repo
+			if !upstream {
+				repo = s.newRelayRepo("o/plain")
+				c.git("remote", "set-url", "origin", "worker-1@relay:o/plain.git")
+			}
+			c.commit("work", "work\n")
+			seen := s.recordWhoHasTheLock(repo)
 
-	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+			c.git("push", "-q", "origin", "HEAD:refs/heads/x")
 
-	if got, err := os.ReadFile(ran); err != nil || strings.TrimSpace(string(got)) == "" {
-		t.Fatalf("gitleaks ran with GIT_RELAY_LOCK_FD=%q: %v", got, err)
+			record, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line := range strings.Lines(string(record)) {
+				holds, started, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+				want := "free"
+				if strings.HasPrefix(started, "receive-pack") {
+					want = "held"
+				}
+				if holds != want {
+					t.Errorf("the lock's file is %s in %q, want %s", holds, started, want)
+				}
+			}
+			for _, want := range []string{" receive-pack", "rev-parse --git-dir", " gitleaks"} {
+				if !strings.Contains(string(record), want) {
+					t.Errorf("%q was not looked at:\n%s", want, record)
+				}
+			}
+		})
 	}
-	if _, err := os.Stat(leaked); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("what the hook started has the lock's descriptor: %v", err)
+}
+
+// recordWhoHasTheLock has git-receive-pack, the hook's Git and its scanner each
+// record, in the file returned, whether it was given repo's lock file.
+func (s *server) recordWhoHasTheLock(repo string) (record string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
 	}
+	test, err := os.Executable()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	record = s.path("seen")
+	look := func(label string) string {
+		return lookForVariable + "=" + quote(filepath.Join(repo, "git-sync.lock")) + " " +
+			quote(test) + " " + label + " >> " + quote(record)
+	}
+	// Git puts GIT_EXEC_PATH first on a hook's PATH. --no-replace-objects marks
+	// the hook's own Git.
+	relaytest.WriteScript(s.t, s.path("exec", "git"), "case \"$*\" in receive-pack*|*--no-replace-objects*)\n"+
+		look(`"$*"`)+"\n;; esac\nexec "+quote(git)+` "$@"`)
+	s.gitleaks(look("gitleaks"))
+	s.settings = append(s.settings, "GIT_EXEC_PATH="+s.path("exec"))
+	s.writeShim()
+	return record
 }
 
 // countingReads returns the setting that puts first on PATH a git that records
