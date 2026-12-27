@@ -94,8 +94,13 @@ nothing is published: a push that passes step 4 goes straight to the server's re
 
 A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read token, so a github.com
 upstream needs the daemon running for fetches too. A refresh that fails refuses the request; the server never serves
-an older copy ([why](decisions/writes-go-through-to-github-with-no-offline-fallback.md)). After a failure to reach the
-upstream, requests for that repository are refused for 30 seconds without trying again.
+an older copy ([why](decisions/writes-go-through-to-github-with-no-offline-fallback.md)).
+
+After a recorded outage, requests for that repository are refused for 30 seconds without trying the upstream again. An
+outage is recorded when `git ls-remote` or `git fetch` of the upstream fails, when GitHub cannot be reached for a token,
+when a refresh runs out of time and when the upstream does not confirm a push. A refresh that gets no token for any
+other reason, such as a daemon that is not running, answers `cannot reach the upstream` too but records no outage, so
+the next request tries at once.
 
 A refresh makes the branches, tags and opted-in Dolt refs equal the upstream's, with `agents/<branch>` shown as
 `<branch>` unless the upstream has a branch that `<branch>` would collide with. A repository with an upstream shows
