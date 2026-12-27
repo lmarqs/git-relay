@@ -46,8 +46,9 @@ type RepoLock struct {
 	wait time.Duration
 }
 
-// Lock holds the repository's lock alone, waiting for it until ctx ends. Whoever
-// takes the settings lock too takes that one first.
+// Lock holds the repository's lock alone. It waits until ctx ends, and gives up
+// with ErrLocked after 150 s, or what LimitLock set. Whoever takes the settings
+// lock too takes that one first.
 func (r *Repo) Lock(ctx context.Context) (*RepoLock, error) {
 	file, err := os.OpenFile(filepath.Join(r.dir, repoLockFile), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
