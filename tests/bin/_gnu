@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Stand-in for GNU tools that macOS lacks or ships as BSD variants. mise puts
+# tests/bin first on PATH; each name there is a symlink to this script. It runs
+# the real tool when the system has a GNU one, else the equivalent shipped by
+# the repository's toolchain: uutils `coreutils` (mise.toml) or flock.pl.
+# Set PORTABLE_FORCE=1 to always use the substitute.
+set -euo pipefail
+
+name="${0##*/}"
+here="$(cd "${0%/*}" && pwd)"
+
+# The system's own tool: the first executable $name on PATH that is not this
+# script, compared by file identity so any spelling of this directory is skipped.
+real=""
+# As PATH lookup does: an empty entry is the current directory, and a match is an
+# executable regular file (a directory named $name is skipped).
+IFS=: read -r -a dirs <<< "$PATH:"
+for d in "${dirs[@]}"; do
+  c="${d:-.}/$name"
+  [[ -f "$c" && -x "$c" && ! "$c" -ef "${d:-.}/_gnu" && ! "$c" -ef "$here/_gnu" ]] && { real="$c"; break; }
+done
+force="${PORTABLE_FORCE:-}"
+
+uutils() {
+  if ! command -v coreutils > /dev/null 2>&1; then
+    echo "$name: GNU $name is missing and uutils coreutils is not on PATH; run mise install" >&2
+    exit 127
+  fi
+  exec coreutils "$name" "$@"
+}
+
+case "$name" in
+  flock)
+    [[ -z "$force" && -n "$real" ]] && exec "$real" "$@"
+    exec perl "$here/flock.pl" "$@"
+    ;;
+  timeout | sha256sum)
+    [[ -z "$force" && -n "$real" ]] && exec "$real" "$@"
+    uutils "$@"
+    ;;
+  *)
+    echo "$name: no portable substitute" >&2
+    exit 127
+    ;;
+esac

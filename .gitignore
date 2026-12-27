@@ -1,0 +1,4 @@
+/bin/
+# GitHub App private keys belong only on the server.
+*.pem
+.superpowers/

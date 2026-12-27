@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Test bd sync against a relay (needs bd installed with mise; the test wants 1.4.0)"
+set -euo pipefail
+
+go test -tags beads -run Beads -count=1 ./internal/relaytest

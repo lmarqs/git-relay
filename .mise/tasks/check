@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Check the Go code: format, vet and tests"
+set -euo pipefail
+
+unformatted="$(gofmt -l cmd internal)"
+if [[ -n "$unformatted" ]]; then
+  printf 'gofmt: not formatted:\n%s\n' "$unformatted" >&2
+  exit 1
+fi
+go vet ./...
+# -count=1: the import tests read other packages through `go list`, which the test cache does not see.
+go test -count=1 ./...
