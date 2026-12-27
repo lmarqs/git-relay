@@ -24,7 +24,8 @@ import (
 )
 
 // server is a git server as the Bash scripts run it, with one mirrored repo that
-// can be switched to git-relay and back. The scripts are the ones in provision.
+// can be switched to git-relay and back. The scripts are the copies in
+// relaytest's testdata.
 type server struct {
 	t             *testing.T
 	r             *Repo
@@ -32,15 +33,6 @@ type server struct {
 	root, bashDir string
 	publisher     string // the Bash publisher's state
 	env           []string
-}
-
-func provision(t *testing.T, script string) string {
-	t.Helper()
-	path, err := filepath.Abs(filepath.Join("..", "..", "provision", script))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func newServer(t *testing.T) *server {
@@ -57,7 +49,7 @@ func newServer(t *testing.T) *server {
 	s.r.UsePublisherState(s.publisher)
 	// The checkout's scripts need not be executable; the server installs them so.
 	for _, hook := range []string{"pre-receive", "post-receive"} {
-		relaytest.WriteScript(t, filepath.Join(s.bashDir, hook), "exec bash '"+provision(t, "git-"+hook)+"'")
+		relaytest.WriteScript(t, filepath.Join(s.bashDir, hook), "exec bash '"+relaytest.BashScript(t, "git-"+hook)+"'")
 	}
 	// The system's core.hooksPath, which a repository's own overrides.
 	config := filepath.Join(t.TempDir(), "gitconfig")
@@ -66,14 +58,14 @@ func newServer(t *testing.T) *server {
 	relaytest.WriteScript(t, gitleaks, "exit 0")
 	s.env = append(os.Environ(),
 		"GIT_CONFIG_GLOBAL="+config, "GIT_ROOT="+s.root, "GITLEAKS="+gitleaks,
-		"GIT_SYNC="+provision(t, "git-sync"), "PUBLISH_STATE="+s.publisher)
+		"GIT_SYNC="+relaytest.BashScript(t, "git-sync"), "PUBLISH_STATE="+s.publisher)
 	return s
 }
 
-// script runs a provision script in dir, with input on standard input.
+// script runs a script of the Bash server's in dir, with input on standard input.
 func (s *server) script(dir, input, script string, env ...string) (string, error) {
 	s.t.Helper()
-	cmd := exec.Command("bash", provision(s.t, script))
+	cmd := exec.Command("bash", relaytest.BashScript(s.t, script))
 	cmd.Dir = dir
 	cmd.Env = append(slices.Clip(s.env), env...)
 	cmd.Stdin = strings.NewReader(input)
@@ -94,7 +86,7 @@ func (s *server) push(actor, refspec string) (string, error) {
 	s.t.Helper()
 	shim := filepath.Join(s.t.TempDir(), "ssh")
 	relaytest.WriteScript(s.t, shim, `cd "$GIT_ROOT" || exit 1
-GIT_ACTOR=`+actor+` SSH_ORIGINAL_COMMAND="$2" exec bash '`+provision(s.t, "git-serve")+`'`)
+GIT_ACTOR=`+actor+` SSH_ORIGINAL_COMMAND="$2" exec bash '`+relaytest.BashScript(s.t, "git-serve")+`'`)
 	cmd := exec.Command("git", "push", actor+"@server:Medprev/app.git", refspec)
 	cmd.Dir = s.u.work.Dir
 	cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")

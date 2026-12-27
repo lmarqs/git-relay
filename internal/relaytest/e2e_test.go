@@ -153,8 +153,8 @@ func newServer(t *testing.T, settings ...string) *server {
 		"GIT_RELAY_SOCKET=" + s.socket,
 		"GIT_SHELL=" + gitShell,
 		// What the server installs for the repositories git-relay does not serve.
-		"GIT_SERVE_BASH=" + provision(t, "git-serve"),
-		"GIT_SYNC=" + provision(t, "git-sync"),
+		"GIT_SERVE_BASH=" + relaytest.BashScript(t, "git-serve"),
+		"GIT_SYNC=" + relaytest.BashScript(t, "git-sync"),
 		"GIT_RELAY_HOOKS=" + filepath.Join(dir, "hooks"),
 		"PUBLISH_STATE=" + s.path("published"),
 	}, settings...)
@@ -196,16 +196,6 @@ func (s *server) serveFromHere(daemon *publisher.Server) {
 
 func (s *server) path(elements ...string) string {
 	return filepath.Join(append([]string{s.dir}, elements...)...)
-}
-
-// provision is the path of a script of the Bash server's.
-func provision(t *testing.T, script string) string {
-	t.Helper()
-	path, err := filepath.Abs(filepath.Join("..", "..", "provision", script))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 // newBashRepo makes <root>/name.git, which mirrors the upstream and has not been
@@ -1202,8 +1192,8 @@ func TestDaemonOutlivesAClientThatLeaves(t *testing.T) {
 	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
 }
 
-// What follows ports tests/unit/git-serve.bats, whose script the Go serve
-// replaces.
+// What follows ports tests/unit/git-serve.bats of lmarqs/worker, whose script
+// the Go serve replaces.
 
 func TestServeRefreshesBeforeUploadPack(t *testing.T) {
 	t.Parallel()

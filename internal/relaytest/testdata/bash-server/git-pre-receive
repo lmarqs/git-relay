@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Installed once as /usr/local/share/git-hooks/pre-receive on the git server;
+# the system core.hooksPath makes every repo run it.
+# sshd sets GIT_ACTOR from the key's authorized_keys environment option:
+# user-* may push anything; worker-* may create and fast-forward any branch
+# that GitHub does not own (refs/upstream/heads/<name>, written by git-sync)
+# and that is not the repo's HEAD branch, and nothing else; anything else
+# (unset, empty, unknown) is refused, so a key or sshd setting that lost its
+# tag never gets full push.
+# A worker push that passes those checks is then vetted, on every commit of the
+# ref GitHub lacks: no change to .github/ (a merge counts only its own
+# resolution), no oversized blobs, and nothing gitleaks flags.
+# set -eu: a broken script exits non-zero, which rejects the push.
+set -eu
+
+actor="${GIT_ACTOR:-}"
+case "$actor" in
+  user-*) exit 0 ;;
+  worker-*) ;;
+  *)
+    echo "push refused: unknown git actor '$actor'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)" >&2
+    exit 1
+    ;;
+esac
+
+gitleaks="${GITLEAKS:-/usr/local/bin/gitleaks}"
+# A distinct code, so only a finding means "carries a secret"; gitleaks uses 1
+# for its own errors.
+leaks_exit=3
+# Each git command's output is captured on its own: a failure then aborts the
+# hook (set -e), which refuses the push, instead of reading as "nothing found".
+# git-server:publish pushes every commit GitHub lacks, so a repo with a GitHub URL
+# vets all of those, including commits a user-* key pushed under the branch:
+# refs/upstream/heads/* is what GitHub had at the last sync, and when it holds
+# nothing, the whole history is vetted. A repo without a URL publishes nothing.
+has_url=0
+git config --get remote.github.url > /dev/null || has_url=$?
+case "$has_url" in
+  0) base=(--not --glob='refs/upstream/heads/*') ;;
+  1) base=(--not --all) ;;
+  *) exit 1 ;;
+esac
+head="$(git symbolic-ref -q HEAD || true)"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+status=0
+refuse() {
+  echo "$1" >&2
+  status=1
+}
+
+# Usage: vet NEW REF. Refuses REF at NEW if a commit GitHub lacks
+# breaks a rule.
+vet() {
+  local new="$1" ref="$2" name="${2#refs/heads/}" max_mib=5
+  local range upstream octopus objects sizes big report rc=0
+  if [[ "$ref" == refs/dolt/* ]]; then
+    # Dolt compacts the store into parts of 50 MiB; GitHub refuses a file over 100 MiB.
+    max_mib=100
+  fi
+  range=("$new" "${base[@]}")
+  # Only for the Dolt ref GitHub has it on: excluded from any other push, that
+  # content could reach a branch unvetted.
+  if [[ "$ref" == refs/dolt/* ]]; then
+    upstream="$(ref_oid "$repo" "refs/upstream/${ref#refs/}")"
+    [[ "$upstream" == - ]] || range+=("$upstream")
+  fi
+  # --remerge-diff skips octopus merges without listing their files, so those
+  # cannot be vetted.
+  octopus="$(git rev-list --min-parents=3 "${range[@]}")"
+  if [[ -n "$octopus" ]]; then
+    refuse "push refused: $name has an octopus merge; workers may merge two parents at most"
+    return
+  fi
+  # --remerge-diff shows a merge only where its resolution differs from a
+  # clean merge, so merging main back in does not count as a change.
+  # -z: git quotes a name holding a quote, backslash or control character even
+  # with core.quotePath=false. A file keeps the NULs that bash would drop.
+  # merge.renames=false: with rename detection the clean merge carries an edit or
+  # a new file of an old path into a directory the upstream moved it to, so a
+  # worker could change .github/ with no commit or resolution that names it.
+  git -c merge.renames=false log -z --format= --name-only --no-renames --remerge-diff "${range[@]}" \
+    > "$scratch/paths"
+  if grep -qz '^\.github/' "$scratch/paths"; then
+    refuse "push refused: $name changes .github/; workers may not change workflows"
+    return
+  fi
+  objects="$(git rev-list --objects "${range[@]}")"
+  sizes="$(git cat-file --batch-check='%(objecttype) %(objectsize) %(rest)' <<< "$objects")"
+  big="$(awk -v max="$((max_mib * 1024 * 1024))" '$1 == "blob" && $2 > max { sub(/^[^ ]+ [^ ]+ /, ""); print; exit }' <<< "$sizes")"
+  if [[ -n "$big" ]]; then
+    refuse "push refused: $name adds $big, over $max_mib MiB"
+    return
+  fi
+  if [[ -x "$gitleaks" ]]; then
+    # A worker could mark its own secret gitleaks:allow. git log -p shows no
+    # diff for a merge, so without remerge a secret typed into a conflict
+    # resolution goes unseen. A timeout (124) counts as no scanner.
+    report="$(cd "$GIT_DIR" && timeout 300 "$gitleaks" git --no-banner --no-color --log-level error --redact \
+      --ignore-gitleaks-allow --exit-code "$leaks_exit" --report-format json --report-path - \
+      --log-opts="--diff-merges=remerge ${range[*]}" . 2> "$scratch/gitleaks.err")" || rc=$?
+  else
+    echo "$gitleaks is missing" > "$scratch/gitleaks.err"
+    rc=127
+  fi
+  if [[ "$rc" -eq "$leaks_exit" ]]; then
+    refuse "push refused: $name carries a secret gitleaks found; remove it from history"
+    # Fingerprint is commit:file:rule:line; the secret itself stays redacted.
+    sed -n 's/^ *"Fingerprint": "\([^"]*\)".*$/  \1/p' <<< "$report" >&2
+  elif [[ "$rc" -ne 0 ]]; then
+    refuse "push refused: $name secret scanner unavailable; rerun mise run git-server:up"
+    tail -n 5 "$scratch/gitleaks.err" | sed 's/^/  /' >&2
+  fi
+}
+
+# The installed hook and the shared helper live in different directories.
+# shellcheck source=provision/git-ref-policy
+source "${GIT_REF_POLICY:-$(dirname "$0")/git-ref-policy}" || exit 1
+repo=$(git rev-parse --absolute-git-dir)
+declare -a intents=()
+while read -r old new ref; do
+  if ref_allowed "$repo" "$ref"; then
+    if [[ $has_url != 0 || ${WORKER_RECEIVE_LOCKED:-} != 1 || $new =~ ^0+$ ]]; then
+      refuse "managed refs require a locked receive on a mirrored repo and cannot be deleted: $ref"
+      continue
+    fi
+    if [[ $(git cat-file -t "$new") != commit ]]; then
+      refuse "$ref requires a commit"
+      continue
+    fi
+    expected=-
+    upstream=-
+    if [[ $ref == refs/tags/* ]]; then
+      if [[ ! $old =~ ^0+$ ]] || ! published_target "$repo" "$new"; then
+        refuse "$ref requires a new lightweight tag on a published worker commit"
+        continue
+      fi
+    else
+      if [[ $(git cat-file -t "$new:manifest" 2>/dev/null) != blob ]]; then
+        refuse "$ref requires a Dolt manifest"
+        continue
+      fi
+      read -r state replaced < <(ref_state "$repo" "$ref" "$old") || exit 1
+      upstream=$(ref_oid "$repo" "refs/upstream/${ref#refs/}")
+      case "$state" in
+        conflict)
+          refuse "push refused: $ref: $(ref_conflict_notice). The worker's updates are safe in its own store."
+          continue
+          ;;
+        behind)
+          refuse "push refused: $ref: GitHub has a newer version the relay has not taken over yet; sync again"
+          continue
+          ;;
+        published) expected=$old ;;
+        pending) expected=$replaced ;;
+        *)
+          if [[ $upstream != - || ! $old =~ ^0+$ ]]; then
+            refuse "$ref differs from the last upstream snapshot; reconcile it before publishing"
+            continue
+          fi
+          ;;
+      esac
+      vet "$new" "$ref"
+    fi
+    intents+=("$(ref_intent "$repo" "$ref" "$new")" "$expected" "$upstream")
+    continue
+  fi
+  if [[ "$ref" != refs/heads/* ]]; then
+    refuse "workers push only branches: $ref"
+    continue
+  fi
+  name="${ref#refs/heads/}"
+  if [[ "$new" =~ ^0+$ ]]; then
+    refuse "workers cannot delete branches: $name"
+  elif git show-ref --verify --quiet "refs/upstream/heads/$name"; then
+    refuse "$name belongs to GitHub; push a new branch"
+  elif [[ "$ref" == "$head" ]]; then
+    refuse "$name is the default branch; push a new branch"
+  elif [[ ! "$old" =~ ^0+$ ]] && ! git merge-base --is-ancestor "$old" "$new"; then
+    refuse "non-fast-forward push to $name refused"
+  elif [[ "$status" -eq 0 ]]; then
+    # Once one branch is refused the push fails anyway; skip the costly scans.
+    vet "$new" "$ref"
+  fi
+done
+if ((status == 0)); then
+  for ((i = 0; i < ${#intents[@]}; i += 3)); do
+    generation=$(cat /proc/sys/kernel/random/uuid 2> /dev/null || uuidgen)
+    write_intent "${intents[i]}" "${intents[i + 1]} $generation ${intents[i + 2]}"
+  done
+fi
+exit "$status"

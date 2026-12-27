@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+# Installed as /usr/local/bin/git-publish on the git server; git-publish.timer
+# runs it every minute as the publisher user, which may read the repos and the
+# GitHub App's key and nothing else. The App ($PUBLISH_APP/app-id, key.pem) is
+# installed on each GitHub owner whose repos workers use.
+# First it keeps a read-only token for each owner the App is installed on in
+# $PUBLISH_STATE/read-tokens/<owner>, renewed when half an hour old, which
+# git-sync, as the git user, fetches with. The git user never reads the key.
+# Then, for each worker branch, it pushes the commit post-receive recorded as
+# vetted (refs/vetted/heads/<branch>) to agents/<branch> on GitHub,
+# fast-forward only, once per commit, with a token that reaches only that repo.
+# Prints a line per skipped or failed branch, then "published N of M"; exits 1
+# if a token or a push failed.
+# Overrides for tests: GIT_ROOT, PUBLISH_STATE, PUBLISH_APP,
+# PUBLISH_GITHUB_BASE, PUBLISH_API.
+set -uo pipefail
+shopt -s nullglob
+# shellcheck source=provision/git-ref-policy
+source "${GIT_REF_POLICY:-$(dirname "${BASH_SOURCE[0]}")/git-ref-policy}" || exit 1
+
+GIT_ROOT="${GIT_ROOT:-/srv/git}"
+state="${PUBLISH_STATE:-/var/lib/git-publish}"
+app="${PUBLISH_APP:-/etc/git-publish/app}"
+github="${PUBLISH_GITHUB_BASE:-https://github.com}"
+api="${PUBLISH_API:-https://api.github.com}"
+
+# The helper reads the token from the environment when git runs it, so the token
+# never appears in an argument list, which any user on the server can read.
+# shellcheck disable=SC2016 # expanded by the shell git runs the helper in
+cred_helper='!f() { echo username=x-access-token; echo "password=$GITHUB_PUSH_TOKEN"; }; f'
+
+# The repos belong to the git user; the publisher only reads them. The system
+# config is the git server's (its hooks path), not the publisher's.
+git_ro=(env GIT_CONFIG_NOSYSTEM=1 git -c safe.directory='*')
+
+# Usage: github_slug URL. Print OWNER/REPO of a GitHub repository URL. Both names hold
+# only GitHub's characters and neither is . or .., so the slug is safe as a path.
+github_slug() {
+  local owner repo
+  if [[ "$1" =~ ^(git@github\.com:|ssh://git@github\.com/|https://github\.com/)([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$ ]]; then
+    owner="${BASH_REMATCH[2]}"
+    repo="${BASH_REMATCH[3]%.git}"
+    if [[ "$owner" != . && "$owner" != .. && -n "$repo" && "$repo" != . && "$repo" != .. ]]; then
+      echo "$owner/$repo"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# Usage: api METHOD PATH CREDENTIAL [BODY]. Call $api/PATH and print the
+# response body; the credential goes to curl on stdin, out of the argument
+# list. Returns 0 on a 2xx status, 4 on 404 and 1 otherwise.
+api() {
+  local body=() out code
+  [[ -z "${4:-}" ]] || body=(--data "$4")
+  out="$(printf 'header = "Authorization: Bearer %s"\n' "$3" |
+    curl -sS --max-time 30 --config - -X "$1" -H 'Accept: application/vnd.github+json' ${body[@]+"${body[@]}"} \
+      -w '\n%{http_code}' "$api/$2")" || return 1
+  code="${out##*$'\n'}"
+  printf '%s' "${out%$'\n'*}"
+  case "$code" in
+    2??) return 0 ;;
+    404) return 4 ;;
+    *) return 1 ;;
+  esac
+}
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# Set app_jwt to a JSON Web Token of the App, signed with its key and valid for
+# nine minutes; made again once five minutes old, since pushes can take long.
+app_jwt=""
+jwt_made=0
+refresh_jwt() {
+  local now head body sig
+  now="$(date +%s)"
+  ((now - jwt_made < 300)) && return 0
+  head="$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)"
+  body="$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$(< "$app/app-id")" | b64url)"
+  sig="$(printf '%s.%s' "$head" "$body" | openssl dgst -sha256 -sign "$app/key.pem" -binary | b64url)" || return 1
+  app_jwt="$head.$body.$sig"
+  jwt_made="$now"
+}
+
+# Usage: repo_token SLUG. Print an hour-long token of the App that reaches only
+# SLUG's repo, with only the permissions this script needs. Returns 4 if the
+# App is not installed on the repo.
+repo_token() {
+  local out id rc=0
+  refresh_jwt || return 1
+  out="$(api GET "repos/$1/installation" "$app_jwt")" || rc=$?
+  ((rc == 0)) || return "$rc"
+  id="$(jq -er .id <<< "$out")" || return 1
+  api POST "app/installations/$id/access_tokens" "$app_jwt" \
+    "{\"repositories\":[\"${1#*/}\"],\"permissions\":{\"contents\":\"write\",\"metadata\":\"read\"}}" |
+    jq -er .token
+}
+
+# Keep $state/read-tokens/<owner> holding a token that reads every repo the
+# App can reach on that owner, for git-sync; drop those of owners the App left.
+# Prints a line per failure and returns 1 if any.
+# Usage: in_list ITEM [ELEMENT...]. Succeeds when ITEM equals an element exactly.
+in_list() {
+  local item="$1" element
+  shift
+  for element in "$@"; do
+    [[ "$element" == "$item" ]] && return 0
+  done
+  return 1
+}
+
+refresh_read_tokens() {
+  local dir="$state/read-tokens" list id owner file token failed=0
+  # Indexed arrays with exact comparisons, not declare -A: bash 3.2 has no associative arrays.
+  local -a keep=()
+  refresh_jwt || { echo "cannot sign a request with the GitHub App's key"; return 1; }
+  if ! list="$(api GET "app/installations?per_page=100" "$app_jwt" | jq -r '.[] | "\(.id) \(.account.login)"')"; then
+    echo "cannot list the GitHub App's installations"
+    return 1
+  fi
+  # Provisioning makes the directory setgid git, so git-sync can read the tokens.
+  mkdir -p "$dir" || return 1
+  while read -r id owner; do
+    [[ -n "$id" ]] || continue
+    if [[ ! "$id" =~ ^[0-9]+$ || ! "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; then
+      echo "ignored an installation GitHub listed as: $id $owner"
+      continue
+    fi
+    keep+=("$owner")
+    file="$dir/$owner"
+    [[ -n "$(find "$file" -mmin -30 2> /dev/null)" ]] && continue
+    if ! token="$(api POST "app/installations/$id/access_tokens" "$app_jwt" \
+      '{"permissions":{"contents":"read","metadata":"read"}}' | jq -er .token)"; then
+      echo "cannot get a read token for $owner"
+      failed=1
+      continue
+    fi
+    (umask 027 && printf '%s\n' "$token" > "$file.tmp") && mv "$file.tmp" "$file" || failed=1
+  done <<< "$list"
+  for file in "$dir"/*; do
+    in_list "${file##*/}" ${keep[@]+"${keep[@]}"} || rm -f "$file"
+  done
+  return "$failed"
+}
+
+# Usage: publish REPO BRANCH SHA SLUG TOKEN [BASE]. Push SHA to agents/BRANCH,
+# or, with BASE, to the ref BRANCH while GitHub still holds BASE there; on
+# failure print the reason.
+publish() {
+  local out rc=0 target="refs/heads/agents/$2"
+  local opts=()
+  if (($# == 6)); then
+    target=$2
+    opts+=("--force-with-lease=$target:${6/-/}")
+  fi
+  out="$(LC_ALL=C GITHUB_PUSH_TOKEN="$5" GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' timeout 120 \
+    "${git_ro[@]}" -c credential.helper= -c "credential.helper=$cred_helper" -C "$1" \
+    push --porcelain ${opts[@]+"${opts[@]}"} "$github/$4.git" "$3:$target" 2>&1)" || rc=$?
+  if ((rc == 124)); then
+    echo "push timed out after 120 s"
+  elif ((rc != 0)) && [[ $target == refs/dolt/* ]] \
+    && grep -qxF "!"$'\t'"$3:$target"$'\t'"[rejected] (stale info)" <<< "$out"; then
+    ref_conflict_notice
+  elif ((rc != 0)); then
+    out="${out//"$5"/***}"
+    echo "push refused: ${out//$'\n'/; }"
+  fi
+  return "$rc"
+}
+
+main() {
+  local dir repo url refs branch sha name mark slug token reason entry rc
+  local total=0 published=0 failed=0 pending
+  local managed ref base intent generation
+  local -a seen=()
+  lock_settings -s || return 1
+  mkdir -p "$state/marks" || return 1
+  exec 9> "$state/lock"
+  flock -n 9 || { echo "another git-publish is running"; return 0; }
+  local has_app=""
+  if [[ -r "$app/key.pem" && -r "$app/app-id" ]]; then
+    has_app=1
+    refresh_read_tokens || failed=$((failed + 1))
+  fi
+  # /srv/git/<owner> may be a symlink to /srv/git, so a repo can show up twice.
+  for dir in "$GIT_ROOT"/*/*.git; do
+    repo="$(cd "$dir" && pwd -P)" || continue
+    ! in_list "$repo" ${seen[@]+"${seen[@]}"} || continue
+    seen+=("$repo")
+    url="$("${git_ro[@]}" -C "$repo" config --get remote.github.url)" || continue
+    # git-relay publishes for a repo switched to it.
+    rc=0
+    ref_relayed "$repo" || rc=$?
+    ((rc != 0)) || continue
+    ((rc == 1)) || { failed=$((failed + 1)); continue; }
+    if ! refs="$("${git_ro[@]}" -C "$repo" for-each-ref --format='%(refname:strip=3) %(objectname)' refs/vetted/heads/)"; then
+      echo "cannot read the vetted branches of $repo"
+      failed=$((failed + 1))
+      continue
+    fi
+    pending=()
+    # Hold the same lock as receive/sync and policy edits until the leased
+    # push finishes. The publisher has read-only access to this lock file.
+    exec 8<&-
+    if [[ -d $repo/publish-intents ]]; then
+      if ! exec 8<"$repo/git-sync.lock" || ! flock -w 60 8; then
+        echo "cannot lock $repo"; failed=$((failed + 1)); continue
+      fi
+      managed=$("${git_ro[@]}" -C "$repo" for-each-ref --format='%(objectname) %(refname)' refs/dolt refs/tags) || return 1
+      while read -r sha ref; do
+        [[ -n $ref ]] || continue
+        ref_allowed "$repo" "$ref" || continue
+        intent=$(ref_intent "$repo" "$ref" "$sha")
+        [[ -f $intent ]] || continue
+        read -r base generation _ < "$intent" || return 1
+        if ref_published "$repo" "$ref" "$generation"; then continue; fi
+        pending+=("$ref $sha managed $base $generation")
+      done <<< "$managed"
+    fi
+    while read -r branch sha; do
+      [[ -n "$branch" ]] || continue
+      # Marks are named by repo and branch, so branches a and a/b can both have one.
+      name="$(printf '%s' "$repo $branch" | sha1sum | cut -d' ' -f1)"
+      [[ "$(cat "$state/marks/$name" 2> /dev/null)" == "$sha" ]] || pending+=("$branch $sha $name")
+    done <<< "$refs"
+    ((${#pending[@]} > 0)) || continue
+    if ! slug="$(github_slug "$url")"; then
+      echo "skipped $repo: $url is not a GitHub repository URL"
+      continue
+    fi
+    if [[ -z "$has_app" ]]; then
+      echo "skipped ${#pending[@]} branch(es) of $slug: no GitHub App on this server"
+      continue
+    fi
+    rc=0
+    token="$(repo_token "$slug")" || rc=$?
+    if ((rc == 4)); then
+      echo "skipped ${#pending[@]} branch(es) of $slug: the GitHub App is not installed on it"
+      continue
+    elif ((rc != 0)); then
+      echo "skipped $slug: cannot get a token from the GitHub App"
+      failed=$((failed + 1))
+      continue
+    fi
+    for entry in ${pending[@]+"${pending[@]}"}; do
+      read -r branch sha name base generation <<< "$entry"
+      local lease=()
+      [[ $name != managed ]] || lease+=("$base")
+      total=$((total + 1))
+      if reason="$(publish "$repo" "$branch" "$sha" "$slug" "$token" ${lease[@]+"${lease[@]}"})"; then
+        if [[ $name == managed ]]; then
+          mark=$(ref_receipt "$repo" "$branch")
+          printf '%s\n' "$generation" > "$mark.tmp" && mv "$mark.tmp" "$mark" || return 1
+        else
+          mark="$state/marks/$name"
+          printf '%s\n' "$sha" > "$mark.tmp" && mv "$mark.tmp" "$mark" || return 1
+        fi
+        published=$((published + 1))
+      else
+        echo "cannot publish $branch of $slug: $reason"
+        failed=$((failed + 1))
+      fi
+    done
+  done
+  echo "published $published of $total"
+  ((failed == 0))
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main
+fi
