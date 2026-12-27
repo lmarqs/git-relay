@@ -4,24 +4,25 @@ audience: Whoever decides whether to run git-relay or changes it. Knows Git, SSH
 ---
 # Architecture
 
-git-relay is a Git server over SSH that stands in front of GitHub, so that its clients, unattended agents above all,
-need no GitHub credential. It vets what they push and accepts a push only once GitHub holds it: a branch `fix` pushed
-to git-relay is `agents/fix` on GitHub, where a person opens and merges the pull request. The server holds the key of a
-GitHub App. Before you give it one, read
+git-relay is a Git server over SSH that stands in front of GitHub, so that its clients need no GitHub credential. It
+vets what they push and, for a repository on GitHub, accepts a push only once GitHub holds it: a branch `fix` pushed to
+git-relay is `agents/fix` on GitHub. The server holds the key of a GitHub App. Before you give it one, read
 [what the key is and is not protected from](decisions/only-the-publisher-daemon-holds-the-app-key.md).
 
-git-relay is young, private for now and used by one server. It was cut out of lmarqs/worker and can run beside that
-project's older Bash server, taking repositories over from it one at a time:
+git-relay can run beside the older Bash server of lmarqs/worker, taking repositories over from it one at a time:
 
 - A repository is git-relay's once `git-relay switch OWNER/REPO on` has run.
 - `serve` hands every request that opens no switched repository, a login without a command included, to the Bash
   server's `git-serve`.
-- `sync` runs the Bash `git-sync` for repositories that are not switched.
+- `sync` without a repository always runs the Bash `git-sync`, which skips switched repositories, and exits 1 if it
+  cannot, although the switched ones are still refreshed. `sync OWNER/REPO` of a switched repository, spelled as its
+  directory is, runs no Bash script.
 
-So a server needs the Bash server today for anything not switched.
+So a server without the Bash server serves only switched repositories, and `sync` there needs a switched repository's
+name to exit 0.
 
-Below, a repository's *upstream* is the repository its `remote.github.url` names, in practice one on GitHub. A
-repository may have none; it then publishes nothing. The rest of this page is about switched repositories.
+Below, a repository's *upstream* is the repository its `remote.github.url` names. A repository may have none; it then
+publishes nothing. Unless it says otherwise, the rest of this page is about switched repositories.
 
 Dolt, a versioned database, can sync through a Git repository, keeping its data under `refs/dolt/`; `bd`, the Beads
 issue tracker, syncs this way. In a repository with an upstream, git-relay carries such a ref only once
@@ -64,7 +65,7 @@ git push, over SSH
         upstream unreachable -> "cannot reach the upstream; try again later"
    3. git-shell -> git receive-pack: objects go to quarantine
    4. pre-receive hook: judge every ref, then vet its new commits
-        a rule broken -> refused, naming the ref and the rule
+        a rule broken -> refused, saying why
    5. lock the repository; do its refs still fit the push?
         no -> "the upstream changed (non-fast-forward); fetch, merge and push again"
    6. ask the daemon ------------------------------->     daemon, user git-relay
@@ -100,20 +101,20 @@ A refresh makes the branches, tags and opted-in Dolt refs equal the upstream's, 
 clients no other ref. No switched repository answers `git archive`.
 
 `git-serve` gives Git its hook for each request through the environment (`core.hooksPath`), and refuses a push unless
-that hook is this same program. The one setting git-relay adds to a repository is `relay.enabled`.
+that hook is this same program. The one setting git-relay adds to a repository's `config` is `relay.enabled`.
 
 ## Every key reads everything and pushes by its actor's rules
 
 Access is all or nothing: every SSH key that may log in as `git` can fetch every repository on the server. git-relay
 has no per-repository permissions.
 
-Pushing depends on `GIT_ACTOR`, set by the key's `authorized_keys` line. It must start with `user-` (a person) or
-`worker-` (an unattended machine); anything else cannot push.
+Pushing depends on `GIT_ACTOR`, set by the key's `authorized_keys` line. It must start with `user-` or `worker-`;
+anything else cannot push.
 
 | Repository | `worker-` | `user-` |
 |---|---|---|
 | With an upstream | Creates or fast-forwards branches that are not the upstream's own; creates or replaces opted-in Dolt refs. No tags, no deletions | The same |
-| Without an upstream | Creates or fast-forwards branches other than the default one. No tags, no deletions | Anything, not vetted |
+| Without an upstream | Creates or fast-forwards branches other than the default one. No tags, no deletions | Anything Git allows, not vetted |
 
 No pushed branch belongs to one key: any pusher may fast-forward a branch another pushed.
 
@@ -123,15 +124,14 @@ of a Dolt ref also leaves out what that ref already holds upstream. In those com
 
 - no commit has more than two parents;
 - nothing under `.github/` changes, a merge counting only where it differs from a clean merge of its parents;
-- no file they add is over 5 MiB, or 100 MiB on a Dolt ref;
+- no blob that Git's object walk lists as new is over 5 MiB, or 100 MiB on a Dolt ref, so a new path that reuses a
+  large file of the commit it builds on passes;
 - gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
   refuses the push.
 
 One push publishes at most 100 refs.
 
-Vetting does not review code. The secret scan finds what gitleaks' rules match in Git's text diffs, so it does not see
-inside binary files, Dolt's tables among them. A branch published as `agents/<branch>` can also start workflows the
-repository already runs on pushes.
+Vetting does not review code. The secret scan reads the diffs `git log` prints, which have no text for a binary file.
 
 ## Commands
 
@@ -142,13 +142,12 @@ The binary is linked under the names `git-serve` and `pre-receive`, which stand 
 | `git-relay serve` | The forced command of every SSH key |
 | `git-relay pre-receive` | The hook: judges, vets and publishes a push |
 | `git-relay publisher` | The daemon |
-| `git-relay sync [OWNER/REPO]` | Refreshes one switched repository, or all, and runs the Bash `git-sync` for the rest |
+| `git-relay sync [OWNER/REPO]` | Refreshes one switched repository, or all. Runs the Bash `git-sync` when given no repository, or one not switched |
 | `git-relay switch OWNER/REPO on\|off` | Takes a repository over from the Bash server, or hands it back |
-| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and whether each ref matches the upstream |
+| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and, with an upstream, whether each ref matches it |
 | `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
 
-Run `sync`, `switch`, `status` and `policy` as `git`. Its shell is `git-shell`, so use, for example,
-`runuser -u git -- git-relay status OWNER/REPO`.
+Run `sync`, `switch`, `status` and `policy` as `git`, which owns the repositories.
 
 ## Settings come from the environment
 
@@ -190,10 +189,9 @@ In each switched repository:
 Outside them: `<GIT_ROOT>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
 
 `switch off` on a repository with an upstream needs the upstream reachable, as `switch on` does. It writes what the
-Bash server reads:
-`refs/upstream/*` and `refs/mirrored/dolt/*` (what the upstream has), and `refs/vetted/heads/*` (the upstream's
-`agents/*` branches, replacing what was queued to publish). It removes `publish-intents/`, `refs/relay/*` and the two
-time files.
+Bash server reads: `refs/upstream/*` and `refs/mirrored/dolt/*` (what the upstream has), and `refs/vetted/heads/*` (the
+upstream's `agents/*` branches, replacing what was queued to publish). It removes `publish-intents/`, `refs/relay/*` and
+the two time files.
 
 ## Two locks keep requests and changes apart
 
@@ -211,8 +209,7 @@ upstream's change and the server's.
 ## What a server needs
 
 - Git with `git-shell` and `git log --diff-merges=remerge`, and OpenSSH.
-- gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `GITLEAKS` says; lmarqs/worker installs
-  8.30.1.
+- gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `GITLEAKS` says.
 - A user `git` whose shell is `git-shell` and whose home is `GIT_ROOT`, and a user `git-relay` in group `git`, which
   must be able to read the repositories.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
@@ -222,8 +219,8 @@ upstream's change and the server's.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
   only, and `/etc/git-relay/env` holding `GIT_RELAY_APP_ID`. Both files must exist; without an App, `key.pem` is empty
   and `GIT_RELAY_APP_ID` has no value.
-- A GitHub App with **Contents: Read and write** and no permission beyond the mandatory Metadata, installed on the
-  repositories served.
+- A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
+  nothing else but Metadata: Read, so give the App no other permission.
 - Each repository, created as `git`: bare, at `GIT_ROOT/OWNER/REPO.git`, with `remote.github.url` set to an `https`
   URL without credentials if it has an upstream, then `git-relay switch OWNER/REPO on`. For one with an upstream, that
   needs the upstream reachable and, on github.com, the daemon running. A repository not switched is served by the Bash
@@ -243,11 +240,11 @@ mise x -- go build -o ./bin/git-relay ./cmd/git-relay
 
 `mise install` provides Go, jq and uutils coreutils. The tests also take from the system `bash`, `git` with
 `git-shell` and `openssl`; on Linux `flock`, `timeout`, `sha256sum` and `sha1sum`; on macOS
-[`tests/bin`](../tests/bin) stands in for the first three of those, and needs `perl`, while `sha1sum`, which the Bash
-scripts call, comes from macOS itself. The tests open Unix sockets, which some command sandboxes refuse.
+[`tests/bin`](../tests/bin) stands in for the first three of those, not for `sha1sum`, and needs `perl`. The tests
+open Unix sockets, which some command sandboxes refuse.
 
-No check here covers the Unix users and file permissions. lmarqs/worker's `test:relay-users` does, for the git-relay
-built in that repository. The Bash scripts the tests run are
+No check here runs git-relay as its two users. lmarqs/worker's `test:relay-users` does, for the git-relay built in
+that repository. The Bash scripts the tests run are
 [copies of that project's](../internal/relaytest/testdata/bash-server/README.md).
 
 ## Why it is built this way

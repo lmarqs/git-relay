@@ -21,10 +21,10 @@ running `git`. It implements no part of the Git protocol.
 - **A Git library in Go.** One process, typed errors, no output to parse. Vetting would be only as good as its copy of
   Git's merge and quarantine: where the two differ, vetting judges something other than what Git stores.
 - **A server of git-relay's own that speaks the Git protocol.** It would decide on a push without a hook or a lock
-  passed between processes. It would have to redo what `receive-pack` does: quarantine, a hook's say
-  over the whole push before any ref moves, and atomic ref updates for a client that asks for them.
+  passed between processes. It would have to redo what `receive-pack` does: quarantine, a say over
+  the whole push before any ref moves, and atomic ref updates for a client that asks for them.
 - **System Git** (chosen). `receive-pack` quarantines, runs the hook and updates the refs, gitleaks reads history
-  through the same Git, and the repositories stay ones the Bash server can use.
+  by running Git, and the repositories stay ones the Bash server can use.
 
 ## Consequences
 
@@ -37,4 +37,4 @@ running `git`. It implements no part of the Git protocol.
 - The daemon runs Git over objects another user wrote, and has to keep that Git from following files that user could
   point anywhere.
 - The remerge diff shows nothing for a merge of more than two parents, so vetting refuses such a merge.
-- The program needs no dependency outside the Go standard library.
+- The program needs no Go module beyond the standard library.
