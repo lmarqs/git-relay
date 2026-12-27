@@ -88,9 +88,16 @@ func serve(ctx context.Context, s settings) int {
 		say("%s: %s: %s", verb, found, refreshFailure(err))
 		return 1
 	}
+	config, err := readRequestConfig(ctx, s, service, repo)
+	if err != nil {
+		say("git-serve: %v", err)
+		return 1
+	}
 	return handOver(ctx, held, func() error {
-		if err := setRequestConfig(ctx, s, service, repo); err != nil {
-			return err
+		for name, value := range config {
+			if err := os.Setenv(name, value); err != nil {
+				return err
+			}
 		}
 		// git-shell opens a relative path from where it runs.
 		if err := os.Chdir(s.root); err != nil {
@@ -123,7 +130,8 @@ func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() er
 		return 1
 	}
 	if held != nil {
-		// Not before the refresh, whose auto gc, detached, would keep the lock.
+		// Last before exec: whatever serve starts after this, such as the
+		// refresh's auto gc, detached, would keep the lock.
 		if err := held.HandOn(); err != nil {
 			say("git-serve: %v", err)
 			return 1
@@ -160,22 +168,13 @@ func checkHook(hooks string) error {
 	return nil
 }
 
-// setRequestConfig adds requestConfig to the environment git-shell inherits.
-func setRequestConfig(ctx context.Context, s settings, service string, repo *gitrepo.Repo) error {
+// readRequestConfig is requestConfig for a request on repo.
+func readRequestConfig(ctx context.Context, s settings, service string, repo *gitrepo.Repo) (map[string]string, error) {
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	variables, err := requestConfig(service, s.hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
-	if err != nil {
-		return err
-	}
-	for name, value := range variables {
-		if err := os.Setenv(name, value); err != nil {
-			return err
-		}
-	}
-	return nil
+	return requestConfig(service, s.hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
 }
 
 // requestConfig is the environment that gives Git, after the count settings the

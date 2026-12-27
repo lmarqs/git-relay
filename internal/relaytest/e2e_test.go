@@ -1937,8 +1937,7 @@ func (s *server) recordWhoHasTheLock(repo string) (record string) {
 	}
 	record = s.path("seen")
 	look := func(label string) string {
-		return lookForVariable + "=" + quote(filepath.Join(repo, "git-sync.lock")) + " " +
-			quote(test) + " " + label + " >> " + quote(record)
+		return looking(test, filepath.Join(repo, "git-sync.lock"), label, record)
 	}
 	// Git puts GIT_EXEC_PATH first on a hook's PATH. --no-replace-objects marks
 	// the hook's own Git.
@@ -1948,6 +1947,65 @@ func (s *server) recordWhoHasTheLock(repo string) (record string) {
 	s.settings = append(s.settings, "GIT_EXEC_PATH="+s.path("exec"))
 	s.writeShim()
 	return record
+}
+
+// looking is a line of a script that has test, this test binary, add to record
+// whether the script was given file.
+func looking(test, file, label, record string) string {
+	return lookForVariable + "=" + quote(file) + " " + quote(test) + " " + label + " >> " + quote(record)
+}
+
+// git-shell alone is given the locks: what else git-serve starts may outlive the
+// request, and would keep them.
+func TestServeGivesTheLocksToGitShellAlone(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	// Makes both lock files, so that there is something to look for from the
+	// first Git on.
+	if got := s.relay("sync"); got.exit != 0 {
+		t.Fatalf("sync = %+v", got)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := s.path("seen")
+	look := func(label string) string {
+		return looking(test, filepath.Join(s.root, ".relay-settings.lock"), "settings "+label, seen) + "\n" +
+			looking(test, filepath.Join(s.repo, "git-sync.lock"), "repository "+label, seen)
+	}
+	relaytest.WriteScript(t, s.path("bin", "git"), look(`"$*"`)+"\nexec "+quote(git)+` "$@"`)
+	relaytest.WriteScript(t, s.path("shell"), look("git-shell"))
+
+	got := s.serve("git-upload-pack 'o/r.git'", "GIT_SHELL="+s.path("shell"),
+		"PATH="+s.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	record, err := os.ReadFile(seen)
+	if got.exit != 0 || err != nil {
+		t.Fatalf("serve = %+v, %v", got, err)
+	}
+	for line := range strings.Lines(string(record)) {
+		holds, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		lock, started, _ := strings.Cut(rest, " ")
+		want := "free"
+		if started == "git-shell" {
+			want = "held"
+		}
+		if holds != want {
+			t.Errorf("the %s lock's file is %s in %q, want %s", lock, holds, started, want)
+		}
+	}
+	// The last of what serve reads, and git-shell, which shows that the test
+	// would see a lock's file.
+	for _, want := range []string{"for-each-ref", "settings git-shell", "repository git-shell"} {
+		if !strings.Contains(string(record), want) {
+			t.Errorf("%q was not looked at:\n%s", want, record)
+		}
+	}
 }
 
 // countingReads returns the setting that puts first on PATH a git that records
