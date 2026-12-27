@@ -46,6 +46,11 @@ One binary plays three parts:
 The publisher alone holds the credential for GitHub, and pushes for the hook, which reaches it over a Unix socket. The
 `git` user, which handles what agents send, cannot read the credential.
 
+The publisher does not vet what it is asked to push. Whoever takes over the `git` user can have it push unvetted commits
+to `agents/*` branches and `refs/dolt/*` of every repository the GitHub App is installed on, and read those
+repositories. So install the App only on repositories this server serves.
+[The key's decision record](docs/decisions/only-the-publisher-daemon-holds-the-app-key.md) has the full list.
+
 ## Build
 
 With [mise](https://mise.jdx.dev), which installs the Go version this repository pins:
@@ -110,3 +115,7 @@ mise x -- dist/git-relay publisher < /dev/null
 ```
 
 [AGENTS.md](AGENTS.md) has the commands, terms and rules, for people and agents.
+
+## License
+
+[Apache License 2.0](LICENSE).

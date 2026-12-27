@@ -12,6 +12,7 @@ builds:
 archives:
   - formats: [tar.gz]
     files:
+      - LICENSE
       - README.md
       - docs/architecture.md
       - docs/decisions/*.md

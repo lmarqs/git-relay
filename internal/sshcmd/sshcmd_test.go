@@ -19,8 +19,8 @@ func TestParse(t *testing.T) {
 		command, service, repo string
 		err                    error
 	}{
-		{"git-upload-pack 'Medprev/r.git'", "git-upload-pack", "Medprev/r.git", nil},
-		{"git-receive-pack '/srv/git/Medprev/r.git'", "git-receive-pack", "/srv/git/Medprev/r.git", nil},
+		{"git-upload-pack 'Acme/r.git'", "git-upload-pack", "Acme/r.git", nil},
+		{"git-receive-pack '/srv/git/Acme/r.git'", "git-receive-pack", "/srv/git/Acme/r.git", nil},
 		{"git-upload-archive 'r'", "git-upload-archive", "r", nil},
 		{"git upload-pack './o/r.git'", "git upload-pack", "./o/r.git", nil},
 		{"git upload-archive 'a b\nc'", "git upload-archive", "a b\nc", nil},
@@ -31,7 +31,7 @@ func TestParse(t *testing.T) {
 
 		// git-shell takes none of these for a path.
 		{"git-upload-pack ", "git-upload-pack", "", sshcmd.ErrNoPath},
-		{"git-upload-pack Medprev/r.git", "git-upload-pack", "", sshcmd.ErrNoPath},
+		{"git-upload-pack Acme/r.git", "git-upload-pack", "", sshcmd.ErrNoPath},
 		{"git-upload-pack  'r'", "git-upload-pack", "", sshcmd.ErrNoPath},
 		{"git-upload-pack 'r' ", "git-upload-pack", "", sshcmd.ErrNoPath},
 		{"git-upload-pack 'r'\n", "git-upload-pack", "", sshcmd.ErrNoPath},
@@ -145,9 +145,9 @@ func TestExec(t *testing.T) {
 	relaytest.WriteScript(t, shell, fakeShell)
 
 	out, err := replaced(t, "exec", nil,
-		shell, "git upload-pack", "Medprev/r.git", "GIT_RELAY_LOCK_FD=7")
+		shell, "git upload-pack", "Acme/r.git", "GIT_RELAY_LOCK_FD=7")
 
-	want := "args=2\narg=-c\narg=git upload-pack 'Medprev/r.git'\nlock=7\n"
+	want := "args=2\narg=-c\narg=git upload-pack 'Acme/r.git'\nlock=7\n"
 	if err != nil || out != want {
 		t.Errorf("git-shell got %q, %v; want %q", out, err, want)
 	}

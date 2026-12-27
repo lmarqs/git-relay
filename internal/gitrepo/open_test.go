@@ -14,7 +14,7 @@ import (
 func TestOpen(t *testing.T) {
 	t.Parallel()
 	root := resolved(t, t.TempDir())
-	bare := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
+	bare := relaytest.NewBare(t, filepath.Join(root, "Acme", "app.git"))
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(filepath.Join(bare, "refs"), link); err != nil {
 		t.Fatal(err)
@@ -61,28 +61,28 @@ func TestOpenAsFind(t *testing.T) {
 func TestList(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	app := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
+	app := relaytest.NewBare(t, filepath.Join(root, "Acme", "app.git"))
 	tool := relaytest.NewBare(t, filepath.Join(root, "lmarqs", "tool.git"))
 	relaytest.NewBare(t, filepath.Join(root, "top.git"))
 	owner := t.TempDir()
 	relaytest.NewBare(t, filepath.Join(owner, "far.git"))
 	links := map[string]string{
 		// A second way to each of two repositories, and the only one to a third.
-		filepath.Join(root, "Medprev", "alias.git"): app,
-		filepath.Join(root, "other"):                filepath.Dir(tool),
-		filepath.Join(root, "linked"):               owner,
+		filepath.Join(root, "Acme", "alias.git"): app,
+		filepath.Join(root, "other"):             filepath.Dir(tool),
+		filepath.Join(root, "linked"):            owner,
 	}
 	for link, target := range links {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, file := range []string{"Medprev/file.git", "Medprev/notes", "stray"} {
+	for _, file := range []string{"Acme/file.git", "Acme/notes", "stray"} {
 		if err := os.WriteFile(filepath.Join(root, file), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(root, "Medprev", "plain"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "Acme", "plain"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -99,7 +99,7 @@ func TestList(t *testing.T) {
 	}
 	// Each directory once: alias.git sorts before app.git, lmarqs before other.
 	want := []string{
-		filepath.Join(root, "Medprev", "alias.git"),
+		filepath.Join(root, "Acme", "alias.git"),
 		filepath.Join(root, "linked", "far.git"),
 		tool,
 	}
