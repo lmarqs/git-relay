@@ -23,6 +23,10 @@ So a server needs the Bash server today for anything not switched.
 Below, a repository's *upstream* is the repository its `remote.github.url` names, in practice one on GitHub. A
 repository may have none; it then publishes nothing. The rest of this page is about switched repositories.
 
+Dolt, a versioned database, can sync through a Git repository, keeping its data under `refs/dolt/`; `bd`, the Beads
+issue tracker, syncs this way. In a repository with an upstream, git-relay carries such a ref only once
+`git-relay policy` has opted it in.
+
 ## Decisions stay apart from connections
 
 | Package | What it holds |
@@ -36,8 +40,8 @@ repository may have none; it then publishes nothing. The rest of this page is ab
 | `internal/relaytest` | Test fixtures and the end-to-end tests |
 | `cmd/git-relay` | The commands and settings; wires the connections to the decisions |
 
-Two tests enforce the separation: `internal/relay` imports only a short list of standard packages (`TestImports`), and apart from
-`cmd` and `internal/relaytest` no package imports another of this module except `internal/relay`
+Two tests enforce the separation: `internal/relay` imports only a short list of standard packages (`TestImports`), and
+apart from `cmd` and `internal/relaytest` no package imports another of this module except `internal/relay`
 (`TestOnlyCmdImportsConnections`).
 
 ## Two users run it
@@ -74,7 +78,7 @@ git push, over SSH
 ```
 
 A push is all or nothing: one refused ref refuses every ref. An unconfirmed push may have reached the upstream all the
-same; the next refresh then shows it. Without an upstream, a push ends at step 4.
+same; the next refresh then shows it. Without an upstream nothing is published: a push that passes step 4 is accepted.
 
 A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read token, so a github.com
 upstream needs the daemon running for fetches too. A refresh that fails refuses the request; the server never serves
@@ -133,7 +137,8 @@ The binary is linked under the names `git-serve` and `pre-receive`, which stand 
 | `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and whether each ref matches the upstream |
 | `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
 
-Run `sync`, `switch`, `status` and `policy` as `git`.
+Run `sync`, `switch`, `status` and `policy` as `git`. Its shell is `git-shell`, so use, for example,
+`runuser -u git -- git-relay status OWNER/REPO`.
 
 ## Settings come from the environment
 
@@ -174,7 +179,8 @@ In each switched repository:
 
 Outside them: `<GIT_ROOT>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
 
-`switch off` on a repository with an upstream needs the upstream reachable. It writes what the Bash server reads:
+`switch off` on a repository with an upstream needs the upstream reachable, as `switch on` does. It writes what the
+Bash server reads:
 `refs/upstream/*` and `refs/mirrored/dolt/*` (what the upstream has), and `refs/vetted/heads/*` (the upstream's
 `agents/*` branches, replacing what was queued to publish). It removes `publish-intents/`, `refs/relay/*` and the two
 time files.
@@ -194,7 +200,9 @@ upstream's change and the server's.
 
 ## What a server needs
 
-- Git with `git-shell` and `git log --diff-merges=remerge`, gitleaks, and OpenSSH.
+- Git with `git-shell` and `git log --diff-merges=remerge`, and OpenSSH.
+- gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `GITLEAKS` says; lmarqs/worker installs
+  8.30.1.
 - A user `git` whose shell is `git-shell` and whose home is `GIT_ROOT`, and a user `git-relay` in group `git`, which
   must be able to read the repositories.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
@@ -202,11 +210,14 @@ upstream's change and the server's.
 - Links to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `GIT_ROOT`, and `pre-receive`
   in `GIT_RELAY_HOOKS`.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
-  only, and `/etc/git-relay/env` holding `GIT_RELAY_APP_ID`. Both files must exist, empty values without an App.
+  only, and `/etc/git-relay/env` holding `GIT_RELAY_APP_ID`. Both files must exist; without an App, `key.pem` is empty
+  and `GIT_RELAY_APP_ID` has no value.
 - A GitHub App with **Contents: Read and write** and no permission beyond the mandatory Metadata, installed on the
   repositories served.
-- Repositories at `GIT_ROOT/OWNER/REPO.git`; one with an upstream has an `https` `remote.github.url` without
-  credentials.
+- Each repository, created as `git`: bare, at `GIT_ROOT/OWNER/REPO.git`, with `remote.github.url` set to an `https`
+  URL without credentials if it has an upstream, then `git-relay switch OWNER/REPO on`. For one with an upstream, that
+  needs the upstream reachable and, on github.com, the daemon running. A repository not switched is served by the Bash
+  server's `git-serve`.
 
 Some refusals say `rerun mise run git-server:up`. That and the other `mise run git-server:` tasks belong to
 lmarqs/worker, which installs its server with them.
@@ -222,8 +233,8 @@ mise x -- go build ./cmd/git-relay
 
 `mise install` provides Go, jq and uutils coreutils. The tests also take from the system `bash`, `git` with
 `git-shell` and `openssl`; on Linux `flock`, `timeout`, `sha256sum` and `sha1sum`; on macOS
-[`tests/bin`](../tests/bin) stands in for the first three of those, and needs `perl`. The tests open Unix sockets, which
-some command sandboxes refuse.
+[`tests/bin`](../tests/bin) stands in for the first three of those, and needs `perl`, while `sha1sum`, which the Bash
+scripts call, comes from macOS itself. The tests open Unix sockets, which some command sandboxes refuse.
 
 No check here covers the Unix users and file permissions. lmarqs/worker's `test:relay-users` does, for the git-relay
 built in that repository. The Bash scripts the tests run are

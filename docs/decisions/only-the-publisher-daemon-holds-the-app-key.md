@@ -36,12 +36,15 @@ it for the following, **in every repository the App is installed on, whether or 
 - create any `refs/dolt/*` ref, or replace it with something unrelated;
 - get a token that reads the repository, which GitHub keeps valid for an hour.
 
+They can also have it push commits to those refs at any `https` URL outside github.com, without a token, and keep it
+busy so that others' pushes and fetches are refused.
+
 The daemon still refuses them any other ref, a deletion, and a rewrite of an `agents/*` branch. Its tokens ask only for
 Contents and Metadata, so GitHub refuses a push that changes a workflow file.
 
-Root reads the key, and so does anything that takes over the daemon. The Git the daemon runs also runs as `git-relay`:
-it cannot open the key's file, but the one that pushes holds that push's write token, and nothing in the unit, beyond
-the kernel's own ptrace rules, keeps it out of the daemon's memory.
+Root reads the key, and so does anything that takes over the daemon. The Git that the daemon runs has the daemon's
+user. It cannot open the key's file, and the one that pushes holds that push's write token. Only the kernel's ptrace
+rules stop these Git processes from reading the daemon's memory, where the key is; the unit adds nothing to them.
 
 On a server that also runs the Bash server, that server's publisher reads the key too.
 
