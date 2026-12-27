@@ -805,7 +805,7 @@ func TestTimeoutAfterUpstreamAccepted(t *testing.T) {
 	c := s.clone("worker-1")
 	head := c.commit("work", "work\n")
 	applied := s.path("applied")
-	relaytest.WriteScript(t, filepath.Join(s.upstream, "hooks", "post-receive"), ": > "+quote(applied)+"\nsleep 60")
+	relaytest.WriteScript(t, filepath.Join(s.upstream, "hooks", "post-receive"), "(: > "+quote(applied)+"; exec sleep 60); exit 1")
 	s.serveFromHere(&publisher.Server{
 		PublishTimeout: time.Second, Limit: relaytest.ClockFrom(relaytest.Appears(t, applied)),
 	})
@@ -1139,7 +1139,7 @@ func TestDaemonOutlivesAClientThatLeaves(t *testing.T) {
 	c.commit("work", "work\n")
 	started := s.path("started")
 	hook := filepath.Join(s.upstream, "hooks", "pre-receive")
-	relaytest.WriteScript(t, hook, ": > "+quote(started)+"\nsleep 60")
+	relaytest.WriteScript(t, hook, "(: > "+quote(started)+"; exec sleep 60); exit 1")
 
 	cmd, _, _ := c.command("push", "origin", "HEAD:refs/heads/x")
 	if err := cmd.Start(); err != nil {

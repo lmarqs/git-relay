@@ -199,7 +199,7 @@ func TestFetchTimesOut(t *testing.T) {
 	r.fetchTimeout = time.Second
 	listing := filepath.Join(t.TempDir(), "listing")
 	// The trailing command keeps the shell from replacing itself with sleep.
-	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", "(: > '"+listing+"'; exec sleep 60); exit 1"))
 	r.withTimeout = relaytest.ClockFrom(relaytest.Appears(t, listing))
 
 	_, err := r.Mirror(anonymous).Fetch(context.Background())
@@ -236,7 +236,7 @@ func TestFetchRunningOutOfTimeInALocalStepRecordsAnOutage(t *testing.T) {
 			r.fetchTimeout = time.Second
 			dir := t.TempDir()
 			stalled := filepath.Join(dir, "stalled")
-			fakeGit(t, r, fake(": > '"+stalled+"'; sleep 60; exit 128", dir))
+			fakeGit(t, r, fake("(: > '"+stalled+"'; exec sleep 60); exit 128", dir))
 			r.withTimeout = relaytest.ClockFrom(relaytest.Appears(t, stalled))
 
 			_, err := r.Mirror(anonymous).Fetch(context.Background())
@@ -262,7 +262,7 @@ func TestFetchCancelledRecordsNoOutage(t *testing.T) {
 	r := newRepo(t)
 	newUpstream(t, r)
 	started := filepath.Join(t.TempDir(), "started")
-	fakeGit(t, r, on("ls-remote", ": > '"+started+"'; sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", "(: > '"+started+"'; exec sleep 60); exit 1"))
 
 	_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
 
@@ -534,7 +534,7 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	r := newRepo(t)
 	newUpstream(t, r)
 	listing := filepath.Join(t.TempDir(), "listing")
-	fakeGit(t, r, on("ls-remote", ": > '"+listing+"'; sleep 60; exit 1"))
+	fakeGit(t, r, on("ls-remote", "(: > '"+listing+"'; exec sleep 60); exit 1"))
 	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, listing))(context.Background(), time.Second)
 	defer cancel()
 

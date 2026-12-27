@@ -300,8 +300,9 @@ func TestScanTimesOut(t *testing.T) {
 		t.Fatalf("scanLimit = %v, want 300s", scanLimit)
 	}
 	started := filepath.Join(t.TempDir(), "started")
-	// The trailing command keeps the shell from replacing itself with sleep.
-	bin := fake(t, ": > '"+started+"'; sleep 60; exit 1")
+	// The child leaves the mark: a kill that follows it cannot miss a child still
+	// being forked. The trailing command keeps the shell from replacing itself.
+	bin := fake(t, "(: > '"+started+"'; exec sleep 60); exit 1")
 	clock := relaytest.ClockFrom(relaytest.Appears(t, started))
 
 	_, err := scanner(bin, t.TempDir(), time.Second, clock)(context.Background(), branchRange("new"))
@@ -317,7 +318,7 @@ func TestScanTimesOut(t *testing.T) {
 
 func TestScanCancelled(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "started")
-	bin := fake(t, ": > '"+started+"'; sleep 60; exit 1")
+	bin := fake(t, "(: > '"+started+"'; exec sleep 60); exit 1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {

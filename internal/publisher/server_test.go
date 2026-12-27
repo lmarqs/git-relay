@@ -577,12 +577,13 @@ type published struct {
 	err     error
 }
 
-// publishIntoHang starts a publication and returns once the upstream's hook,
-// whose process is pid, hangs on it.
+// publishIntoHang starts a publication and returns once the upstream's hook hangs
+// on it, in the process pid.
 func (f *fixture) publishIntoHang(ctx context.Context, d *daemon) (pid int, returned <-chan published) {
 	f.t.Helper()
 	file := filepath.Join(f.base, "hook.pid")
-	f.hook(f.upstream, "pre-receive", "echo $$ > '"+file+".new' && mv '"+file+".new' '"+file+"'\nsleep 30")
+	f.hook(f.upstream, "pre-receive",
+		`sh -c 'echo $$ > "$1.new" && mv "$1.new" "$1"; exec sleep 30' _ '`+file+`'; exit 1`)
 	pubs := []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 	done := make(chan published, 1)
 	go func() {

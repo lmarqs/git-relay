@@ -430,7 +430,7 @@ func TestPublishFollowsOnlyTheParentsGitHonours(t *testing.T) {
 func hang(f *fixture, subcommand string) (ran string) {
 	f.t.Helper()
 	ran = filepath.Join(f.base, "hung")
-	shadowGit(f, `case "$*" in *`+subcommand+`*) : > '`+ran+`'; sleep 30; exit 1 ;; esac`)
+	shadowGit(f, `case "$*" in *`+subcommand+`*) (: > '`+ran+`'; exec sleep 30); exit 1 ;; esac`)
 	return ran
 }
 
@@ -733,7 +733,7 @@ func TestPublishTimesOut(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ran := filepath.Join(f.base, "hung")
-	f.hook(f.upstream, "pre-receive", ": > '"+ran+"'; sleep 30")
+	f.hook(f.upstream, "pre-receive", "(: > '"+ran+"'; exec sleep 30); exit 1")
 	p := f.pusher()
 	p.timeout = time.Second
 	p.limit = relaytest.ClockFrom(relaytest.Appears(t, ran))

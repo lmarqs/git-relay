@@ -77,7 +77,7 @@ func TestGitKillsItsProcessGroupWhenTheContextEnds(t *testing.T) {
 	r := newRepo(t)
 	hanging := filepath.Join(t.TempDir(), "hanging")
 	// The trailing command keeps the shell from replacing itself with sleep.
-	relaytest.Git(t, r.Path(), "config", "alias.hang", "!: > '"+hanging+"'; sleep 30; :")
+	relaytest.Git(t, r.Path(), "config", "alias.hang", "!(: > '"+hanging+"'; exec sleep 30); :")
 	const limit = 300 * time.Millisecond
 	ctx, cancel := relaytest.ClockFrom(relaytest.Appears(t, hanging))(context.Background(), limit)
 	defer cancel()
@@ -149,7 +149,7 @@ func TestGitAsksItsProcessGroupToStopAndGivesItTime(t *testing.T) {
 	// The shells wait for their sleeps, so that a signal runs their traps at once.
 	// The helper holds no output open and is slower to leave than Git.
 	fakeGit(t, r, "trap \": > '"+leader+"'; exit 1\" TERM\n"+
-		"(trap \"sleep 0.2; : > '"+helper+"'; exit 1\" TERM; : > '"+started+"'; sleep 30 & wait) >/dev/null 2>&1 &\n"+
+		"(trap \"sleep 0.2; : > '"+helper+"'; exit 1\" TERM; (: > '"+started+"'; exec sleep 30) & wait) >/dev/null 2>&1 &\n"+
 		"wait\nexit 1")
 
 	_, err := r.git(cancelOnce(t, started), "version")
