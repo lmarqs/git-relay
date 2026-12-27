@@ -34,7 +34,7 @@ case "$name" in
     [[ -z "$force" && -n "$real" ]] && exec "$real" "$@"
     exec perl "$here/flock.pl" "$@"
     ;;
-  timeout | sha256sum)
+  timeout | sha1sum | sha256sum)
     [[ -z "$force" && -n "$real" ]] && exec "$real" "$@"
     uutils "$@"
     ;;

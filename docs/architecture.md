@@ -264,8 +264,8 @@ mise run build                    # writes dist/git-relay
 
 `mise install` provides Go, gitleaks, jq, uutils coreutils and the release tools. The tests also take from the system `bash`, `git` with
 `git-shell` and `openssl`; on Linux `flock`, `timeout`, `sha256sum` and `sha1sum`; on macOS
-[`tests/bin`](../tests/bin) stands in for the first three of those, not for `sha1sum`, and needs `perl`. The tests
-open Unix sockets, which some command sandboxes refuse.
+[`tests/bin`](../tests/bin) stands in for those four and needs `perl`. The tests open Unix sockets, which some command
+sandboxes refuse.
 
 No check here runs git-relay as its two users. lmarqs/worker's `test:relay-users` does, for the git-relay built in
 that repository. The Bash scripts the tests run are
