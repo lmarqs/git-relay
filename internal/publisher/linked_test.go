@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // What no result of a push may repeat: the text of a linked file, the number

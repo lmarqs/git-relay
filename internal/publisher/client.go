@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // Client is what the git user asks the daemon with. It sets no time limit of

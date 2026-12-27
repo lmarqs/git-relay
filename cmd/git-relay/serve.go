@@ -12,10 +12,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
-	"github.com/lmarqs/worker/internal/publisher"
-	"github.com/lmarqs/worker/internal/relay"
-	"github.com/lmarqs/worker/internal/sshcmd"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/sshcmd"
 )
 
 // plainName is a repository path serve reads by itself. A request that opens a

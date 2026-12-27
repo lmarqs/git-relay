@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // stage makes in parent the bare repository that one push is made from, holding

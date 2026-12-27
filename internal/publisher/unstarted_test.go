@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // A push that never ran asked the upstream nothing, so it is no outage.

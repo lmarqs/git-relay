@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lmarqs/worker/internal/gitleaks"
-	"github.com/lmarqs/worker/internal/gitrepo"
-	"github.com/lmarqs/worker/internal/publisher"
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/gitleaks"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // preReceive is the pre-receive hook. Git runs it in the repository, with the

@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 // server is a git server as the Bash scripts run it, with one mirrored repo that

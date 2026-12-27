@@ -22,9 +22,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
-	"github.com/lmarqs/worker/internal/publisher"
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 var (
@@ -69,7 +69,7 @@ func buildAndRun(m *testing.M) int {
 	defer os.RemoveAll(dir)
 	binaries = dir
 	// Before relaytest.Run hides HOME, which Go's build cache is found by.
-	build := exec.Command("go", "build", "-o", filepath.Join(dir, "git-relay"), "github.com/lmarqs/worker/cmd/git-relay")
+	build := exec.Command("go", "build", "-o", filepath.Join(dir, "git-relay"), "github.com/lmarqs/git-relay/cmd/git-relay")
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build git-relay:", err)

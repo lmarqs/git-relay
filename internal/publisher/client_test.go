@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // JSON would replace the bytes that are not UTF-8, so the daemon would act on a

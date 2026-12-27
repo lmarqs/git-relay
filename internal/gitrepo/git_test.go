@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 func TestGitEnvironment(t *testing.T) {

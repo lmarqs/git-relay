@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 func TestMain(m *testing.M) { relaytest.Main(m) }

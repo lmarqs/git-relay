@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // gate holds the token functions, which ignore their context here, until the

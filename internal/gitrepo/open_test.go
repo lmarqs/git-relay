@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 func TestOpen(t *testing.T) {

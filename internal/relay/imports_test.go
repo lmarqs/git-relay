@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const module = "github.com/lmarqs/worker"
+const module = "github.com/lmarqs/git-relay"
 
 func goList(t *testing.T, args ...string) []string {
 	t.Helper()

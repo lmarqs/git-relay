@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
-	"github.com/lmarqs/worker/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/publisher"
 )
 
 // switchRepo hands a repo to git-relay, or back to the Bash server.

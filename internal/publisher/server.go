@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // DefaultSocket is where the daemon listens.

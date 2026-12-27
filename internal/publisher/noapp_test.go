@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/githubapp"
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/githubapp"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // With no App installed, a push to github.com is refused before it is tried,

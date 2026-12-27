@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
-	"github.com/lmarqs/worker/internal/publisher"
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // status prints a switched repo's publish patterns, when it was last refreshed

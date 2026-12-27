@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relay"
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 // Git takes each of these in a ref name, and Go's whitespace-aware splitting and

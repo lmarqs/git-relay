@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
 )
 
 // policyFlags reads --add PATTERN and --remove PATTERN pairs.

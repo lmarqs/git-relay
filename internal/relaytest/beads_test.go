@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 const beadsVersion = "1.4.0"

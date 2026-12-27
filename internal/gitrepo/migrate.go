@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 const (

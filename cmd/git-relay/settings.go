@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/lmarqs/worker/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/publisher"
 )
 
 type settings struct {

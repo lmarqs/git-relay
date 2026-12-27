@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // The git user can send what it likes, so what one request can make the daemon

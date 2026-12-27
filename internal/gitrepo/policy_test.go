@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 func policyPath(r *Repo) string { return filepath.Join(r.Path(), "publish-policy") }

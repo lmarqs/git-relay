@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lmarqs/worker/internal/gitrepo"
+	"github.com/lmarqs/git-relay/internal/gitrepo"
 )
 
 // syncRepos runs the Bash server's git-sync with names, its arguments, unchanged,

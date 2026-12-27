@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relay"
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 // upstream is a local bare repository that a Repo takes for its upstream, and

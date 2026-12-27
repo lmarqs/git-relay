@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // sendHeaders opens a request and sends no body. It returns the connection, to

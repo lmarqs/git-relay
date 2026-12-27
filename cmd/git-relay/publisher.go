@@ -5,8 +5,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/lmarqs/worker/internal/githubapp"
-	"github.com/lmarqs/worker/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/githubapp"
+	"github.com/lmarqs/git-relay/internal/publisher"
 )
 
 // runPublisher is the daemon that alone holds the GitHub App's key. The key

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // Token returns the token that reads url, or "" to fetch anonymously. It gives up

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lmarqs/worker/internal/relaytest"
-	"github.com/lmarqs/worker/internal/sshcmd"
+	"github.com/lmarqs/git-relay/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/sshcmd"
 )
 
 func TestParse(t *testing.T) {

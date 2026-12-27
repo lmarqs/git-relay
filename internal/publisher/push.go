@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lmarqs/worker/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // Token mints a GitHub token for url, "" when url gets none. It serves both

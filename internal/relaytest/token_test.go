@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lmarqs/worker/internal/githubapp"
-	"github.com/lmarqs/worker/internal/publisher"
-	"github.com/lmarqs/worker/internal/relay"
-	"github.com/lmarqs/worker/internal/relaytest"
+	"github.com/lmarqs/git-relay/internal/githubapp"
+	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 // The daemon tells the App's failures apart only by the kinds relay names, which
