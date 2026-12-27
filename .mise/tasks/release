@@ -7,7 +7,6 @@ if [[ "${CI:-}" != true ]]; then
   exit 1
 fi
 
-pnpm install --frozen-lockfile
 pnpm exec semantic-release
 
 # Looked up in Git, because an earlier run may have made the tag and then failed.
