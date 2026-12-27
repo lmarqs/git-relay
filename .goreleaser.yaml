@@ -23,8 +23,9 @@ checksum:
 changelog:
   disable: true
 
-# semantic-release makes the tag and the GitHub release, and GoReleaser adds the files to it.
+# semantic-release makes the tag and a draft of the GitHub release. GoReleaser adds the files to it, then publishes it.
 release:
+  use_existing_draft: true
   mode: append
   # A rerun finds what the failed run had already uploaded.
   replace_existing_artifacts: true

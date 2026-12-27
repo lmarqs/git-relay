@@ -66,7 +66,7 @@ Run these on the server as the `git` user. `OWNER/REPO` is a repository under th
 | --- | --- |
 | `git-relay switch OWNER/REPO on` | Serves the repository with git-relay |
 | `git-relay switch OWNER/REPO off` | Hands it back to the older server, written in Bash, that git-relay replaces |
-| `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's |
+| `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's, or with the last fetch, warning on stderr, when GitHub cannot be reached |
 | `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all, which also runs the older server's sync and fails without it |
 | `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Changes which `refs/dolt/` refs a push may publish |
 

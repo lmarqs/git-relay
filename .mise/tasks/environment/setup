@@ -11,4 +11,6 @@ ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
 socket="$(mktemp -u /tmp/git-relay-XXXXXX)" yq '
   (.GIT_ROOT, .GIT_RELAY_HOOKS, .STATE_DIRECTORY) |= strenv(PWD) + "/" + . |
   .GIT_RELAY_SOCKET = strenv(socket)
-' .env.example.yaml > .env.yaml
+' .env.example.yaml > .env.yaml.new
+# Not written in place: what a failed run left would pass for a finished one.
+mv .env.yaml.new .env.yaml
