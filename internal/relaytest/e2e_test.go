@@ -2143,6 +2143,54 @@ func TestChangesWaitForRequestsUnderWay(t *testing.T) {
 	}
 }
 
+// The settings lock comes first: a command that waited for it with a repository's
+// lock in hand could block the one that holds it and wants that repository.
+func TestNoCommandTakesARepositoryBeforeTheSettings(t *testing.T) {
+	t.Parallel()
+	change, request := (*server).changeSettings, (*server).shareSettings
+	for name, c := range map[string]struct {
+		hold func(*server) *gitrepo.SettingsLock // whom the command waits for
+		args []string                            // of git-relay, nil for a fetch from git-serve
+	}{
+		"a fetch":    {change, nil},
+		"a sync":     {change, []string{"sync", "o/r"}},
+		"a status":   {change, []string{"status", "o/r"}},
+		"switch on":  {request, []string{"switch", "o/r", "on"}},
+		"switch off": {request, []string{"switch", "o/r", "off"}},
+		"policy":     {request, []string{"policy", "o/r", "--add", "refs/dolt/data"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			held := c.hold(s)
+			defer held.Close()
+			cmd, _, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
+			if c.args != nil {
+				cmd, _, stderr = s.relayCommand(c.args...)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan error, 1)
+			go func() { exited <- cmd.Wait() }()
+			select {
+			case err := <-exited:
+				t.Fatalf("the command did not wait for the settings: %v: %s", err, stderr)
+			case <-time.After(500 * time.Millisecond):
+			}
+			if err := s.lockWithin(200 * time.Millisecond); err != nil {
+				t.Errorf("while the command waits for the settings, the repo's lock: %v", err)
+			}
+			if err := held.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-exited; err != nil {
+				t.Errorf("the command: %v: %s", err, stderr)
+			}
+		})
+	}
+}
+
 func TestServeStopsWaitingForAChangeWhenToldTo(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
