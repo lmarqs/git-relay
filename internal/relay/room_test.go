@@ -28,11 +28,11 @@ func TestRoomFor(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			before := maps.Clone(installed)
-			if got := RoomFor(installed, test.updates); got != test.want {
-				t.Errorf("RoomFor = %v, want %v", got, test.want)
+			if got := roomFor(installed, test.updates); got != test.want {
+				t.Errorf("roomFor = %v, want %v", got, test.want)
 			}
 			if !maps.Equal(installed, before) {
-				t.Errorf("RoomFor changed the installed refs to %v", installed)
+				t.Errorf("roomFor changed the installed refs to %v", installed)
 			}
 		})
 	}

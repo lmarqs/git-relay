@@ -75,7 +75,14 @@ type Publish func(ctx context.Context, p []Publication) (Outcome, error)
 type PushDeps struct {
 	Commits Commits
 	Scan    Scan
-	Publish Publish
+	// Lock takes the repository's lock and returns the refs read under it, name
+	// to object, and what publishes to the upstream. An error means nothing was
+	// sent. The lock stays held after AcceptPush returns: the caller must keep it
+	// until Git has updated the refs and ended, which relay cannot enforce.
+	Lock func(context.Context) (installed map[string]string, send Publish, err error)
+	// MarkOutage remembers that the upstream could not be reached. It returns no
+	// error: a failure changes no answer.
+	MarkOutage func()
 }
 
 const (
@@ -100,7 +107,7 @@ func AcceptPush(ctx context.Context, actor string, s Snapshot, us []Update, d Pu
 	if refusal != "" {
 		return WithoutRetryPhrases(refusal)
 	}
-	return publishTogether(ctx, d.Publish, us, publications(decisions))
+	return publishTogether(ctx, d, us, publications(decisions))
 }
 
 func judgeAll(actor string, s Snapshot, us []Update) ([]Decision, string) {
@@ -255,15 +262,36 @@ func publications(decisions []Decision) []Publication {
 	return p
 }
 
-func publishTogether(ctx context.Context, send Publish, us []Update, p []Publication) string {
+func publishTogether(ctx context.Context, d PushDeps, us []Update, p []Publication) string {
 	if len(p) == 0 {
 		return ""
 	}
-	outcome, err := send(ctx, p)
+	outcome, err := publishIfRoom(ctx, d, us, p)
 	if err != nil {
-		outcome = Outcome{}
+		return WithoutRetryPhrases("push refused: " + refNames(us) + ": " + err.Error())
+	}
+	if outcome.Result == Unreachable {
+		d.MarkOutage()
 	}
 	return outcomeRefusal(outcome, refNames(us))
+}
+
+// publishIfRoom publishes under the repository's lock, unless a refresh since
+// the push was judged has left no room for it. An error means nothing was sent.
+func publishIfRoom(ctx context.Context, d PushDeps, us []Update, p []Publication) (Outcome, error) {
+	installed, send, err := d.Lock(ctx)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !roomFor(installed, us) {
+		return Outcome{Result: Moved}, nil
+	}
+	outcome, err := send(ctx, p)
+	if err != nil {
+		// It may have gone out: the zero Outcome leaves it unconfirmed.
+		return Outcome{}, nil
+	}
+	return outcome, nil
 }
 
 func outcomeRefusal(o Outcome, refs string) string {

@@ -47,7 +47,14 @@ func preReceive(ctx context.Context, s settings) int {
 	refusal := relay.AcceptPush(ctx, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits: repo.Commits(),
 		Scan:    gitleaks.Scanner(s.gitleaks, repo.Path()),
-		Publish: publish(s, repo, snapshot.Upstream, lockFile, updates),
+		Lock: func(ctx context.Context) (map[string]string, relay.Publish, error) {
+			return lockToPublish(ctx, s, repo, snapshot.Upstream, lockFile)
+		},
+		MarkOutage: func() {
+			if err := repo.MarkOutage(time.Now()); err != nil {
+				say("warning: %s: %v", fullName(repo), err)
+			}
+		},
 	})
 	if refusal != "" {
 		// AcceptPush has filtered it, and alone may say that a ref moved.
@@ -103,40 +110,31 @@ func inheritedLock(repo *gitrepo.Repo) *os.File {
 	return os.NewFile(uintptr(descriptor), "git-sync.lock")
 }
 
-// publish sends a push to the daemon under the repository's lock, which it
-// leaves taken, unless a refresh since the push was judged has left no room for
-// updates here. It tells the pusher why there is no outcome.
-func publish(s settings, repo *gitrepo.Repo, upstream string, lockFile *os.File, updates []relay.Update) relay.Publish {
+// lockToPublish leaves lockFile locked, as relay.PushDeps.Lock requires.
+func lockToPublish(ctx context.Context, s settings, repo *gitrepo.Repo, upstream string, lockFile *os.File) (map[string]string, relay.Publish, error) {
+	if err := lock(ctx, lockFile); err != nil {
+		return nil, nil, err
+	}
+	installed, err := repo.Installed(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	quarantine, err := shareWithGroup(os.Getenv("GIT_QUARANTINE_PATH"))
+	if err != nil {
+		return nil, nil, err
+	}
+	session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
+	return installed, sayingWhy(repo, publisher.Client{Socket: s.socket}.Publish(session)), nil
+}
+
+// sayingWhy tells the pusher why send got no outcome, which relay does not.
+func sayingWhy(repo *gitrepo.Repo, send relay.Publish) relay.Publish {
 	return func(ctx context.Context, publications []relay.Publication) (relay.Outcome, error) {
-		send := func() (relay.Outcome, error) {
-			if err := lock(ctx, lockFile); err != nil {
-				return relay.Outcome{}, err
-			}
-			installed, err := repo.Installed(ctx)
-			if err != nil {
-				return relay.Outcome{}, err
-			}
-			if !relay.RoomFor(installed, updates) {
-				return relay.Outcome{Result: relay.Moved}, nil
-			}
-			quarantine, err := shareWithGroup(os.Getenv("GIT_QUARANTINE_PATH"))
-			if err != nil {
-				return relay.Outcome{}, err
-			}
-			session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
-			return publisher.Client{Socket: s.socket}.Publish(session)(ctx, publications)
-		}
-		outcome, err := send()
+		outcome, err := send(ctx, publications)
 		if err != nil {
 			say("push refused: %s: %v", fullName(repo), err)
-			return outcome, err
 		}
-		if outcome.Result == relay.Unreachable {
-			if err := repo.MarkOutage(time.Now()); err != nil {
-				say("warning: %s: %v", fullName(repo), err)
-			}
-		}
-		return outcome, nil
+		return outcome, err
 	}
 }
 

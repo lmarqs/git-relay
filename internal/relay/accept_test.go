@@ -29,8 +29,10 @@ type fakePush struct {
 	errs                       map[string]error // by method
 	outcome                    Outcome
 	publishErr                 error
+	installed                  map[string]string
 
 	calls     []call
+	steps     []string // what is asked for in order to publish
 	published [][]Publication
 }
 
@@ -44,7 +46,13 @@ func (f *fakePush) methods() []string {
 
 // passingPush answers so that every check passes and the upstream accepts.
 func passingPush() *fakePush {
-	return &fakePush{kind: DoltStore, ancestor: true, outcome: Outcome{Result: Accepted}}
+	return &fakePush{
+		kind: DoltStore, ancestor: true, outcome: Outcome{Result: Accepted},
+		installed: map[string]string{
+			"refs/heads/main": "m", "refs/heads/x": "old", "refs/heads/y": "old", "refs/heads/behind": "old",
+			"refs/dolt/data": "olddata",
+		},
+	}
 }
 
 func (f *fakePush) record(method string, args ...any) error {
@@ -76,14 +84,26 @@ func (f *fakePush) scan(_ context.Context, r Range) (Findings, error) {
 	return f.findings, f.record("Scan", r)
 }
 
+func (f *fakePush) lock(context.Context) (map[string]string, Publish, error) {
+	f.steps = append(f.steps, "Lock")
+	return f.installed, f.publish, f.errs["Lock"]
+}
+
 func (f *fakePush) publish(_ context.Context, p []Publication) (Outcome, error) {
+	f.steps = append(f.steps, "Publish")
 	f.published = append(f.published, p)
 	return f.outcome, f.publishErr
 }
 
+func (f *fakePush) markOutage() { f.steps = append(f.steps, "MarkOutage") }
+
+func (f *fakePush) deps() PushDeps {
+	return PushDeps{Commits: f, Scan: f.scan, Lock: f.lock, MarkOutage: f.markOutage}
+}
+
 func (f *fakePush) accept(t *testing.T, actor string, s Snapshot, us ...Update) string {
 	t.Helper()
-	return AcceptPush(t.Context(), actor, s, us, PushDeps{Commits: f, Scan: f.scan, Publish: f.publish})
+	return AcceptPush(t.Context(), actor, s, us, f.deps())
 }
 
 func (f *fakePush) checkNothingPublished(t *testing.T) {
@@ -145,9 +165,10 @@ func TestAcceptRefusedRefPublishesNothing(t *testing.T) {
 		scan := func(_ context.Context, r Range) (Findings, error) {
 			return Findings{Found: reflect.DeepEqual(r, second)}, nil
 		}
+		d := f.deps()
+		d.Scan = scan
 		got := AcceptPush(t.Context(), "worker-122", pushSnapshot(),
-			[]Update{branchUpdate, {"refs/heads/y", "old", "second"}},
-			PushDeps{Commits: f, Scan: scan, Publish: f.publish})
+			[]Update{branchUpdate, {"refs/heads/y", "old", "second"}}, d)
 		checkRefusal(t, got, "push refused: y carries a secret gitleaks found; remove it from history")
 		f.checkNothingPublished(t)
 	})
@@ -386,6 +407,69 @@ func TestAcceptOutcomes(t *testing.T) {
 				t.Errorf("refusal %q makes bd sync retry: %v", got, retries)
 			}
 		})
+	}
+}
+
+func TestAcceptRemembersOnlyAnOutage(t *testing.T) {
+	failure := errors.New("socket closed")
+	tests := []struct {
+		name    string
+		outcome Outcome
+		err     error
+		want    []string
+	}{
+		{"accepted", Outcome{Result: Accepted}, nil, []string{"Lock", "Publish"}},
+		{"moved", Outcome{Result: Moved}, nil, []string{"Lock", "Publish"}},
+		{"refused", Outcome{Result: Refused}, nil, []string{"Lock", "Publish"}},
+		{"error", Outcome{}, failure, []string{"Lock", "Publish"}},
+		{"error beside unreachable", Outcome{Result: Unreachable}, failure, []string{"Lock", "Publish"}},
+		{"unreachable", Outcome{Result: Unreachable}, nil, []string{"Lock", "Publish", "MarkOutage"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := passingPush()
+			f.outcome, f.publishErr = tt.outcome, tt.err
+			f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+			if !slices.Equal(f.steps, tt.want) {
+				t.Errorf("steps = %q, want %q", f.steps, tt.want)
+			}
+		})
+	}
+}
+
+func TestAcceptNoRoomSendsNothing(t *testing.T) {
+	f := passingPush()
+	f.installed["refs/heads/x"] = "elsewhere"
+	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+	checkRefusal(t, got, "push refused: refs/heads/x: the upstream changed (non-fast-forward); fetch, merge and push again")
+	if !bdRetries.MatchString(got) {
+		t.Errorf("refusal %q does not make bd sync retry", got)
+	}
+	f.checkNothingPublished(t)
+	if want := []string{"Lock"}; !slices.Equal(f.steps, want) {
+		t.Errorf("steps = %q, want %q", f.steps, want)
+	}
+}
+
+func TestAcceptNeverSentNamesItsReason(t *testing.T) {
+	f := passingPush()
+	f.errs = map[string]error{"Lock": errors.New("fetch first: locked")}
+	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate)
+	checkRefusal(t, got, "push refused: refs/heads/x, refs/dolt/data: f-etch first: locked")
+	if bdRetries.MatchString(got) {
+		t.Errorf("refusal %q makes bd sync retry", got)
+	}
+	f.checkNothingPublished(t)
+	if want := []string{"Lock"}; !slices.Equal(f.steps, want) {
+		t.Errorf("steps = %q, want %q", f.steps, want)
+	}
+}
+
+func TestAcceptNothingToPublishTakesNoLock(t *testing.T) {
+	f := passingPush()
+	checkRefusal(t, f.accept(t, "worker-122", Snapshot{Head: "main"}, Update{"refs/heads/z", "", "new"}), "")
+	if len(f.steps) != 0 {
+		t.Errorf("steps = %q, want none", f.steps)
 	}
 }
 

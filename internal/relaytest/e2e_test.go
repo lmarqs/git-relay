@@ -2296,6 +2296,66 @@ func TestPushPublishesNothingItHasNoRoomFor(t *testing.T) {
 	}
 }
 
+func TestPushNeverSentSaysWhy(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	// Once vetted, the relay's refs cannot be read, and Git's reason holds a
+	// phrase bd would retry on.
+	s.gitleaks("printf 'fetch first\\n' > " + quote(filepath.Join(s.repo, "packed-refs")))
+
+	_, stderr := c.refused("push refused: refs/heads/x: ", "push", "origin", "HEAD:refs/heads/x")
+
+	if !strings.Contains(stderr, "packed-refs") {
+		t.Errorf("the push does not say why it was never sent:\n%s", stderr)
+	}
+	for _, unwanted := range []string{"did not confirm", "push refused: o/r:"} {
+		if strings.Contains(stderr, unwanted) {
+			t.Errorf("the push says %q:\n%s", unwanted, stderr)
+		}
+	}
+	if retryPhrases.MatchString(stderr) {
+		t.Errorf("the push makes bd sync retry:\n%s", stderr)
+	}
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
+		t.Errorf("the upstream got %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.repo, "relay-outage")); err == nil {
+		t.Error("a push that was never sent was recorded as an outage of the upstream")
+	}
+}
+
+func TestPushReadsTheRefsUnderTheLock(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	pause, began, release := s.pausing()
+	s.gitleaks(pause)
+	pushed := c.start("push", "origin", "HEAD:refs/heads/x")
+	waitFor(t, began)
+	lock := s.openLock()
+	defer lock.Close()
+	if err := gitrepo.Lock(lock, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, release)
+	// Long enough for the hook to be waiting for the lock.
+	time.Sleep(time.Second)
+	relaytest.Git(t, s.repo, "update-ref", "refs/heads/x", "main")
+	lock.Close()
+
+	got := <-pushed
+
+	if got.err == nil || !strings.Contains(got.stderr, "the upstream changed (non-fast-forward)") {
+		t.Errorf("push = %v, want it refused as a race\n%s", got.err, got.stderr)
+	}
+	if held := objectAt(t, s.upstream, "refs/heads/agents/x"); held != "" {
+		t.Errorf("the upstream got %s", held)
+	}
+}
+
 // OWNER/REPO means the directory OWNER/REPO.git: o/local and o/local.git are two
 // repositories, and a client's path loses one .git at most.
 func TestOneNameOneDirectory(t *testing.T) {
