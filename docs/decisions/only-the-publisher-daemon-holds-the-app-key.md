@@ -43,8 +43,8 @@ The daemon still refuses them any other ref, a deletion, and a rewrite of an `ag
 Contents and Metadata, so GitHub refuses a push that changes a workflow file.
 
 Root reads the key, and so does anything that takes over the daemon. The Git that the daemon runs has the daemon's
-user. It cannot open the key's file, and the one that pushes holds that push's write token. Only the kernel's ptrace
-rules stop these Git processes from reading the daemon's memory, where the key is; the unit adds nothing to them.
+user. It cannot open the key's file, and the one that pushes holds that push's write token. Whether these Git processes
+can read the daemon's memory, where the key is, depends on the kernel's ptrace setting; the unit adds no restriction.
 
 On a server that also runs the Bash server, that server's publisher reads the key too.
 
