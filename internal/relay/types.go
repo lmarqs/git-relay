@@ -41,6 +41,13 @@ func (r Range) Revisions() []string {
 	return args
 }
 
+// Merge brings New into the commit Into, both of a repository whose upstream has
+// the commits that Upstream reach.
+type Merge struct {
+	New, Into string
+	Upstream  []string
+}
+
 type Decision struct {
 	Refusal string
 	Vet     bool

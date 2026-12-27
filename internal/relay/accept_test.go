@@ -27,6 +27,7 @@ type fakePush struct {
 	ancestor, octopus bool
 	touches           string
 	blob              string
+	mergeTouches      string
 	findings          Findings
 	errs              map[string]error // by method
 	outcome           Outcome
@@ -76,6 +77,10 @@ func (f *fakePush) HasOctopus(_ context.Context, r Range) (bool, error) {
 
 func (f *fakePush) Touches(_ context.Context, r Range, paths []string) (string, error) {
 	return f.touches, f.record("Touches", r, paths)
+}
+
+func (f *fakePush) MergeTouches(_ context.Context, m Merge, paths []string) (string, error) {
+	return f.mergeTouches, f.record("MergeTouches", m, paths)
 }
 
 func (f *fakePush) BlobOver(_ context.Context, r Range, bytes int64) (string, error) {
@@ -226,8 +231,34 @@ func TestAcceptWithoutProtectedPaths(t *testing.T) {
 	s := pushSnapshot()
 	s.ProtectedPaths = nil
 	checkRefusal(t, f.accept(t, "worker-1", s, branchUpdate), "")
-	if slices.Contains(f.methods(), "Touches") {
+	if slices.Contains(f.methods(), "Touches") || slices.Contains(f.methods(), "MergeTouches") {
 		t.Error("asked for changes to no paths")
+	}
+}
+
+func TestMergeOf(t *testing.T) {
+	s := pushSnapshot()
+	s.Heads["develop"] = "d"
+	for head, want := range map[string]Merge{
+		"main":     {New: "new", Into: "m", Upstream: []string{"d", "m"}},
+		"agents/x": {New: "new", Into: "old", Upstream: []string{"d", "m", "old"}},
+		"x":        {},
+		"agents/z": {},
+	} {
+		s.Head = head
+		if got, ok := MergeOf(s, branchUpdate); !reflect.DeepEqual(got, want) || ok != (want.Into != "") {
+			t.Errorf("with the default branch %s: %+v, %v; want %+v", head, got, ok, want)
+		}
+	}
+}
+
+func TestAcceptWithoutADefaultBranchUpstream(t *testing.T) {
+	f := passingPush()
+	s := pushSnapshot()
+	s.Head = "unborn"
+	checkRefusal(t, f.accept(t, "worker-1", s, branchUpdate), "")
+	if slices.Contains(f.methods(), "MergeTouches") {
+		t.Error("asked for a merge into no branch")
 	}
 }
 
@@ -255,6 +286,8 @@ func TestAcceptContentRules(t *testing.T) {
 			"push refused: x has an octopus merge; workers may merge two parents at most"},
 		{"protected path", branchUpdate, func(f *fakePush) { f.touches = "infra" },
 			"push refused: x changes infra, a protected path"},
+		{"protected path once merged", branchUpdate, func(f *fakePush) { f.mergeTouches = "infra" },
+			"push refused: x changes infra, a protected path, once merged into main"},
 		{"blob", branchUpdate, func(f *fakePush) { f.blob = "a b.bin" },
 			"push refused: x adds a b.bin, over 5 MiB"},
 		{"Dolt blob", doltUpdate, func(f *fakePush) { f.blob = "part" },
@@ -283,9 +316,15 @@ func TestAcceptChecksWhatTheUpstreamLacks(t *testing.T) {
 	newBranch := Update{"refs/heads/z", "", "new"}
 	lookalike := Update{"refs/heads/refs/dolt/data", "", "new"}
 	s := pushSnapshot()
+	s.Heads["develop"] = "d"
 	checks := func(u Update, maxBlob int64) []call {
 		r := ToVet(s, u)
-		return []call{{"HasOctopus", []any{r}}, {"Touches", []any{r, []string{".github", "infra"}}}, {"BlobOver", []any{r, maxBlob}}, {"Scan", []any{r}}}
+		paths := []string{".github", "infra"}
+		calls := []call{{"HasOctopus", []any{r}}, {"Touches", []any{r, paths}}}
+		if u != doltUpdate {
+			calls = append(calls, call{"MergeTouches", []any{Merge{New: u.New, Into: "m", Upstream: []string{"d", "m"}}, paths}})
+		}
+		return append(calls, call{"BlobOver", []any{r, maxBlob}}, call{"Scan", []any{r}})
 	}
 	kind := func(u Update) call { return call{"Kind", []any{u.New}} }
 	tests := []struct {
@@ -336,7 +375,7 @@ func TestAcceptDolt(t *testing.T) {
 }
 
 func TestAcceptDependencyErrorRefuses(t *testing.T) {
-	for _, method := range []string{"Kind", "IsAncestor", "HasOctopus", "Touches", "BlobOver"} {
+	for _, method := range []string{"Kind", "IsAncestor", "HasOctopus", "Touches", "MergeTouches", "BlobOver"} {
 		t.Run(method, func(t *testing.T) {
 			f := passingPush()
 			f.errs = map[string]error{method: errors.New("git broke")}

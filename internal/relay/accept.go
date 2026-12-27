@@ -31,6 +31,10 @@ type Commits interface {
 	// file below or a submodule or link above, "" when none does. A merge counts only where it differs from a
 	// clean merge of its parents, and renaming a file away changes its old path.
 	Touches(ctx context.Context, r Range, paths []string) (path string, err error)
+	// MergeTouches returns the first of paths that m changes in m.Into, as Touches
+	// does, "" when none does. What the merge of an upstream commit that New builds
+	// on changes alike does not count, nor does a merge without common history.
+	MergeTouches(ctx context.Context, m Merge, paths []string) (path string, err error)
 	// BlobOver returns the path of a blob of r larger than bytes, "" when none is.
 	BlobOver(ctx context.Context, r Range, bytes int64) (path string, err error)
 }
@@ -137,7 +141,7 @@ func vetAll(ctx context.Context, s Snapshot, us []Update, decisions []Decision, 
 		if !decisions[i].Vet {
 			continue
 		}
-		c := candidate{update: u, toVet: ToVet(s, u), protected: s.ProtectedPaths, deps: d}
+		c := candidate{update: u, snapshot: s, toVet: ToVet(s, u), protected: s.ProtectedPaths, deps: d}
 		if refusal := c.vet(ctx); refusal != "" {
 			return refusal
 		}
@@ -148,13 +152,14 @@ func vetAll(ctx context.Context, s Snapshot, us []Update, decisions []Decision, 
 // candidate is one pushed ref under vetting.
 type candidate struct {
 	update    Update
+	snapshot  Snapshot
 	toVet     Range
 	protected []string
 	deps      PushDeps
 }
 
 func (c candidate) vet(ctx context.Context) string {
-	checks := []func(context.Context) string{c.kind, c.fastForward, c.octopus, c.protectedPaths, c.blobSize, c.secrets}
+	checks := []func(context.Context) string{c.kind, c.fastForward, c.octopus, c.protectedPaths, c.protectedPathsOnceMerged, c.blobSize, c.secrets}
 	for _, check := range checks {
 		if refusal := check(ctx); refusal != "" {
 			return refusal
@@ -217,6 +222,23 @@ func (c candidate) protectedPaths(ctx context.Context) string {
 		return c.uncheckable(err)
 	case path != "":
 		return "push refused: " + c.name() + " changes " + path + ", a protected path"
+	}
+	return ""
+}
+
+// protectedPathsOnceMerged finds the change to a file's old path that a merge
+// carries to a protected path the upstream moved it to.
+func (c candidate) protectedPathsOnceMerged(ctx context.Context) string {
+	merge, ok := MergeOf(c.snapshot, c.update)
+	if !ok || c.dolt() || len(c.protected) == 0 {
+		return ""
+	}
+	path, err := c.deps.Commits.MergeTouches(ctx, merge, c.protected)
+	switch {
+	case err != nil:
+		return c.uncheckable(err)
+	case path != "":
+		return "push refused: " + c.name() + " changes " + path + ", a protected path, once merged into " + c.snapshot.Head
 	}
 	return ""
 }

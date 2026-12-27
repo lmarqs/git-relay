@@ -2490,3 +2490,31 @@ func TestPushToAProtectedPath(t *testing.T) {
 	change("more-infra", "infra/more.tf")
 	c.refused("push refused: more-infra changes infra, a protected path", "push", "origin", "more-infra")
 }
+
+// A branch from before the upstream moved a file into .github/ edits it at its
+// old path, and GitHub's merge of the two carries the edit into .github/.
+func TestPushThatAMergeCarriesIntoAProtectedPath(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	upstream := relaytest.NewWork(t)
+	upstream.Git(t, "pull", "-q", s.upstream, "main")
+	workflow := strings.Repeat("a step\n", 20)
+	upstream.Commit(t, "workflow", map[string]string{"ci.yml": workflow})
+	upstream.Git(t, "push", "-q", s.upstream, "main")
+	c.git("fetch", "-q")
+	c.git("checkout", "-q", "-b", "edit", "origin/main")
+	c.commit("ci.yml", workflow+"another step\n")
+	c.git("checkout", "-q", "-b", "other", "origin/main")
+	c.commit("other", "x\n")
+
+	if err := os.MkdirAll(filepath.Join(upstream.Dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	upstream.Git(t, "mv", "ci.yml", ".github/ci.yml")
+	upstream.Commit(t, "move", nil)
+	upstream.Git(t, "push", "-q", s.upstream, "main")
+
+	c.refused("push refused: edit changes .github, a protected path, once merged into main", "push", "origin", "edit")
+	c.git("push", "-q", "origin", "other")
+}
