@@ -101,7 +101,7 @@ func TestPublishTimeoutAboveTheDefault(t *testing.T) {
 	if err != nil || got != (relay.Outcome{Result: relay.Accepted}) {
 		t.Fatalf("outcome = %+v, %v", got, err)
 	}
-	if left <= 4*time.Minute {
+	if left <= 4*time.Minute || left > 5*time.Minute {
 		t.Errorf("the push had %s left, want 5 min", left)
 	}
 }
