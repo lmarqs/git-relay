@@ -1669,6 +1669,8 @@ func TestServeStopsWaitingForTheLockWhenToldTo(t *testing.T) {
 	}
 	// Once serve has twice found the repo switched, it can only wait for the lock.
 	reads(2)
+	// The second read is recorded before git has exited.
+	time.Sleep(500 * time.Millisecond)
 	stopped := time.Now()
 	cmd.Process.Signal(syscall.SIGTERM)
 	cmd.Wait()
