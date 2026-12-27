@@ -42,7 +42,7 @@ func (c commits) IsAncestor(ctx context.Context, old, new string) (bool, error) 
 }
 
 func (c commits) HasOctopus(ctx context.Context, r relay.Range) (bool, error) {
-	out, err := c.repo.git(ctx, append([]string{"rev-list", "--min-parents=3", "--max-count=1"}, revisions(r)...)...)
+	out, err := c.repo.git(ctx, append([]string{"rev-list", "--min-parents=3", "--max-count=1"}, r.Revisions()...)...)
 	return err == nil && out != "", err
 }
 
@@ -57,7 +57,7 @@ func (c commits) Touches(ctx context.Context, r relay.Range, dir string) (bool, 
 		"-c", "merge.renames=false",
 		"log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=remerge",
 	}
-	out, err := c.repo.git(ctx, append(args, revisions(r)...)...)
+	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
 	if err != nil {
 		return false, err
 	}
@@ -70,7 +70,7 @@ func (c commits) Touches(ctx context.Context, r relay.Range, dir string) (bool, 
 }
 
 func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {
-	objects, err := c.repo.git(ctx, append([]string{"rev-list", "--objects", "--no-object-names"}, revisions(r)...)...)
+	objects, err := c.repo.git(ctx, append([]string{"rev-list", "--objects", "--no-object-names"}, r.Revisions()...)...)
 	if err != nil {
 		return "", err
 	}
@@ -115,7 +115,7 @@ func (c commits) nameOf(ctx context.Context, r relay.Range, blob string) (string
 		"-c", "log.showRoot=true",
 		"log", "-z", "--format=", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=separate",
 	}
-	out, err := c.repo.git(ctx, append(args, revisions(r)...)...)
+	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
 	if err != nil {
 		return "", err
 	}
@@ -136,17 +136,4 @@ func quotedIfUnusual(path string) string {
 		return quoted
 	}
 	return path
-}
-
-// revisions returns r as the arguments that make Git walk it.
-func revisions(r relay.Range) []string {
-	args := []string{r.New, "--not"}
-	for _, except := range r.Except {
-		// --glob matches nothing when given an exact ref.
-		if strings.ContainsAny(except, "*?[") {
-			except = "--glob=" + except
-		}
-		args = append(args, except)
-	}
-	return args
 }

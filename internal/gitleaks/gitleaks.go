@@ -93,22 +93,9 @@ func arguments(r relay.Range) []string {
 		"--exit-code", strconv.Itoa(leaksExit), "--report-format", "json", "--report-path", "-",
 		// git log shows no diff for a merge, which would hide a secret typed into
 		// a conflict resolution, nor for a root commit when log.showRoot is off.
-		"--log-opts=--root --diff-merges=remerge " + strings.Join(revisions(r), " "),
+		"--log-opts=--root --diff-merges=remerge " + strings.Join(r.Revisions(), " "),
 		".",
 	}
-}
-
-// revisions returns r as the arguments that make Git walk it.
-func revisions(r relay.Range) []string {
-	args := []string{r.New, "--not"}
-	for _, except := range r.Except {
-		// --glob matches nothing when given an exact ref.
-		if strings.ContainsAny(except, "*?[") {
-			except = "--glob=" + except
-		}
-		args = append(args, except)
-	}
-	return args
 }
 
 // environment keeps the object and quarantine variables: a pre-receive hook's

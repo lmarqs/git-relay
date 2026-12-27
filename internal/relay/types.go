@@ -2,6 +2,8 @@
 // the upstream's, and what has to be vetted.
 package relay
 
+import "strings"
+
 type Snapshot struct {
 	Upstream                  string            // URL; "" when the repo has none
 	Head                      string            // branch HEAD names, even if unborn
@@ -23,6 +25,19 @@ type Publication struct{ Ref, Old, New string } // Ref is the upstream's name
 type Range struct {
 	New    string
 	Except []string
+}
+
+// Revisions returns r as the arguments that make Git walk it.
+func (r Range) Revisions() []string {
+	args := []string{r.New, "--not"}
+	for _, except := range r.Except {
+		// --glob matches nothing when given an exact ref.
+		if strings.ContainsAny(except, "*?[") {
+			except = "--glob=" + except
+		}
+		args = append(args, except)
+	}
+	return args
 }
 
 type Decision struct {
