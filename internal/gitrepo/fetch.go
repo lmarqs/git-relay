@@ -23,7 +23,7 @@ type Token func(ctx context.Context, url string) (string, error)
 // The upstream's refs/<name> is kept as relayPrefix<name>, apart from what the
 // Bash server records about the upstream, which it must find as it left it.
 const (
-	relayPrefix       = "refs/relay/"
+	relayPrefix       = relay.MirrorPrefix
 	relayBranchPrefix = relayPrefix + "heads/"
 	relayHeadRef      = relayPrefix + "HEAD"
 )

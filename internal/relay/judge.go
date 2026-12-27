@@ -83,12 +83,12 @@ func ToVet(s Snapshot, u Update) Range {
 	if s.Upstream == "" {
 		return Range{New: u.New, Except: []string{"refs/*"}}
 	}
-	r := Range{New: u.New, Except: []string{"refs/relay/heads/*"}}
+	r := Range{New: u.New, Except: []string{MirrorPrefix + "heads/*"}}
 	// Dolt blobs may be larger, so only the Dolt ref's own upstream content is exempt from its push,
 	// and only when it exists: Git fails on an exclusion that does not.
 	if name, dolt := strings.CutPrefix(u.Ref, doltPrefix); dolt {
 		if _, exists := s.Dolt[name]; exists {
-			r.Except = append(r.Except, "refs/relay/dolt/"+name)
+			r.Except = append(r.Except, MirrorPrefix+"dolt/"+name)
 		}
 	}
 	return r

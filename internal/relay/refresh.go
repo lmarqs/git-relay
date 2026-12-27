@@ -8,6 +8,9 @@ import (
 // ErrUnreachable marks a Mirror.Fetch that got no answer from the upstream.
 var ErrUnreachable = errors.New("cannot reach the upstream")
 
+// MirrorPrefix is where a Mirror keeps the upstream's refs/<name>, as MirrorPrefix<name>.
+const MirrorPrefix = "refs/relay/"
+
 // Mirror is one repo's local copy of its upstream.
 type Mirror interface {
 	// Fetch brings in the upstream's objects and returns what the upstream has
