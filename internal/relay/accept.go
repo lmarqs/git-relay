@@ -77,8 +77,9 @@ type PushDeps struct {
 	Scan    Scan
 	// Lock takes the repository's lock and returns the refs read under it, name
 	// to object, and what publishes to the upstream. An error means nothing was
-	// sent. The lock stays held after AcceptPush returns: the caller must keep it
-	// until Git has updated the refs and ended, which relay cannot enforce.
+	// sent. The refusal carries Lock's error but not send's, which send tells the
+	// pusher itself. The lock stays held after AcceptPush returns: the caller must
+	// keep it until Git has updated the refs and ended, which relay cannot enforce.
 	Lock func(context.Context) (installed map[string]string, send Publish, err error)
 	// MarkOutage remembers that the upstream could not be reached. It returns no
 	// error: a failure changes no answer.
