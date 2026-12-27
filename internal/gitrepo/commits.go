@@ -52,6 +52,8 @@ func (c commits) Touches(ctx context.Context, r relay.Range, paths []string) (st
 	// names Git would otherwise quote.
 	args := []string{
 		"-c", "log.showRoot=true",
+		// It would print a signature's check before the commit's first name.
+		"-c", "log.showSignature=false",
 		// A security rule: with rename detection the clean merge carries an edit
 		// or a new file of an old path into a directory the upstream moved it to,
 		// so a worker could change paths with no commit or resolution that names it.
@@ -119,7 +121,7 @@ func (c commits) nameOf(ctx context.Context, r relay.Range, blob string) (string
 	// -z keeps a name whole, which rev-list cuts at a newline. A blob that only a
 	// merge resolution adds is in no diff without --diff-merges.
 	args := []string{
-		"-c", "log.showRoot=true",
+		"-c", "log.showRoot=true", "-c", "log.showSignature=false",
 		"log", "-z", "--format=", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=separate",
 	}
 	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)

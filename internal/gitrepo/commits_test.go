@@ -554,3 +554,30 @@ func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 		t.Errorf("Touches = %q, want vendor/sdk/config.yml", got)
 	}
 }
+
+// A commit with a signature, in a repo whose config has Git check it.
+func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	relaytest.Git(t, v.repo.Path(), "config", "log.showSignature", "true")
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	relaytest.WriteScript(t, gpg, "echo 'gpg: no public key' >&2; exit 2")
+	relaytest.Git(t, v.repo.Path(), "config", "gpg.program", gpg)
+	unsigned := v.commit(t, map[string]string{".github/x.yml": zeros(blobLimit + 1)})
+	head, message, _ := strings.Cut(v.work.Git(t, "cat-file", "commit", unsigned), "\n\n")
+	file := filepath.Join(t.TempDir(), "signed")
+	signature := "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"
+	if err := os.WriteFile(file, []byte(head+signature+message+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signed := v.work.Git(t, "hash-object", "-t", "commit", "-w", file)
+	v.publish(t, signed)
+	r := toVet(mirrored, workerBranch, signed)
+
+	if got := v.touches(t, r, ".github"); got != ".github" {
+		t.Errorf("Touches = %q, want .github", got)
+	}
+	if got := v.blobOver(t, r); got != ".github/x.yml" {
+		t.Errorf("BlobOver = %q, want .github/x.yml", got)
+	}
+}
