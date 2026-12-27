@@ -223,7 +223,11 @@ func TestRepoLockWaitsForASharedFlock(t *testing.T) {
 	if _, err := r.Lock(context.Background()); !errors.Is(err, ErrLocked) {
 		t.Errorf("Lock beside a shared flock = %v, want ErrLocked", err)
 	}
-	held.Close()
+	// Not Close: a child that another test is forking holds a duplicate until it
+	// execs, which would keep the file locked past the 100 ms.
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
 	takeLock(t, r)
 }
 
@@ -232,8 +236,12 @@ func TestLockWaits(t *testing.T) {
 	t.Parallel()
 	// Made out here, as it runs git.
 	r := newRepo(t)
-	root := t.TempDir()
-	settingsFile := filepath.Join(root, ".relay-settings.lock")
+	// A root of its own for each: a file an earlier one closed stays locked while
+	// a child that another test is forking holds a duplicate.
+	newRoot := func(t *testing.T) (root, file string) {
+		root = t.TempDir()
+		return root, filepath.Join(root, ".relay-settings.lock")
+	}
 	gaveUpAfter := func(t *testing.T, want time.Duration, wait func() error) {
 		t.Helper()
 		start := time.Now()
@@ -254,7 +262,8 @@ func TestLockWaits(t *testing.T) {
 	})
 	t.Run("a change of settings", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			flocked(t, settingsFile, syscall.LOCK_SH)
+			root, file := newRoot(t)
+			flocked(t, file, syscall.LOCK_SH)
 			gaveUpAfter(t, 5*time.Minute, func() error {
 				_, err := ChangeSettings(context.Background(), root, SettingsWait)
 				return err
@@ -263,7 +272,8 @@ func TestLockWaits(t *testing.T) {
 	})
 	t.Run("sharing the settings", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			changing := flocked(t, settingsFile, syscall.LOCK_EX)
+			root, file := newRoot(t)
+			changing := flocked(t, file, syscall.LOCK_EX)
 			shared := make(chan error, 1)
 			go func() {
 				l, err := ShareSettings(context.Background(), root)
