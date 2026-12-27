@@ -45,7 +45,7 @@ func TestJudgeDoltPolicyPrefixes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		s := Snapshot{Upstream: "https://github.com/o/r", DoltPolicy: []string{tt.pattern}}
-		checkDecision(t, "worker-122", s, update(tt.ref), tt.want(tt.ref))
+		checkDecision(t, "worker-1", s, update(tt.ref), tt.want(tt.ref))
 	}
 }
 
@@ -77,7 +77,7 @@ func TestJudgeWithUpstream(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, actor := range []string{"worker-122", "user-x"} {
+			for _, actor := range []string{"worker-1", "user-x"} {
 				checkDecision(t, actor, s, tt.u, tt.want)
 			}
 		})
@@ -92,7 +92,7 @@ func TestJudgeNamesTheFirstConflictInOrder(t *testing.T) {
 	}
 	// Repeated because map iteration order varies from run to run.
 	for range 20 {
-		checkDecision(t, "worker-122", s, Update{"refs/heads/baz", "", "new"},
+		checkDecision(t, "worker-1", s, Update{"refs/heads/baz", "", "new"},
 			refused("push refused: baz cannot exist beside baz/a"))
 	}
 }
@@ -106,13 +106,13 @@ func TestJudgeWithoutUpstream(t *testing.T) {
 		u     Update
 		want  Decision
 	}{
-		{"new branch", "worker-122", Update{"refs/heads/x", "", "new"}, vet},
-		{"update", "worker-122", Update{"refs/heads/x", "old", "new"}, vet},
-		{"default branch", "worker-122", Update{"refs/heads/main", "old", "new"}, refused("main is the default branch; push a new branch")},
-		{"delete", "worker-122", Update{"refs/heads/x", "old", ""}, refused("workers cannot delete branches: x")},
-		{"tag", "worker-122", Update{"refs/tags/v1", "", "new"}, refused("workers push only branches: refs/tags/v1")},
-		{"opted-in Dolt ref", "worker-122", Update{"refs/dolt/data", "old", "new"}, refused(lockedReceive + "refs/dolt/data")},
-		{"other Dolt ref", "worker-122", Update{"refs/dolt/other", "", "new"}, refused("workers push only branches: refs/dolt/other")},
+		{"new branch", "worker-1", Update{"refs/heads/x", "", "new"}, vet},
+		{"update", "worker-1", Update{"refs/heads/x", "old", "new"}, vet},
+		{"default branch", "worker-1", Update{"refs/heads/main", "old", "new"}, refused("main is the default branch; push a new branch")},
+		{"delete", "worker-1", Update{"refs/heads/x", "old", ""}, refused("workers cannot delete branches: x")},
+		{"tag", "worker-1", Update{"refs/tags/v1", "", "new"}, refused("workers push only branches: refs/tags/v1")},
+		{"opted-in Dolt ref", "worker-1", Update{"refs/dolt/data", "old", "new"}, refused(lockedReceive + "refs/dolt/data")},
+		{"other Dolt ref", "worker-1", Update{"refs/dolt/other", "", "new"}, refused("workers push only branches: refs/dolt/other")},
 		{"user on the default branch", "user-x", Update{"refs/heads/main", "old", "new"}, Decision{}},
 		{"user deleting", "user-x", Update{"refs/heads/x", "old", ""}, Decision{}},
 		{"user tag", "user-x", Update{"refs/tags/v1", "", "new"}, Decision{}},

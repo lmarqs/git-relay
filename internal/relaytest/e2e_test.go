@@ -1062,9 +1062,9 @@ func TestUserPushesToARepoWithoutUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	plain := s.newRelayRepo("o/plain")
-	c := s.clone("user-lmarqs")
+	c := s.clone("user-1")
 	head := c.commit("work", "work\n")
-	c.git("remote", "set-url", "origin", "user-lmarqs@relay:o/plain.git")
+	c.git("remote", "set-url", "origin", "user-1@relay:o/plain.git")
 
 	c.git("push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/gone", "HEAD:refs/tags/v1")
 	c.git("push", "-q", "origin", ":refs/heads/gone")

@@ -139,7 +139,7 @@ var (
 
 func TestAcceptPublishesOnce(t *testing.T) {
 	f := passingPush()
-	checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate), "")
+	checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), branchUpdate, doltUpdate), "")
 	want := [][]Publication{{
 		{Ref: "refs/heads/agents/x", Old: "old", New: "new"},
 		{Ref: "refs/dolt/data", Old: "olddata", New: "newdata"},
@@ -152,7 +152,7 @@ func TestAcceptPublishesOnce(t *testing.T) {
 func TestAcceptRefusedRefPublishesNothing(t *testing.T) {
 	t.Run("by Judge, before any check", func(t *testing.T) {
 		f := passingPush()
-		got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate,
+		got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate,
 			Update{"refs/heads/main", "m", "new"}, Update{"refs/tags/v1", "", "new"})
 		checkRefusal(t, got, "main belongs to GitHub; push a new branch")
 		f.checkNothingPublished(t)
@@ -168,7 +168,7 @@ func TestAcceptRefusedRefPublishesNothing(t *testing.T) {
 		}
 		d := f.deps()
 		d.Scan = scan
-		got := AcceptPush(t.Context(), "worker-122", pushSnapshot(),
+		got := AcceptPush(t.Context(), "worker-1", pushSnapshot(),
 			[]Update{branchUpdate, {"refs/heads/y", "old", "second"}}, d)
 		checkRefusal(t, got, "push refused: y carries a secret gitleaks found; remove it from history")
 		f.checkNothingPublished(t)
@@ -189,7 +189,7 @@ func TestAcceptRefusesBranchesOfOnePushThatCannotCoexist(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
-			checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), tt.us...), tt.want)
+			checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), tt.us...), tt.want)
 			f.checkNothingPublished(t)
 			if len(f.calls) != 0 {
 				t.Errorf("calls = %+v, want none", f.calls)
@@ -212,7 +212,7 @@ func TestAcceptCheckOrder(t *testing.T) {
 		{"push refused: x carries a secret gitleaks found; remove it from history", func() { f.findings = Findings{} }},
 	}
 	for _, step := range steps {
-		checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), branchUpdate), step.want)
+		checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), branchUpdate), step.want)
 		f.checkNothingPublished(t)
 		step.fix()
 	}
@@ -221,7 +221,7 @@ func TestAcceptCheckOrder(t *testing.T) {
 func TestAcceptStopsAtTheFirstRefusedRef(t *testing.T) {
 	f := passingPush()
 	f.octopus = true
-	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate)
+	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate, doltUpdate)
 	checkRefusal(t, got, "push refused: x has an octopus merge; workers may merge two parents at most")
 	f.checkNothingPublished(t)
 	want := []string{"Kind", "IsAncestor", "HasOctopus"}
@@ -260,7 +260,7 @@ func TestAcceptContentRules(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
 			tt.fail(f)
-			checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), tt.u), tt.want)
+			checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), tt.u), tt.want)
 			f.checkNothingPublished(t)
 		})
 	}
@@ -289,7 +289,7 @@ func TestAcceptChecksWhatTheUpstreamLacks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
-			checkRefusal(t, f.accept(t, "worker-122", s, tt.u), "")
+			checkRefusal(t, f.accept(t, "worker-1", s, tt.u), "")
 			if !reflect.DeepEqual(f.calls, tt.want) {
 				t.Errorf("calls = %+v, want %+v", f.calls, tt.want)
 			}
@@ -312,7 +312,7 @@ func TestAcceptDolt(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
 			f.kind, f.ancestor = tt.kind, tt.ancestor
-			checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), doltUpdate), tt.want)
+			checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), doltUpdate), tt.want)
 			if tt.want != "" {
 				f.checkNothingPublished(t)
 			} else if len(f.published) != 1 {
@@ -327,7 +327,7 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			f := passingPush()
 			f.errs = map[string]error{method: errors.New("git broke")}
-			got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+			got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 			checkRefusal(t, got, "push refused: x: cannot check the commits: git broke")
 			f.checkNothingPublished(t)
 		})
@@ -335,7 +335,7 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 	t.Run("Scan", func(t *testing.T) {
 		f := passingPush()
 		f.errs = map[string]error{"Scan": errors.New("gitleaks is missing\nexit status 127\n")}
-		got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+		got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 		checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
 			"  gitleaks is missing\n  exit status 127")
 		f.checkNothingPublished(t)
@@ -345,7 +345,7 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 func TestAcceptShowsTheEndOfAScanError(t *testing.T) {
 	f := passingPush()
 	f.errs = map[string]error{"Scan": errors.New("one\ntwo\nthree\nfour\nfive\nsix\n")}
-	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 	checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
 		"  two\n  three\n  four\n  five\n  six")
 }
@@ -353,7 +353,7 @@ func TestAcceptShowsTheEndOfAScanError(t *testing.T) {
 func TestAcceptKeepsATrailingBlankLineOfAScanError(t *testing.T) {
 	f := passingPush()
 	f.errs = map[string]error{"Scan": errors.New("one\ntwo\nthree\nfour\nfive\nsix\n\n")}
-	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 	checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
 		"  three\n  four\n  five\n  six\n  ")
 }
@@ -401,7 +401,7 @@ func TestAcceptOutcomes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
 			f.outcome, f.publishErr = tt.outcome, tt.err
-			got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate)
+			got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate, doltUpdate)
 			checkRefusal(t, got, tt.want)
 			// A retry only helps when the upstream moved.
 			if retries := bdRetries.MatchString(got); retries != (tt.outcome.Result == Moved) {
@@ -430,7 +430,7 @@ func TestAcceptRemembersOnlyAnOutage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
 			f.outcome, f.publishErr = tt.outcome, tt.err
-			f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+			f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 			if !slices.Equal(f.steps, tt.want) {
 				t.Errorf("steps = %q, want %q", f.steps, tt.want)
 			}
@@ -443,7 +443,7 @@ func TestAcceptNoRoomSendsNothing(t *testing.T) {
 	f.installed["refs/heads/x"] = "elsewhere"
 	// Whatever else would fail, a ref that moved is what the pusher is told.
 	f.publishErr = fmt.Errorf("%w: closed directory", ErrNotSent)
-	got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate)
+	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
 	checkRefusal(t, got, "push refused: refs/heads/x: the upstream changed (non-fast-forward); fetch, merge and push again")
 	if !bdRetries.MatchString(got) {
 		t.Errorf("refusal %q does not make bd sync retry", got)
@@ -471,7 +471,7 @@ func TestAcceptNeverSentNamesItsReason(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := passingPush()
 			tt.fail(f)
-			got := f.accept(t, "worker-122", pushSnapshot(), branchUpdate, doltUpdate)
+			got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate, doltUpdate)
 			checkRefusal(t, got, tt.want)
 			if bdRetries.MatchString(got) {
 				t.Errorf("refusal %q makes bd sync retry", got)
@@ -485,7 +485,7 @@ func TestAcceptNeverSentNamesItsReason(t *testing.T) {
 
 func TestAcceptNothingToPublishTakesNoLock(t *testing.T) {
 	f := passingPush()
-	checkRefusal(t, f.accept(t, "worker-122", Snapshot{Head: "main"}, Update{"refs/heads/z", "", "new"}), "")
+	checkRefusal(t, f.accept(t, "worker-1", Snapshot{Head: "main"}, Update{"refs/heads/z", "", "new"}), "")
 	if len(f.steps) != 0 {
 		t.Errorf("steps = %q, want none", f.steps)
 	}
@@ -504,24 +504,24 @@ func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 	}{
 		{"actor", "stale info", branchUpdate, func(*fakePush) {},
 			"push refused: unknown git actor 's-tale info'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)"},
-		{"name rule", "worker-122", Update{"refs/heads/behind", "old", ""}, func(*fakePush) {},
+		{"name rule", "worker-1", Update{"refs/heads/behind", "old", ""}, func(*fakePush) {},
 			"workers cannot delete branches: b-ehind"},
-		{"ref", "worker-122", behind, func(f *fakePush) { f.kind = NotCommit },
+		{"ref", "worker-1", behind, func(f *fakePush) { f.kind = NotCommit },
 			"refs/heads/b-ehind requires a commit"},
-		{"blob path", "worker-122", branchUpdate, func(f *fakePush) { f.blob = "fetch first.bin" },
+		{"blob path", "worker-1", branchUpdate, func(f *fakePush) { f.blob = "fetch first.bin" },
 			"push refused: x adds f-etch first.bin, over 5 MiB"},
-		{"fingerprint", "worker-122", branchUpdate, func(f *fakePush) {
+		{"fingerprint", "worker-1", branchUpdate, func(f *fakePush) {
 			f.findings = Findings{Found: true, Fingerprints: []string{"c1:behind.txt:rule:1"}}
 		}, "push refused: x carries a secret gitleaks found; remove it from history\n  c1:b-ehind.txt:rule:1"},
-		{"scanner's error", "worker-122", branchUpdate, func(f *fakePush) {
+		{"scanner's error", "worker-1", branchUpdate, func(f *fakePush) {
 			f.errs = map[string]error{"Scan": errors.New("fatal: not an ancestor")}
 		}, scanFailed + "fatal: n-ot an ancestor"},
-		{"Git's error", "worker-122", branchUpdate, func(f *fakePush) {
+		{"Git's error", "worker-1", branchUpdate, func(f *fakePush) {
 			f.errs = map[string]error{"HasOctopus": errors.New("stale info")}
 		}, "push refused: x: cannot check the commits: s-tale info"},
-		{"unconfirmed push", "worker-122", behind, func(f *fakePush) { f.publishErr = errors.New("socket closed") },
+		{"unconfirmed push", "worker-1", behind, func(f *fakePush) { f.publishErr = errors.New("socket closed") },
 			"push refused: refs/heads/b-ehind: the upstream did not confirm the push; push again later"},
-		{"upstream's refusal", "worker-122", behind, func(f *fakePush) { f.outcome = Outcome{Result: Refused, Detail: "behind"} },
+		{"upstream's refusal", "worker-1", behind, func(f *fakePush) { f.outcome = Outcome{Result: Refused, Detail: "behind"} },
 			"push refused: refs/heads/b-ehind: the upstream refused it: b-ehind"},
 	}
 	for _, tt := range tests {
@@ -538,7 +538,7 @@ func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 	t.Run("moved ref is left as it is", func(t *testing.T) {
 		f := passingPush()
 		f.outcome = Outcome{Result: Moved}
-		checkRefusal(t, f.accept(t, "worker-122", pushSnapshot(), behind),
+		checkRefusal(t, f.accept(t, "worker-1", pushSnapshot(), behind),
 			"push refused: refs/heads/behind: the upstream changed (non-fast-forward); fetch, merge and push again")
 	})
 }
@@ -597,7 +597,7 @@ func TestAcceptUserWithoutUpstreamSkipsChecks(t *testing.T) {
 	})
 	t.Run("worker", func(t *testing.T) {
 		f := passingPush()
-		checkRefusal(t, f.accept(t, "worker-122", s, u), "")
+		checkRefusal(t, f.accept(t, "worker-1", s, u), "")
 		f.checkNothingPublished(t)
 		if got, want := f.methods(), []string{"Kind", "HasOctopus", "Touches", "BlobOver", "Scan"}; !slices.Equal(got, want) {
 			t.Errorf("checks = %q, want %q", got, want)
