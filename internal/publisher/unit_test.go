@@ -11,7 +11,7 @@ import (
 // the daemon must not be able to read the App key's: systemd opens it instead.
 func TestUnitKeepsTheKeyFileFromTheDaemon(t *testing.T) {
 	t.Parallel()
-	unit, err := os.ReadFile("../../provision/git-relay-publisher.service")
+	unit, err := os.ReadFile("../../systemd/git-relay-publisher.service")
 	if err != nil {
 		t.Fatal(err)
 	}
