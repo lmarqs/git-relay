@@ -1,0 +1,235 @@
+---
+description: What git-relay is, what it trusts, how a fetch and a push go through it, and what a server needs to run it.
+audience: Whoever decides whether to run git-relay or changes it. Knows Git, SSH and GitHub Apps.
+---
+# Architecture
+
+git-relay is a Git server over SSH that stands in front of GitHub, so that its clients, unattended agents above all,
+need no GitHub credential. It vets what they push and accepts a push only once GitHub holds it: a branch `fix` pushed
+to git-relay is `agents/fix` on GitHub, where a person opens and merges the pull request. The server holds the key of a
+GitHub App. Before you give it one, read
+[what the key is and is not protected from](decisions/only-the-publisher-daemon-holds-the-app-key.md).
+
+git-relay is young, private for now and used by one server. It was cut out of lmarqs/worker and can run beside that
+project's older Bash server, taking repositories over from it one at a time:
+
+- A repository is git-relay's once `git-relay switch OWNER/REPO on` has run.
+- `serve` hands every request that opens no switched repository, a login without a command included, to the Bash
+  server's `git-serve`.
+- `sync` runs the Bash `git-sync` for repositories that are not switched.
+
+So a server needs the Bash server today for anything not switched.
+
+Below, a repository's *upstream* is the repository its `remote.github.url` names, in practice one on GitHub. A
+repository may have none; it then publishes nothing. The rest of this page is about switched repositories.
+
+## Decisions stay apart from connections
+
+| Package | What it holds |
+|---|---|
+| `internal/relay` | The decisions: who may push what, how refs map to the upstream's, what is vetted. No I/O |
+| `internal/gitrepo` | One bare repository, through system Git: refs, locks, refresh, switching, policy |
+| `internal/publisher` | The daemon that pushes upstream, and the client that asks it |
+| `internal/githubapp` | The App's key turned into tokens for one repository |
+| `internal/gitleaks` | The secret scan |
+| `internal/sshcmd` | The SSH command, parsed and handed to `git-shell` |
+| `internal/relaytest` | Test fixtures and the end-to-end tests |
+| `cmd/git-relay` | The commands and settings; wires the connections to the decisions |
+
+Two tests enforce the separation: `internal/relay` imports only a short list of standard packages (`TestImports`), and apart from
+`cmd` and `internal/relaytest` no package imports another of this module except `internal/relay`
+(`TestOnlyCmdImportsConnections`).
+
+## Two users run it
+
+| Process | User | Started by |
+|---|---|---|
+| `git-serve`, then `git-shell`, `upload-pack` or `receive-pack`, the `pre-receive` hook, gitleaks | `git` | `sshd`, for each request |
+| `git-relay publisher`, the daemon | `git-relay`, group `git` | systemd |
+
+The hook and `git-serve` reach the daemon over a Unix socket that group `git` may open. The daemon gets the App's key
+on standard input, from a file systemd opens for it, and `git` never reads it.
+
+## A push reaches GitHub before the server accepts it
+
+```
+git push, over SSH
+ sshd -> git-serve                                         user git
+   1. share the settings lock
+   2. lock the repository, refresh it from the upstream, unlock
+        upstream unreachable -> "cannot reach the upstream; try again later"
+   3. git-shell -> git receive-pack: objects go to quarantine
+   4. pre-receive hook: judge every ref, then vet its new commits
+        a rule broken -> refused, naming the ref and the rule
+   5. lock the repository; do its refs still fit the push?
+        no -> "the upstream changed (non-fast-forward); fetch, merge and push again"
+   6. ask the daemon ------------------------------->     daemon, user git-relay
+                                                           check the request, get a token,
+                                                           git push --atomic, a lease on each ref
+        <- accepted
+        <- moved        "the upstream changed (non-fast-forward); ..."
+        <- refused      "the upstream refused it: ..."
+        <- unreachable  "the upstream did not confirm the push; push again later"
+   7. accepted: receive-pack updates the refs and exits; the repository lock is free
+```
+
+A push is all or nothing: one refused ref refuses every ref. An unconfirmed push may have reached the upstream all the
+same; the next refresh then shows it. Without an upstream, a push ends at step 4.
+
+A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read token, so a github.com
+upstream needs the daemon running for fetches too. A refresh that fails refuses the request; the server never serves
+an older copy ([why](decisions/writes-go-through-to-github-with-no-offline-fallback.md)). After a failure to reach the
+upstream, requests for that repository are refused for 30 seconds without trying again.
+
+A refresh makes the branches, tags and opted-in Dolt refs equal the upstream's, with `agents/<branch>` shown as
+`<branch>` unless the upstream has a branch that `<branch>` would collide with. A repository with an upstream shows
+clients no other ref. No switched repository answers `git archive`.
+
+`git-serve` gives Git its hook for each request through the environment (`core.hooksPath`), and refuses a push unless
+that hook is this same program. The one setting git-relay adds to a repository is `relay.enabled`.
+
+## Every key reads everything and pushes by its actor's rules
+
+Access is all or nothing: every SSH key that may log in as `git` can fetch every repository on the server. git-relay
+has no per-repository permissions.
+
+Pushing depends on `GIT_ACTOR`, set by the key's `authorized_keys` line. It must start with `user-` (a person) or
+`worker-` (an unattended machine); anything else cannot push.
+
+| Repository | `worker-` | `user-` |
+|---|---|---|
+| With an upstream | Creates or fast-forwards branches that are not the upstream's own; creates or replaces opted-in Dolt refs. No tags, no deletions | The same |
+| Without an upstream | Creates or fast-forwards branches other than the default one. No tags, no deletions | Anything, not vetted |
+
+No pushed branch belongs to one key: any pusher may fast-forward a branch another pushed.
+
+Every other push is vetted. The pushed ref, and each commit the upstream's branches lack (without an upstream, each
+commit no ref holds), must pass all of these:
+
+- the pushed object is a commit, and on a Dolt ref one with a `manifest` file at its root;
+- no commit has more than two parents;
+- nothing under `.github/` changes, a merge counting only where it differs from a clean merge of its parents;
+- no file the commits add is over 5 MiB, or 100 MiB on a Dolt ref;
+- gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
+  refuses the push.
+
+One push publishes at most 100 refs.
+
+Vetting does not review code. The secret scan finds what gitleaks' rules match in Git's text diffs, so it does not see
+inside binary files, Dolt's tables among them. A branch published as `agents/<branch>` can also start workflows the
+repository already runs on pushes.
+
+## Commands
+
+The binary is linked under the names `git-serve` and `pre-receive`, which stand for `serve` and `pre-receive`.
+
+| Command | What it does |
+|---|---|
+| `git-relay serve` | The forced command of every SSH key |
+| `git-relay pre-receive` | The hook: judges, vets and publishes a push |
+| `git-relay publisher` | The daemon |
+| `git-relay sync [OWNER/REPO]` | Refreshes one switched repository, or all, and runs the Bash `git-sync` for the rest |
+| `git-relay switch OWNER/REPO on\|off` | Takes a repository over from the Bash server, or hands it back |
+| `git-relay status OWNER/REPO` | Prints a switched repository's Dolt patterns, last refresh and whether each ref matches the upstream |
+| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Opts Dolt refs in or out. `--add` takes a ref under `refs/dolt/`; one ending in `/` covers all below it |
+
+Run `sync`, `switch`, `status` and `policy` as `git`.
+
+## Settings come from the environment
+
+The daemon takes them from its unit, which reads `/etc/git-relay/env`; the other commands take them from the
+environment `sshd` or your shell gives them. `sshd` must not accept any of them from clients (`AcceptEnv`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GIT_ROOT` | `/srv/git` | Where the repositories are |
+| `GIT_ACTOR` | none | Who is pushing |
+| `GITLEAKS` | `/usr/local/bin/gitleaks` | The secret scanner |
+| `GIT_SHELL` | `git-shell` | What `serve` hands a request to |
+| `GIT_RELAY_HOOKS` | `/usr/local/share/git-relay-hooks` | Directory of the `pre-receive` link |
+| `GIT_RELAY_SOCKET` | `/run/git-relay/publisher.sock` | The daemon's socket |
+| `GIT_RELAY_APP_ID` | empty | The App's ID (daemon). Empty, with an empty key, means no App |
+| `STATE_DIRECTORY` | `/var/lib/git-relay` | The daemon's own directory; systemd sets it |
+| `GIT_RELAY_FETCH_TIMEOUT` | `30s` | Limit of a refresh's fetch |
+| `GIT_RELAY_PUSH_TIMEOUT` | `120s` | Limit of a publish, waiting included (daemon) |
+| `GIT_RELAY_PROTOCOLS` | empty | `https:file` lets the daemon push to `file://`, for tests |
+| `GIT_SERVE_BASH` | `/usr/local/bin/git-serve-bash` | The Bash server's `git-serve` |
+| `GIT_SYNC` | `/usr/local/bin/git-sync` | The Bash server's `git-sync` |
+| `PUBLISH_STATE` | `/var/lib/git-publish` | Where the Bash publisher keeps its receipts |
+
+The two timeouts take a duration such as `90s`; one that does not parse or is not positive stops every command.
+
+## What git-relay keeps on disk
+
+In each switched repository:
+
+| Ref or file | What it is |
+|---|---|
+| `relay.enabled` in `config` | The repository is git-relay's |
+| `refs/relay/*` | The upstream's refs as last fetched |
+| `refs/legacy/*` | What `switch on` found on the server and not in the upstream. `switch off` leaves it |
+| `publish-policy` | The Dolt patterns, shared with the Bash server |
+| `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
+| `git-sync.lock` | The repository lock |
+
+Outside them: `<GIT_ROOT>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
+
+`switch off` on a repository with an upstream needs the upstream reachable. It writes what the Bash server reads:
+`refs/upstream/*` and `refs/mirrored/dolt/*` (what the upstream has), and `refs/vetted/heads/*` (the upstream's
+`agents/*` branches, replacing what was queued to publish). It removes `publish-intents/`, `refs/relay/*` and the two
+time files.
+
+## Two locks keep requests and changes apart
+
+Both are `flock` locks, shared with the Bash scripts. Take the settings lock first, never while holding a repository's.
+
+| Lock | Held shared | Held alone |
+|---|---|---|
+| Settings, `<GIT_ROOT>/.relay-settings.lock`, one for the server | To serve, sync or print status. `serve` passes it to `git-shell`, so it lasts until the request and what it started have ended | By `switch` and `policy`, which wait up to 5 minutes for every request on the server to end, then give up, changing nothing |
+| Repository, `<repo>/git-sync.lock` | By Bash scripts that only read | To refresh, publish, switch, edit the policy or compare in `status`. Waits up to 150 s |
+
+For a push, `serve` passes the open lock file on to `receive-pack` and the hook. The hook locks it just before
+publishing, and it stays locked until `receive-pack` has updated the refs and ended, so no refresh runs between the
+upstream's change and the server's.
+
+## What a server needs
+
+- Git with `git-shell` and `git log --diff-merges=remerge`, gitleaks, and OpenSSH.
+- A user `git` whose shell is `git-shell` and whose home is `GIT_ROOT`, and a user `git-relay` in group `git`, which
+  must be able to read the repositories.
+- `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
+  `restrict,environment="GIT_ACTOR=user-NAME" ssh-ed25519 ...`. The forced command is what applies git-relay's rules.
+- Links to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `GIT_ROOT`, and `pre-receive`
+  in `GIT_RELAY_HOOKS`.
+- The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
+  only, and `/etc/git-relay/env` holding `GIT_RELAY_APP_ID`. Both files must exist, empty values without an App.
+- A GitHub App with **Contents: Read and write** and no permission beyond the mandatory Metadata, installed on the
+  repositories served.
+- Repositories at `GIT_ROOT/OWNER/REPO.git`; one with an upstream has an `https` `remote.github.url` without
+  credentials.
+
+Some refusals say `rerun mise run git-server:up`. That and the other `mise run git-server:` tasks belong to
+lmarqs/worker, which installs its server with them.
+
+## Build and test
+
+```sh
+mise install
+mise run check                    # gofmt, go vet, go test
+mise run test:beads               # bd sync against a relay; needs bd 1.4.0 installed with mise
+mise x -- go build ./cmd/git-relay
+```
+
+`mise install` provides Go, jq and uutils coreutils. The tests also take from the system `bash`, `git` with
+`git-shell` and `openssl`; on Linux `flock`, `timeout`, `sha256sum` and `sha1sum`; on macOS
+[`tests/bin`](../tests/bin) stands in for the first three of those, and needs `perl`. The tests open Unix sockets, which
+some command sandboxes refuse.
+
+The check of Unix users and file permissions (`test:relay-users`) runs in lmarqs/worker. The Bash scripts the tests
+run are [copies of that project's](../internal/relaytest/testdata/bash-server/README.md).
+
+## Why it is built this way
+
+- [Writes go through to GitHub, with no offline fallback](decisions/writes-go-through-to-github-with-no-offline-fallback.md)
+- [git-relay runs system Git](decisions/git-relay-runs-system-git.md)
+- [Only the publisher daemon holds the App key](decisions/only-the-publisher-daemon-holds-the-app-key.md)
