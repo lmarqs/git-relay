@@ -3,7 +3,7 @@
 A Git server that vets pushes from untrusted agents and writes them through to GitHub.
 
 Coding agents push to git-relay over SSH and never hold a GitHub credential. git-relay checks each push and sends it to
-GitHub before accepting it, so a push that succeeds is already on GitHub. Fetches are refreshed from GitHub first.
+GitHub before accepting it, so a push that succeeds to a repository that mirrors GitHub is already there. Fetches are refreshed from GitHub first.
 
 This page is for whoever runs the server. It assumes you know Git, SSH and systemd.
 
