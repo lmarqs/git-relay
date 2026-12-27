@@ -156,7 +156,7 @@ func TestEditPolicyStopsWaitingWhenItsContextEnds(t *testing.T) {
 	r.lockWait = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	time.AfterFunc(100*time.Millisecond, cancel)
+	time.AfterFunc(time.Second, cancel)
 
 	start := time.Now()
 	err := r.EditPolicy(ctx, []string{"refs/dolt/data"}, nil)
