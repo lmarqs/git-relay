@@ -14,12 +14,13 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// Token returns the token that reads url, or "" to fetch anonymously. It gives up
-// when ctx ends, which counts against the fetch's time. An error that matches
-// relay.ErrUnreachable says the upstream could not be reached, and is remembered
-// as an outage. A read tells no other kind apart, unlike a push (see
-// publisher.Token): any other error fails this fetch and leaves no mark.
-type Token func(ctx context.Context, url string) (string, error)
+// LogIn returns the login that reads url, one without a token to fetch
+// anonymously. It gives up when ctx ends, which counts against the fetch's
+// time. An error that matches relay.ErrUnreachable says the upstream could not
+// be reached, and is remembered as an outage. A read tells no other kind apart,
+// unlike a push (see publisher.LogIn): any other error fails this fetch and
+// leaves no mark.
+type LogIn func(ctx context.Context, url string) (relay.Login, error)
 
 // The upstream's refs are kept apart from what the Bash server records about the
 // upstream, which it must find as it left it.
@@ -36,15 +37,16 @@ const (
 	tokenVariable = "GIT_RELAY_TOKEN"
 	// The helper reads the token from the environment, which keeps it out of the arguments.
 	credentialHelper = `!f() { test "$1" = get || return 0; ` +
-		`printf 'username=x-access-token\npassword=%s\n' "$` + tokenVariable + `"; }; f`
+		`printf 'password=%s\n' "$` + tokenVariable + `"; }; f`
 )
 
-// Mirror returns the repository as a relay.Mirror that reads its upstream with t's tokens.
-func (r *Repo) Mirror(t Token) relay.Mirror { return mirror{Repo: r, token: t} }
+// Mirror returns the repository as a relay.Mirror that reads its upstream with
+// logIn's logins.
+func (r *Repo) Mirror(logIn LogIn) relay.Mirror { return mirror{Repo: r, logIn: logIn} }
 
 type mirror struct {
 	*Repo
-	token Token
+	logIn LogIn
 }
 
 // Fetch reads the upstream in the time a fetch may take, every step counted.
@@ -95,28 +97,29 @@ func (m mirror) read(ctx context.Context) (s relay.Snapshot, unreached bool, err
 	return s, false, err
 }
 
-// tokenFor asks for a token only where the credential helper would send it.
-func (m mirror) tokenFor(ctx context.Context, upstream string) (string, error) {
+// loginFor asks for a login only where Git would offer it: a login is for https,
+// and a URL with a user has its own.
+func loginFor(ctx context.Context, upstream string, logIn LogIn) (relay.Login, error) {
 	parsed, err := url.Parse(upstream)
-	// What does not parse as a URL is a path or an scp-like address, which takes no token.
-	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, "github.com") {
-		return "", nil
+	// What does not parse as a URL is a path or an scp-like address.
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return relay.Login{}, nil
 	}
-	return m.token(ctx, upstream)
+	return logIn(ctx, upstream)
 }
 
 // download brings the upstream into refs/relay. unreached reports a failure that
 // says the upstream could not be reached.
 func (m mirror) download(ctx context.Context, upstream string, dolt bool) (unreached bool, err error) {
-	token, err := m.tokenFor(ctx, upstream)
+	login, err := loginFor(ctx, upstream, m.logIn)
 	if err != nil {
-		// Without a token the upstream is out of reach, but only its source knows
+		// Without a login the upstream is out of reach, but only its source knows
 		// whether that is an outage.
 		return errors.Is(err, relay.ErrUnreachable), fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
 	}
-	listing, err := m.authenticated(ctx, token, "ls-remote", "--symref", upstream).run()
+	listing, err := m.authenticated(ctx, login, "ls-remote", "--symref", upstream).run()
 	if err != nil {
-		return true, unreachable(token, err)
+		return true, unreachable(login.Token, err)
 	}
 	listed, defaultBranch := parseListing(listing)
 	if err := m.dropStale(ctx, listed, dolt); err != nil {
@@ -129,8 +132,8 @@ func (m mirror) download(ctx context.Context, upstream string, dolt bool) (unrea
 	if dolt {
 		args = append(args, refspec("dolt"))
 	}
-	if _, err := m.authenticated(ctx, token, args...).run(); err != nil {
-		return true, unreachable(token, err)
+	if _, err := m.authenticated(ctx, login, args...).run(); err != nil {
+		return true, unreachable(login.Token, err)
 	}
 	return false, m.keepDefaultBranch(ctx, defaultBranch)
 }
@@ -190,17 +193,18 @@ func (m mirror) dropStale(ctx context.Context, listed map[string]bool, dolt bool
 	return m.updateRefs(ctx, deletions.String())
 }
 
-// authenticated prepares a Git call that may show the upstream token, and no
+// authenticated prepares a Git call that may show the upstream login, and no
 // other credential.
-func (r *Repo) authenticated(ctx context.Context, token string, args ...string) *gitCommand {
+func (r *Repo) authenticated(ctx context.Context, login relay.Login, args ...string) *gitCommand {
 	// The empty value drops every helper configured so far.
 	settings := []string{"-c", "credential.helper="}
-	if token != "" {
-		settings = append(settings, "-c", "credential.https://github.com.helper="+credentialHelper)
+	if login.Token != "" {
+		at := "credential.https://" + login.Host
+		settings = append(settings, "-c", at+".username="+login.User, "-c", at+".helper="+credentialHelper)
 	}
 	call := r.command(ctx, append(settings, args...)...)
-	if token != "" {
-		call.cmd.Env = append(call.cmd.Env, tokenVariable+"="+token)
+	if login.Token != "" {
+		call.cmd.Env = append(call.cmd.Env, tokenVariable+"="+login.Token)
 	}
 	return call
 }

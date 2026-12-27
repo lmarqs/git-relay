@@ -36,7 +36,7 @@ issue tracker, syncs this way. In a repository with an upstream, git-relay carri
 | `internal/relay` | The decisions: who may push what, how refs map to the upstream's, what is vetted. No I/O |
 | `internal/gitrepo` | One bare repository, through system Git: refs, locks, refresh, switching, policy |
 | `internal/publisher` | The daemon that pushes upstream, and the client that asks it |
-| `internal/githubapp` | The App's key turned into tokens for one repository |
+| `internal/githubapp` | The App's key turned into logins for one repository. The only package that knows GitHub's host and API |
 | `internal/gitleaks` | The secret scan |
 | `internal/sshcmd` | The SSH command, parsed and handed to `git-shell` |
 | `internal/relaytest` | Test fixtures and the end-to-end tests |
@@ -92,9 +92,10 @@ client that pushes with `--atomic`. Otherwise one update can fail while the othe
 An unconfirmed push may have reached the upstream all the same; the next refresh then shows it. Without an upstream
 nothing is published: a push that passes step 4 goes straight to the server's ref updates.
 
-A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read token, so a github.com
-upstream needs the daemon running for fetches too. A refresh that fails refuses the request; the server never serves
-an older copy ([why](decisions/writes-go-through-to-github-with-no-offline-fallback.md)).
+A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read login, so an `https`
+upstream needs the daemon running for fetches too. Git offers a login to the host it names and to no other. A refresh
+that fails refuses the request; the server never serves an older copy
+([why](decisions/writes-go-through-to-github-with-no-offline-fallback.md)).
 
 When git-relay finds the upstream unreachable, it refuses requests for that repository for 30 seconds without trying
 again. Some failures on the server itself, such as a daemon that is not running, show the client the same message but
@@ -248,10 +249,10 @@ upstream's change and the server's.
   must exist and be empty, and the ID is left out.
 - A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
   nothing else but Metadata: Read, so give the App no other permission.
-- Each repository, created as `git`: bare, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to an `https`
-  URL without credentials if it has an upstream, then `git-relay switch OWNER/REPO on`. For one with an upstream, that
-  needs the upstream reachable and, on github.com, the daemon running. A repository not switched is served by the Bash
-  server's `git-serve`.
+- Each repository, created as `git`: bare, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to an `https` URL
+  without credentials if it has an upstream, then `git-relay switch OWNER/REPO on`. For one with an upstream, that needs
+  the upstream reachable and the daemon running, and is refused for an address git-relay has no login for: it has one
+  for `https://github.com/OWNER/REPO` alone. A repository not switched is served by the Bash server's `git-serve`.
 
 Some refusals say `rerun mise run git-server:up`. That and the other `mise run git-server:` tasks belong to
 lmarqs/worker, which installs its server with them.

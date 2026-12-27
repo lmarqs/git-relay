@@ -52,6 +52,11 @@ func pkcs8(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
+const (
+	installationID = "7"
+	mintPath       = "/app/installations/" + installationID + "/access_tokens"
+)
+
 type request struct{ method, path, body string }
 
 // fake is GitHub's API: it checks each request's credential and records it.
@@ -129,8 +134,8 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 func (f *fake) github(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/installation"):
-		io.WriteString(w, `{"id":7,"account":{"login":"a"}}`)
-	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		io.WriteString(w, `{"id":`+installationID+`,"account":{"login":"a"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == mintPath:
 		f.mu.Lock()
 		f.minted++
 		n := f.minted
@@ -179,49 +184,49 @@ func (f *fake) checkJWT(jwt string) {
 
 func refused(err error) bool { return errors.Is(err, relay.ErrRefused) }
 
-type method func(context.Context, string) (string, error)
+type method func(context.Context, string) (relay.Login, error)
 
 func methods(app *App) map[string]method {
-	return map[string]method{"ReadToken": app.ReadToken, "PushToken": app.PushToken}
+	return map[string]method{"ReadLogin": app.ReadLogin, "PushLogin": app.PushLogin}
 }
 
 func mustToken(t *testing.T, get method, url, want string) {
 	t.Helper()
 	got, err := get(context.Background(), url)
-	if err != nil || got != want {
-		t.Fatalf("token for %s = %q, %v; want %q", url, got, err, want)
+	if err != nil || got.Token != want {
+		t.Fatalf("token for %s = %q, %v; want %q", url, got.Token, err, want)
 	}
 }
 
 func TestTokens(t *testing.T) {
 	f, app := newFake(t)
 
-	mustToken(t, app.PushToken, repoAB, "ghs_1")
+	mustToken(t, app.PushLogin, repoAB, "ghs_1")
 	want := []request{
 		{"GET", "/repos/a/b/installation", ""},
-		{"POST", "/app/installations/7/access_tokens", writeB},
+		{"POST", mintPath, writeB},
 	}
 	if got := f.seen(); !slices.Equal(got, want) {
 		t.Fatalf("push requests = %q, want %q", got, want)
 	}
-	mustToken(t, app.PushToken, repoAB, "ghs_2")
+	mustToken(t, app.PushLogin, repoAB, "ghs_2")
 
-	mustToken(t, app.ReadToken, "https://GitHub.com/a/b.git", "ghs_3")
+	mustToken(t, app.ReadLogin, "https://GitHub.com/a/b.git", "ghs_3")
 	if got := f.seen(); got[len(got)-1].body != readB || len(got) != 6 {
 		t.Fatalf("read requests = %q", got)
 	}
 
 	f.advance(29*time.Minute + 59*time.Second)
-	mustToken(t, app.ReadToken, repoAB, "ghs_3")
-	mustToken(t, app.ReadToken, "https://github.com/A/B", "ghs_3")
+	mustToken(t, app.ReadLogin, repoAB, "ghs_3")
+	mustToken(t, app.ReadLogin, "https://github.com/A/B", "ghs_3")
 	if got := f.seen(); len(got) != 6 {
 		t.Fatalf("a cached token still asked the API: %q", got[6:])
 	}
 
 	f.advance(time.Second)
-	mustToken(t, app.ReadToken, repoAB, "ghs_4")
+	mustToken(t, app.ReadLogin, repoAB, "ghs_4")
 
-	mustToken(t, app.ReadToken, "https://github.com/a/c", "ghs_5")
+	mustToken(t, app.ReadLogin, "https://github.com/a/c", "ghs_5")
 	if got := f.seen(); got[len(got)-1].body != readC {
 		t.Fatalf("another repository's request = %q", got[len(got)-1])
 	}
@@ -282,16 +287,16 @@ func TestAddressesThatGetNoToken(t *testing.T) {
 				app.id, app.key = "", nil
 			}
 			for _, url := range slices.Concat(otherHosts, unsupportedGitHub) {
-				mustToken(t, app.ReadToken, url, "")
+				mustToken(t, app.ReadLogin, url, "")
 			}
 			for _, url := range otherHosts {
-				mustToken(t, app.PushToken, url, "")
+				mustToken(t, app.PushLogin, url, "")
 			}
 			for _, url := range unsupportedGitHub {
-				token, err := app.PushToken(context.Background(), url)
+				login, err := app.PushLogin(context.Background(), url)
 				// The message is fixed: an address may hold a password.
-				if token != "" || err == nil || err.Error() != c.refusal || !refused(err) {
-					t.Errorf("PushToken(%q) = %q, %v, want the refusal %q", url, token, err, c.refusal)
+				if login != (relay.Login{}) || err == nil || err.Error() != c.refusal || !refused(err) {
+					t.Errorf("PushLogin(%q) = %q, %v, want the refusal %q", url, login, err, c.refusal)
 				}
 			}
 			if got := f.seen(); len(got) != 0 {
@@ -304,14 +309,14 @@ func TestNotInstalled(t *testing.T) {
 	f, app := newFake(t)
 	f.answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 
-	mustToken(t, app.ReadToken, repoAB, "")
-	_, err := app.PushToken(context.Background(), repoAB+".git")
+	mustToken(t, app.ReadLogin, repoAB, "")
+	_, err := app.PushLogin(context.Background(), repoAB+".git")
 	if err == nil || err.Error() != "the GitHub App is not installed on a/b" || !refused(err) {
-		t.Fatalf("PushToken = %v", err)
+		t.Fatalf("PushLogin = %v", err)
 	}
 
 	f.answer(nil)
-	mustToken(t, app.ReadToken, repoAB, "ghs_1")
+	mustToken(t, app.ReadLogin, repoAB, "ghs_1")
 }
 
 // An installed server always has both the ID and the key: empty, both of them,
@@ -335,12 +340,12 @@ func TestNew(t *testing.T) {
 			// Public repositories are read without a token; a push to
 			// github.com needs one, and other hosts never get one.
 			const elsewhere = "https://git.example.test/o/r.git"
-			mustToken(t, app.ReadToken, repoAB, "")
-			mustToken(t, app.ReadToken, elsewhere, "")
-			mustToken(t, app.PushToken, elsewhere, "")
-			token, err := app.PushToken(context.Background(), repoAB)
-			if token != "" || err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
-				t.Errorf("PushToken = %q, %v, want a refusal", token, err)
+			mustToken(t, app.ReadLogin, repoAB, "")
+			mustToken(t, app.ReadLogin, elsewhere, "")
+			mustToken(t, app.PushLogin, elsewhere, "")
+			login, err := app.PushLogin(context.Background(), repoAB)
+			if login != (relay.Login{}) || err == nil || err.Error() != "no GitHub App on this server" || !refused(err) {
+				t.Errorf("PushLogin = %q, %v, want a refusal", login, err)
 			}
 			if got := f.seen(); len(got) != 0 {
 				t.Errorf("asked the API: %q", got)
@@ -355,7 +360,7 @@ func TestNew(t *testing.T) {
 		}
 		app.API, app.now = fakeApp.API, f.clock
 
-		mustToken(t, app.PushToken, repoAB, "ghs_1")
+		mustToken(t, app.PushLogin, repoAB, "ghs_1")
 	})
 	for name, c := range map[string]struct {
 		id   string
@@ -404,9 +409,9 @@ func TestConcurrentReadTokens(t *testing.T) {
 			all.Go(func() {
 				// The second call reads the cache while other goroutines write it.
 				for range 2 {
-					token, err := app.ReadToken(context.Background(), url)
-					if err != nil || !strings.HasPrefix(token, "ghs_") {
-						t.Errorf("ReadToken(%s) = %q, %v", url, token, err)
+					login, err := app.ReadLogin(context.Background(), url)
+					if err != nil || !strings.HasPrefix(login.Token, "ghs_") {
+						t.Errorf("ReadLogin(%s) = %q, %v", url, login, err)
 					}
 				}
 			})
@@ -418,7 +423,7 @@ func TestConcurrentReadTokens(t *testing.T) {
 func TestRefusalsAndTransientErrors(t *testing.T) {
 	const (
 		get  = "GET /repos/a/b/installation"
-		post = "POST /app/installations/7/access_tokens"
+		post = "POST " + mintPath
 	)
 	for _, c := range []struct {
 		request string
@@ -451,7 +456,7 @@ func TestRefusalsAndTransientErrors(t *testing.T) {
 		})
 		for name, token := range methods(app) {
 			got, err := token(context.Background(), repoAB)
-			if got != "" || err == nil || err.Error() != c.want || refused(err) != c.refused {
+			if got != (relay.Login{}) || err == nil || err.Error() != c.want || refused(err) != c.refused {
 				t.Errorf("%s after %d %q on %s = %q, %v (refused %v)",
 					name, c.status, c.body, c.request, got, err, refused(err))
 			}
@@ -499,9 +504,9 @@ func TestNoAnswerIsUnreachable(t *testing.T) {
 			c.answer(w, r)
 		})
 		for method, get := range methods(app) {
-			token, err := get(context.Background(), repoAB)
-			if token != "" || !unreachable(err) || refused(err) {
-				t.Errorf("%s with %s = %q, %v; want an unreachable API", method, name, token, err)
+			login, err := get(context.Background(), repoAB)
+			if login.Token != "" || !unreachable(err) || refused(err) {
+				t.Errorf("%s with %s = %q, %v; want an unreachable API", method, name, login, err)
 			}
 		}
 	}
@@ -547,7 +552,7 @@ func hang() (handler http.HandlerFunc, entered <-chan struct{}) {
 }
 
 func TestHangingAPIIsUnreachableByTheDeadline(t *testing.T) {
-	for _, method := range []string{"ReadToken", "PushToken"} {
+	for _, method := range []string{"ReadLogin", "PushLogin"} {
 		f, app := newFake(t)
 		handler, _ := hang()
 		f.answer(handler)
@@ -567,7 +572,7 @@ func TestHangingAPIIsUnreachableByTheDeadline(t *testing.T) {
 }
 
 func TestCancelledCallIsNotUnreachable(t *testing.T) {
-	for _, method := range []string{"ReadToken", "PushToken"} {
+	for _, method := range []string{"ReadLogin", "PushLogin"} {
 		f, app := newFake(t)
 		handler, entered := hang()
 		f.answer(handler)
@@ -630,9 +635,9 @@ func TestErrorsHoldNoSecret(t *testing.T) {
 				f.github(w, r)
 			})
 			for methodName, get := range methods(app) {
-				token, err := get(context.Background(), repoAB)
-				if token != "" || err == nil {
-					t.Fatalf("%s, %s on %s = %q, %v", name, methodName, failing, token, err)
+				login, err := get(context.Background(), repoAB)
+				if login.Token != "" || err == nil {
+					t.Fatalf("%s, %s on %s = %q, %v", name, methodName, failing, login, err)
 				}
 				f.mu.Lock()
 				secrets := append([]string{"ghs_secret", "Bearer"}, f.jwts...)
@@ -658,9 +663,9 @@ func TestDoesNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, elsewhere.URL, http.StatusTemporaryRedirect)
 	})
 
-	_, err := app.PushToken(context.Background(), repoAB)
+	_, err := app.PushLogin(context.Background(), repoAB)
 	if err == nil || err.Error() != "GET /repos/a/b/installation: 307 Temporary Redirect" || refused(err) {
-		t.Errorf("PushToken = %v", err)
+		t.Errorf("PushLogin = %v", err)
 	}
 	followed.Range(func(_, _ any) bool {
 		t.Error("followed the redirect")
@@ -684,7 +689,7 @@ func TestRefusesAMalformedToken(t *testing.T) {
 		})
 		for name, get := range methods(app) {
 			got, err := get(context.Background(), repoAB)
-			if got != "" || err == nil || refused(err) {
+			if got != (relay.Login{}) || err == nil || refused(err) {
 				t.Errorf("%s with token %q = %q, %v", name, token, got, err)
 			}
 			if err != nil && token != "" && strings.Contains(err.Error(), token) {
@@ -692,7 +697,7 @@ func TestRefusesAMalformedToken(t *testing.T) {
 			}
 		}
 		f.answer(nil)
-		mustToken(t, app.ReadToken, repoAB, "ghs_1")
+		mustToken(t, app.ReadLogin, repoAB, "ghs_1")
 	}
 }
 
@@ -701,7 +706,7 @@ func TestReadsBothKeyFormats(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, app := newFake(t)
 			app.key = key
-			mustToken(t, app.PushToken, repoAB, "ghs_1")
+			mustToken(t, app.PushLogin, repoAB, "ghs_1")
 		})
 	}
 	_, app := newFake(t)
@@ -711,5 +716,29 @@ func TestReadsBothKeyFormats(t *testing.T) {
 		if err == nil || err.Error() != "the App key is not an RSA private key" || refused(err) {
 			t.Errorf("%s = %v", name, err)
 		}
+	}
+}
+
+func TestLoginsNameTheirHost(t *testing.T) {
+	f, app := newFake(t)
+	read := func(url string) relay.Login {
+		t.Helper()
+		login, err := app.ReadLogin(context.Background(), url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return login
+	}
+	if got, want := read(repoAB), (relay.Login{Host: "github.com", User: "x-access-token", Token: "ghs_1"}); got != want {
+		t.Errorf("ReadLogin = %+v, want %+v", got, want)
+	}
+	for _, url := range slices.Concat(otherHosts, unsupportedGitHub) {
+		if got := read(url); got != (relay.Login{}) {
+			t.Errorf("ReadLogin(%q) = %+v, want none", url, got)
+		}
+	}
+	f.answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+	if got := read("https://github.com/not/installed"); got.Host != "github.com" || got.Token != "" {
+		t.Errorf("ReadLogin without an installation = %+v, want the host and no token", got)
 	}
 }

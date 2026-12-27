@@ -1063,3 +1063,60 @@ func TestRelayed(t *testing.T) {
 		t.Errorf("relay.enabled=maybe: Relayed = %v, want an error", got)
 	}
 }
+
+func TestSwitchOnRefusesAnUpstreamItHasNoLoginFor(t *testing.T) {
+	t.Parallel()
+	for _, url := range []string{
+		"https://gitlab.example.test/o/r.git", "git@github.com:o/r.git", "ssh://git@github.com/o/r.git",
+		"https://me:s3cret@github.com/o/r.git",
+	} {
+		r := newRepo(t)
+		setUpstreamURL(t, r, url)
+		fakeGit(t, r, on("ls-remote", "echo reached >&2; exit 1"))
+
+		_, err := r.SwitchOn(context.Background(), anonymous)
+
+		if err == nil || !strings.Contains(err.Error(), "no login for the address in remote.github.url") {
+			t.Errorf("SwitchOn with %s = %v", url, err)
+		}
+		if on, err := r.Relayed(context.Background()); err != nil || on {
+			t.Errorf("with %s the repository is switched: %t, %v", url, on, err)
+		}
+	}
+}
+
+// A host served without a token, as a public repository on GitHub without an
+// App, can still be switched: the refusal is for hosts git-relay cannot serve.
+func TestSwitchOnTakesAHostItKnowsWithoutAToken(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	setUpstreamURL(t, r, "https://github.com/o/r")
+	fakeGit(t, r, on("ls-remote", "echo reached >&2; exit 1"))
+
+	_, err := r.SwitchOn(context.Background(), func(context.Context, string) (relay.Login, error) {
+		return relay.Login{Host: "github.com"}, nil
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "reached") {
+		t.Errorf("SwitchOn = %v, want the upstream asked", err)
+	}
+}
+
+// The caller of SwitchOn holds a lock that every request on the server needs.
+func TestSwitchOnWaitsForALoginNoLongerThanAFetch(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	setUpstreamURL(t, r, "https://github.com/o/r")
+	r.LimitFetch(100 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	_, err := r.SwitchOn(ctx, func(ctx context.Context, _ string) (relay.Login, error) {
+		<-ctx.Done()
+		return relay.Login{}, ctx.Err()
+	})
+
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Errorf("SwitchOn = %v, the caller's context: %v", err, ctx.Err())
+	}
+}

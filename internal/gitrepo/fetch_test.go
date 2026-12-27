@@ -336,15 +336,19 @@ func TestOutageMarkedInTheFutureIsNotRecent(t *testing.T) {
 	wantNoMark(t, r)
 }
 
+var githubLogin = relay.Login{Host: "github.com", User: "x-access-token", Token: "s3cret"}
+
 func TestTokenStaysHidden(t *testing.T) {
 	cases := map[string]struct {
-		url, inherited, token string
-		asked                 bool
+		url, inherited string
+		login          relay.Login
+		asked          bool
 	}{
-		"github.com":   {url: "https://github.com/o/r", token: "s3cret", asked: true},
-		"in any case":  {url: "HTTPS://GitHub.com/o/r", token: "s3cret", asked: true},
-		"another host": {url: "https://example.com/o/r", inherited: "ambient"},
-		"not https":    {url: "http://github.com/o/r", inherited: "ambient"},
+		"github.com":        {url: "https://github.com/o/r", login: githubLogin, asked: true},
+		"in any case":       {url: "HTTPS://GitHub.com/o/r", login: githubLogin, asked: true},
+		"no login for it":   {url: "https://example.com/o/r", inherited: "ambient", asked: true},
+		"not https":         {url: "http://github.com/o/r", inherited: "ambient"},
+		"a user of its own": {url: "https://me:pw@github.com/o/r", inherited: "ambient"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -360,15 +364,15 @@ func TestTokenStaysHidden(t *testing.T) {
 				"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
 				"exit 128"))
 			asked := false
-			token := func(_ context.Context, url string) (string, error) {
+			logIn := func(_ context.Context, url string) (relay.Login, error) {
 				asked = true
 				if url != c.url {
 					t.Errorf("token asked for %q, want %q", url, c.url)
 				}
-				return "s3cret", nil
+				return c.login, nil
 			}
 
-			_, err := r.Mirror(token).Fetch(context.Background())
+			_, err := r.Mirror(logIn).Fetch(context.Background())
 
 			if !errors.Is(err, relay.ErrUnreachable) {
 				t.Fatalf("error = %v, want ErrUnreachable", err)
@@ -380,11 +384,11 @@ func TestTokenStaysHidden(t *testing.T) {
 			if !strings.Contains(logged, "-c credential.helper= ") || strings.Contains(logged, "s3cret") {
 				t.Errorf("Git's arguments: %s", logged)
 			}
-			if got := readFile(t, seen); got != c.token {
-				t.Errorf("Git got the token %q, want %q", got, c.token)
+			if got := readFile(t, seen); got != c.login.Token {
+				t.Errorf("Git got the token %q, want %q", got, c.login.Token)
 			}
 			redacted := "rejected token <>"
-			if c.asked {
+			if c.login.Token != "" {
 				redacted = "rejected token <***>"
 			}
 			if strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), redacted) {
@@ -406,13 +410,13 @@ func TestTheFetchGetsTheTokenToo(t *testing.T) {
 		"echo \"fatal: rejected token <$GIT_RELAY_TOKEN>\" >&2\n"+
 		"exit 128"))
 
-	_, err := r.Mirror(func(context.Context, string) (string, error) { return "s3cret", nil }).Fetch(context.Background())
+	_, err := r.Mirror(func(context.Context, string) (relay.Login, error) { return githubLogin, nil }).Fetch(context.Background())
 
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Fatalf("error = %v, want ErrUnreachable", err)
 	}
 	logged := readFile(t, args)
-	if !strings.Contains(logged, "-c credential.helper= -c credential.https://github.com.helper=") ||
+	if !strings.Contains(logged, "-c credential.helper= -c credential.https://github.com.username=x-access-token -c credential.https://github.com.helper=") ||
 		strings.Contains(logged, "s3cret") {
 		t.Errorf("Git's arguments: %s", logged)
 	}
@@ -426,13 +430,13 @@ func TestTheFetchGetsTheTokenToo(t *testing.T) {
 
 // fetchWithToken fetches from a GitHub URL with the token source and fails the
 // test if the upstream is contacted: no test may reach GitHub.
-func fetchWithToken(t *testing.T, ctx context.Context, r *Repo, token Token) error {
+func fetchWithToken(t *testing.T, ctx context.Context, r *Repo, logIn LogIn) error {
 	t.Helper()
 	setUpstreamURL(t, r, "https://github.com/o/r")
 	ran := filepath.Join(t.TempDir(), "ran")
 	fakeGit(t, r, on("ls-remote", ": > '"+ran+"'; exit 1"))
 
-	_, err := r.Mirror(token).Fetch(ctx)
+	_, err := r.Mirror(logIn).Fetch(ctx)
 
 	if _, statErr := os.Stat(ran); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Errorf("ls-remote ran: %v", statErr)
@@ -445,9 +449,9 @@ func fetchWithToken(t *testing.T, ctx context.Context, r *Repo, token Token) err
 func wantNextFetchAsks(t *testing.T, r *Repo, want bool) {
 	t.Helper()
 	asked := false
-	_, err := r.Mirror(func(context.Context, string) (string, error) {
+	_, err := r.Mirror(func(context.Context, string) (relay.Login, error) {
 		asked = true
-		return "", errors.New("no token")
+		return relay.Login{}, errors.New("no token")
 	}).Fetch(context.Background())
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("next fetch: error = %v, want ErrUnreachable", err)
@@ -462,7 +466,7 @@ func TestTokenSourceThatCannotReachTheUpstreamRecordsAnOutage(t *testing.T) {
 	r := newRepo(t)
 	failure := fmt.Errorf("GitHub's API: %w", relay.ErrUnreachable)
 
-	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (string, error) { return "", failure })
+	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (relay.Login, error) { return relay.Login{}, failure })
 
 	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, failure) {
 		t.Errorf("error = %v, want ErrUnreachable and the token's", err)
@@ -472,12 +476,12 @@ func TestTokenSourceThatCannotReachTheUpstreamRecordsAnOutage(t *testing.T) {
 
 // untilEnded is a token source that answers only once its context ends, and
 // gives up on a fetch that sets no limit.
-func untilEnded(ctx context.Context, _ string) (string, error) {
+func untilEnded(ctx context.Context, _ string) (relay.Login, error) {
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return relay.Login{}, ctx.Err()
 	case <-time.After(5 * time.Second):
-		return "", errors.New("the token source was given no limit")
+		return relay.Login{}, errors.New("the token source was given no limit")
 	}
 }
 
@@ -487,7 +491,7 @@ func TestTokenThatUsesUpTheFetchsTimeRecordsAnOutage(t *testing.T) {
 	asked := make(chan struct{})
 	r.withTimeout = relaytest.ClockFrom(asked)
 
-	err := fetchWithToken(t, context.Background(), r, func(limit context.Context, url string) (string, error) {
+	err := fetchWithToken(t, context.Background(), r, func(limit context.Context, url string) (relay.Login, error) {
 		close(asked)
 		return untilEnded(limit, url)
 	})
@@ -504,7 +508,7 @@ func TestCallerCancellingDuringTheTokenRecordsNoOutage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	err := fetchWithToken(t, ctx, r, func(limit context.Context, url string) (string, error) {
+	err := fetchWithToken(t, ctx, r, func(limit context.Context, url string) (relay.Login, error) {
 		cancel()
 		return untilEnded(limit, url)
 	})
@@ -521,7 +525,7 @@ func TestOtherTokenErrorRecordsNoOutage(t *testing.T) {
 	r := newRepo(t)
 	failure := errors.New("no token today")
 
-	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (string, error) { return "", failure })
+	err := fetchWithToken(t, context.Background(), r, func(context.Context, string) (relay.Login, error) { return relay.Login{}, failure })
 
 	if !errors.Is(err, relay.ErrUnreachable) || !errors.Is(err, failure) {
 		t.Errorf("error = %v, want ErrUnreachable and the token's", err)
@@ -551,14 +555,14 @@ func TestCallersDeadlineRunningOutRecordsAnOutage(t *testing.T) {
 	relaytest.Since(t, listing)
 }
 
-func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {
+func TestALoginIsOfferedToItsHostOnly(t *testing.T) {
 	r := newRepo(t)
 	global := filepath.Join(t.TempDir(), "gitconfig")
 	relaytest.Git(t, "", "config", "--file", global, "credential.helper", "!echo password=ambient")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	fill := func(t *testing.T, protocol, host string) string {
+	fill := func(login relay.Login, protocol, host string) string {
 		t.Helper()
-		call := r.authenticated(context.Background(), "s3cret", "credential", "fill")
+		call := r.authenticated(context.Background(), login, "credential", "fill")
 		call.cmd.Stdin = strings.NewReader("protocol=" + protocol + "\nhost=" + host + "\n\n")
 		// Git fails when no helper answers and it may not prompt.
 		out, _ := call.run()
@@ -566,7 +570,7 @@ func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {
 	}
 
 	for _, host := range []string{"github.com", "GitHub.com"} {
-		out := fill(t, "https", host)
+		out := fill(githubLogin, "https", host)
 		if !strings.Contains(out, "username=x-access-token\n") || !strings.Contains(out, "password=s3cret\n") {
 			t.Errorf("https://%s got %q", host, out)
 		}
@@ -574,8 +578,16 @@ func TestCredentialHelperAnswersGitHubOnly(t *testing.T) {
 	for _, other := range [][2]string{
 		{"https", "example.com"}, {"https", "github.com.evil.test"}, {"http", "github.com"},
 	} {
-		if out := fill(t, other[0], other[1]); strings.Contains(out, "s3cret") || strings.Contains(out, "ambient") {
+		if out := fill(githubLogin, other[0], other[1]); strings.Contains(out, "s3cret") || strings.Contains(out, "ambient") {
 			t.Errorf("%s://%s got %q", other[0], other[1], out)
 		}
+	}
+
+	elsewhere := relay.Login{Host: "git.example.test", User: "bot", Token: "s3cret"}
+	if out := fill(elsewhere, "https", "git.example.test"); !strings.Contains(out, "username=bot\npassword=s3cret\n") {
+		t.Errorf("https://git.example.test got %q", out)
+	}
+	if out := fill(elsewhere, "https", "github.com"); strings.Contains(out, "s3cret") {
+		t.Errorf("github.com got the login of another host: %q", out)
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 // More than the socket buffers hold, so that writing it waits for the reader.
@@ -16,8 +18,8 @@ const unreadLength = 8 << 20
 // once the daemon has begun to answer.
 func askAndStopReading(t *testing.T, s *Server) (*daemon, net.Conn) {
 	t.Helper()
-	s.ReadToken = func(context.Context, string) (string, error) {
-		return strings.Repeat("t", unreadLength), nil
+	s.ReadLogin = func(context.Context, string) (relay.Login, error) {
+		return relay.Login{Token: strings.Repeat("t", unreadLength)}, nil
 	}
 	d := start(t, s, shortSocket(t))
 	connection, err := net.Dial("unix", d.client.Socket)
@@ -26,7 +28,7 @@ func askAndStopReading(t *testing.T, s *Server) (*daemon, net.Conn) {
 	}
 	// Registered after the daemon's, so it runs first and frees a stuck write.
 	t.Cleanup(func() { connection.Close() })
-	io.WriteString(connection, "POST /read-token HTTP/1.1\r\nHost: publisher\r\nContent-Length: 2\r\n\r\n{}")
+	io.WriteString(connection, "POST /read-login HTTP/1.1\r\nHost: publisher\r\nContent-Length: 2\r\n\r\n{}")
 	connection.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if _, err := io.ReadFull(connection, make([]byte, len("HTTP/1.1 200"))); err != nil {
 		t.Fatal(err)

@@ -315,7 +315,7 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.Repo
 	}
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
-	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadToken))
+	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadLogin))
 	if err := errors.Join(err, lock.Unlock()); err != nil {
 		lock.Close()
 		return nil, err

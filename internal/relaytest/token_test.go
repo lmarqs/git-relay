@@ -70,7 +70,7 @@ func TestPublishWithoutAnAppToken(t *testing.T) {
 			}
 			app.API = c.api
 
-			got, err := publishWith(t, withholding(t, app.PushToken))
+			got, err := publishWith(t, withholding(t, app.PushLogin))
 
 			if got != c.want {
 				t.Errorf("outcome = %+v, want %+v", got, c.want)
@@ -82,21 +82,21 @@ func TestPublishWithoutAnAppToken(t *testing.T) {
 	}
 }
 
-// withholding is token, except that it gives none out: with one, or with none
+// withholding is logIn, except that it gives none out: with one, or with none
 // and no error, the daemon would push to github.com itself.
-func withholding(t *testing.T, token publisher.Token) publisher.Token {
-	return func(ctx context.Context, url string) (string, error) {
-		if _, err := token(ctx, url); err != nil {
-			return "", err
+func withholding(t *testing.T, logIn publisher.LogIn) publisher.LogIn {
+	return func(ctx context.Context, url string) (relay.Login, error) {
+		if _, err := logIn(ctx, url); err != nil {
+			return relay.Login{}, err
 		}
 		t.Error("the App answered with no error")
-		return "", errors.New("the test lets no push out")
+		return relay.Login{}, errors.New("the test lets no push out")
 	}
 }
 
-// publishWith asks a daemon that mints with token to publish a branch of a
+// publishWith asks a daemon that logs in with logIn to publish a branch of a
 // repository of its own to github.com.
-func publishWith(t *testing.T, token publisher.Token) (relay.Outcome, error) {
+func publishWith(t *testing.T, logIn publisher.LogIn) (relay.Outcome, error) {
 	t.Helper()
 	// Not t.TempDir: a Unix socket's path may hold little more than 100 bytes.
 	dir, err := os.MkdirTemp("", "gr")
@@ -114,7 +114,7 @@ func publishWith(t *testing.T, token publisher.Token) (relay.Outcome, error) {
 		t.Fatal(err)
 	}
 
-	daemon := &publisher.Server{Root: root, State: filepath.Join(dir, "state"), PushToken: token}
+	daemon := &publisher.Server{Root: root, State: filepath.Join(dir, "state"), PushLogin: logIn}
 	socket := filepath.Join(dir, "p.sock")
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)

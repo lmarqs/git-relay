@@ -23,7 +23,7 @@ func TestRejectsAnOversizedHeader(t *testing.T) {
 	}
 	defer connection.Close()
 	connection.SetDeadline(time.Now().Add(5 * time.Second))
-	fmt.Fprintf(connection, "POST /read-token HTTP/1.1\r\nHost: publisher\r\nX-Padding: %s\r\nContent-Length: 2\r\n\r\n{}",
+	fmt.Fprintf(connection, "POST /read-login HTTP/1.1\r\nHost: publisher\r\nX-Padding: %s\r\nContent-Length: 2\r\n\r\n{}",
 		strings.Repeat("x", 16<<10))
 
 	status, err := bufio.NewReader(connection).ReadString('\n')
@@ -31,9 +31,9 @@ func TestRejectsAnOversizedHeader(t *testing.T) {
 	if !strings.Contains(status, " 431 ") {
 		t.Errorf("answer = %q, %v, want the header refused", status, err)
 	}
-	token, err := d.client.ReadToken(context.Background(), "https://github.com/o/r.git")
-	if err != nil || token != "fake-read-token" {
-		t.Errorf("the next request: ReadToken = %q, %v", token, err)
+	login, err := d.client.ReadLogin(context.Background(), "https://github.com/o/r.git")
+	if err != nil || login.Token != "fake-read-token" {
+		t.Errorf("the next request: ReadLogin = %+v, %v", login, err)
 	}
 }
 
@@ -83,7 +83,9 @@ func publishLargest(t *testing.T, filler string) (relay.Outcome, error) {
 	t.Helper()
 	f := newFixture(t)
 	s := f.server()
-	s.PushToken = func(context.Context, string) (string, error) { return "", tokenError{reachedToken, relay.ErrRefused} }
+	s.PushLogin = func(context.Context, string) (relay.Login, error) {
+		return relay.Login{}, tokenError{reachedToken, relay.ErrRefused}
+	}
 	d := start(t, s, shortSocket(t))
 	base := f.shared("base")
 	pubs := largestPush(base, f.quarantined("tip", base))

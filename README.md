@@ -73,9 +73,10 @@ Run these on the server as the `git` user. `OWNER/REPO` is a repository under th
 | `git-relay policy OWNER/REPO [--add REF]... [--remove REF]...` | Changes which `refs/dolt/` refs a push may publish |
 | `git-relay policy OWNER/REPO [--protect PATH]... [--unprotect PATH]...` | Changes which files and directories a push may not change |
 
-When `switch on` finds branches, tags or Dolt refs that GitHub lacks, it keeps them under `refs/legacy/` and lists them.
-Push a branch you still need under a name GitHub does not have. Tags cannot be pushed to a repository that mirrors
-GitHub.
+`switch on` refuses a repository whose `remote.github.url` is not an `https://github.com/OWNER/REPO` address, because
+git-relay could not push there. When it finds branches, tags or Dolt refs that GitHub lacks, it keeps them under
+`refs/legacy/` and lists them. Push a branch you still need under a name GitHub does not have. Tags cannot be pushed to
+a repository that mirrors GitHub.
 
 ## Configure
 

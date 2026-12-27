@@ -50,27 +50,30 @@ func allUTF8(s Session, pubs []relay.Publication) bool {
 	return !slices.ContainsFunc(names, func(name string) bool { return !utf8.ValidString(name) })
 }
 
-// ReadToken returns a token that reads the repository at url, or "" when url
-// gets none. The error matches relay.ErrUnreachable only when the daemon
-// answered that GitHub could not be reached.
-func (c Client) ReadToken(ctx context.Context, url string) (string, error) {
+// ReadLogin returns the login that reads the repository at url, one without a
+// token when url gets none. The error matches relay.ErrUnreachable only when the
+// daemon answered that the upstream could not be reached.
+func (c Client) ReadLogin(ctx context.Context, url string) (relay.Login, error) {
 	if !utf8.ValidString(url) {
-		return "", errors.New("the upstream URL is not valid UTF-8")
+		return relay.Login{}, errors.New("the upstream URL is not valid UTF-8")
 	}
-	var reply tokenReply
-	err := c.call(ctx, readTokenPath, tokenRequest{URL: url}, &reply)
+	var login relay.Login
+	err := c.call(ctx, readLoginPath, tokenRequest{URL: url}, &login)
 	if err == nil {
-		return reply.Token, nil
+		return login, nil
 	}
-	// A caller that gave up has learned nothing about GitHub.
+	// A caller that gave up has learned nothing about the upstream.
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("publisher daemon: %w", ctx.Err())
+		return relay.Login{}, fmt.Errorf("publisher daemon: %w", ctx.Err())
 	}
 	var answer answerError
-	if errors.As(err, &answer) && answer.status == http.StatusGatewayTimeout {
-		return "", fmt.Errorf("%w: %w", err, relay.ErrUnreachable)
+	if errors.As(err, &answer) && answer.status == http.StatusNotFound {
+		return relay.Login{}, errors.New("publisher daemon: it is older than this git-relay; restart it")
 	}
-	return "", err
+	if answer.status == http.StatusGatewayTimeout {
+		return relay.Login{}, fmt.Errorf("%w: %w", err, relay.ErrUnreachable)
+	}
+	return relay.Login{}, err
 }
 
 // answerError is an answer of the daemon other than 200.

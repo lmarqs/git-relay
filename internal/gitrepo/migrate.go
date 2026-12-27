@@ -58,13 +58,14 @@ type Kept struct {
 	before      bool // Legacy held it already
 }
 
-// SwitchOn hands the repository to git-relay. Where it has an upstream, it keeps
-// under refs/legacy, and returns, what a refresh or SwitchOff would delete and
-// the upstream lacks. On a switched repository it does so again, for what an older
-// server has put there since, and returns what it has copied now. It hands nothing
-// over when the upstream cannot be read. It takes the repository's lock; its
-// caller holds the settings lock.
-func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
+// SwitchOn hands the repository to git-relay. Where it has an upstream, it
+// keeps under refs/legacy, and returns, what a refresh or SwitchOff would
+// delete and the upstream lacks. On a switched repository it does so again, for
+// what an older server has put there since, and returns what it has copied now.
+// It hands nothing over when the upstream cannot be read, or is a host that
+// git-relay has no login for. It takes the repository's lock; its caller holds
+// the settings lock.
+func (r *Repo) SwitchOn(ctx context.Context, logIn LogIn) ([]Kept, error) {
 	lock, err := r.Lock(ctx)
 	if err != nil {
 		return nil, err
@@ -92,11 +93,14 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	}
 	var kept []Kept
 	if url != "" {
+		if err := r.checkLogin(ctx, url, logIn); err != nil {
+			return nil, err
+		}
 		keep := r.keepBeforeMirroring
 		if switched {
 			keep = r.keepAgain
 		}
-		if kept, err = keep(ctx, t); err != nil {
+		if kept, err = keep(ctx, logIn); err != nil {
 			return nil, err
 		}
 	}
@@ -106,13 +110,33 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	return kept, r.config(ctx, "--replace-all", relayedKey, "true")
 }
 
-func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error) {
+// checkLogin refuses an upstream that no push could reach. Its error does not
+// quote url, which may hold a password.
+func (r *Repo) checkLogin(caller context.Context, url string, logIn LogIn) error {
+	// Only tests have an upstream on the server itself.
+	if filepath.IsAbs(url) || strings.HasPrefix(url, "file://") {
+		return nil
+	}
+	// The caller holds the settings lock, which every request on the server needs.
+	ctx, cancel := r.withTimeout(caller, r.fetchTimeout)
+	defer cancel()
+	login, err := loginFor(ctx, url, logIn)
+	if err != nil {
+		return err
+	}
+	if login.Host == "" {
+		return errors.New("git-relay has no login for the address in remote.github.url, so it could not push there")
+	}
+	return nil
+}
+
+func (r *Repo) keepBeforeMirroring(ctx context.Context, logIn LogIn) ([]Kept, error) {
 	// Before the first fetch, which takes these names for its own records.
 	taken, err := r.keep(ctx, func(string, string) bool { return false }, relayPrefix)
 	if err != nil {
 		return nil, err
 	}
-	upstream, err := r.Mirror(t).Fetch(ctx)
+	upstream, err := r.Mirror(logIn).Fetch(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -124,12 +148,12 @@ func (r *Repo) keepBeforeMirroring(ctx context.Context, t Token) ([]Kept, error)
 // keepAgain keeps what a switched repository holds that the upstream neither has
 // now nor had when git-relay last fetched it, and that the Bash publisher did not
 // push, then refreshes, so that the refs and that record agree the next time.
-func (r *Repo) keepAgain(ctx context.Context, t Token) ([]Kept, error) {
+func (r *Repo) keepAgain(ctx context.Context, logIn LogIn) ([]Kept, error) {
 	mirrored, err := r.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	upstream, err := r.Mirror(t).Fetch(ctx)
+	upstream, err := r.Mirror(logIn).Fetch(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +243,7 @@ func free(refs map[string]refValue, target string) bool {
 // nothing when it cannot be read. It keeps refs/legacy. The publisher's next run
 // pushes what it finds queued, which the upstream has already, and writes the
 // receipts. It takes the repository's lock; its caller holds the settings lock.
-func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
+func (r *Repo) SwitchOff(ctx context.Context, logIn LogIn) error {
 	lock, err := r.Lock(ctx)
 	if err != nil {
 		return err
@@ -235,7 +259,7 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 		return err
 	}
 	if url != "" {
-		if err := r.handBack(ctx, t); err != nil {
+		if err := r.handBack(ctx, logIn); err != nil {
 			return err
 		}
 	}
@@ -246,8 +270,8 @@ func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
 // handBack refreshes a last time, records for the Bash scripts what the upstream
 // holds, and removes git-relay's own records and what the Bash server had still
 // to publish of its Dolt and tag refs.
-func (r *Repo) handBack(ctx context.Context, t Token) error {
-	if _, err := relay.Refresh(ctx, r.Mirror(t)); err != nil {
+func (r *Repo) handBack(ctx context.Context, logIn LogIn) error {
+	if _, err := relay.Refresh(ctx, r.Mirror(logIn)); err != nil {
 		return err
 	}
 	s, err := r.Snapshot(ctx)

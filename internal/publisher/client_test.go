@@ -59,10 +59,10 @@ func TestClientSendsNothingThatJSONWouldChange(t *testing.T) {
 		})
 	}
 	t.Run("the URL of a token", func(t *testing.T) {
-		token, err := client.ReadToken(context.Background(), session.URL+bad)
+		login, err := client.ReadLogin(context.Background(), session.URL+bad)
 
-		if err == nil || token != "" {
-			t.Errorf("ReadToken = %q, %v, want an error", token, err)
+		if err == nil || login != (relay.Login{}) {
+			t.Errorf("ReadLogin = %q, %v, want an error", login, err)
 		}
 	})
 

@@ -1,5 +1,5 @@
 // Package publisher pushes what the git user publishes, as the only user that
-// holds the GitHub write credential.
+// holds the upstream's write credential.
 package publisher
 
 import (
@@ -21,13 +21,13 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// Token mints a GitHub token for url, "" when url gets none. It serves both
-// Server.PushToken and Server.ReadToken, which take its errors differently. For
-// a push, one that matches relay.ErrNotAsked leaves no Outcome, one that matches
-// relay.ErrRefused refuses the push, and any other means that GitHub could not be
-// reached. For a read, only one that matches relay.ErrUnreachable means that, as
-// for gitrepo.Token.
-type Token func(ctx context.Context, url string) (string, error)
+// LogIn returns the login for url, one without a token when url gets none. It
+// serves both Server.PushLogin and Server.ReadLogin, which take its errors
+// differently. For a push, one that matches relay.ErrNotAsked leaves no
+// Outcome, one that matches relay.ErrRefused refuses the push, and any other
+// means that the upstream could not be reached. For a read, only one that
+// matches relay.ErrUnreachable means that, as for gitrepo.LogIn.
+type LogIn func(ctx context.Context, url string) (relay.Login, error)
 
 // Session is what one push of the git user comes with.
 type Session struct{ Repo, URL, Quarantine string }
@@ -47,12 +47,12 @@ var refspecs = []string{"refs/heads/agents/*:refs/heads/agents/*", "refs/dolt/*:
 
 // The shell reads the token from the environment when git runs the helper, so
 // the token never appears in an argument list.
-const credentialHelper = `credential.https://github.com.helper=!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$GIT_RELAY_TOKEN"; fi; }; f`
+const credentialHelper = `!f() { if [ "$1" = get ]; then echo "password=$GIT_RELAY_TOKEN"; fi; }; f`
 
 type pusher struct {
 	root      string // git root: the session's paths lie inside it
 	scratch   string // the daemon's own directory, where each push's repository is made
-	token     Token
+	logIn     LogIn
 	protocols string   // the setting publisher.protocols
 	extraEnv  []string // added to git's environment; only tests set it
 	gitPath   string   // "" is git from PATH; only tests set it
@@ -96,7 +96,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	if err := readable(ctx, p.gitPath, env, pubs); err != nil {
 		return relay.Outcome{}, err
 	}
-	token, err := p.token(ctx, s.URL)
+	login, err := p.logIn(ctx, s.URL)
 	if err != nil {
 		if errors.Is(err, relay.ErrNotAsked) {
 			return relay.Outcome{}, err
@@ -107,9 +107,9 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	if p.protocols == "https:file" {
 		protocols = p.protocols
 	}
-	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+token)
+	env = append(env, "GIT_ALLOW_PROTOCOL="+protocols, "GIT_RELAY_TOKEN="+login.Token)
 	u := upload{
-		gitPath: p.gitPath, url: s.URL, env: append(env, p.extraEnv...), token: token, pubs: pubs, views: views,
+		gitPath: p.gitPath, url: s.URL, env: append(env, p.extraEnv...), login: login, pubs: pubs, views: views,
 	}
 	return u.push(ctx)
 }
@@ -279,16 +279,17 @@ type upload struct {
 	gitPath string
 	url     string
 	env     []string
-	token   string
+	login   relay.Login
 	pubs    []relay.Publication
 	views   []string // names of the directories that show git the pushed objects
 }
 
-// git runs git against the upstream, with the token on offer to github.com only.
+// git runs git against the upstream, with the login on offer to its own host only.
 func (u upload) git(ctx context.Context, args ...string) (stdout, stderr string, err error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper="}
-	if u.token != "" {
-		config = append(config, "-c", credentialHelper)
+	if u.login.Token != "" {
+		at := "credential.https://" + u.login.Host
+		config = append(config, "-c", at+".username="+u.login.User, "-c", at+".helper="+credentialHelper)
 	}
 	return runGit(ctx, u.gitPath, u.env, append(config, args...)...)
 }
@@ -441,8 +442,8 @@ func (u upload) detail(stderr, stdout string, upstreamOnly bool) string {
 		return ok
 	})
 	text := strings.Join(kept, "; ")
-	if u.token != "" {
-		text = strings.ReplaceAll(text, u.token, "***")
+	if u.login.Token != "" {
+		text = strings.ReplaceAll(text, u.login.Token, "***")
 	}
 	return text
 }

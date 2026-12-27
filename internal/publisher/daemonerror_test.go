@@ -61,13 +61,13 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 				s.Limit = relaytest.ClockFrom(relaytest.Appears(t, hung))
 			}
 			var asked atomic.Int32
-			s.PushToken = func(context.Context, string) (string, error) {
+			s.PushLogin = func(context.Context, string) (relay.Login, error) {
 				asked.Add(1)
 				if c.asked > 0 {
 					unusable := tokenError{"the App key is not an RSA private key", relay.ErrNotAsked}
-					return "", fmt.Errorf("token: %w", unusable)
+					return relay.Login{}, fmt.Errorf("token: %w", unusable)
 				}
-				return "", nil
+				return relay.Login{}, nil
 			}
 			d := start(t, s, shortSocket(t))
 			pubs := c.arrange(f, s)
