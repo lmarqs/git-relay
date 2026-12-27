@@ -1,0 +1,95 @@
+# git-relay
+
+A Git server that vets pushes from untrusted agents and writes them through to GitHub.
+
+Coding agents push to git-relay over SSH and never hold a GitHub credential. git-relay checks each push and sends it to
+GitHub before accepting it, so a push that succeeds is already on GitHub. Fetches are refreshed from GitHub first. A
+repository can also live on git-relay alone, with no copy on GitHub.
+
+This page is for whoever runs the server. It assumes you know Git, SSH and systemd.
+
+## What a push may do
+
+Each SSH key names its actor: `worker-*` for an agent, `user-*` for a person. In a repository that mirrors GitHub, both
+follow the same rules:
+
+| Push | Result |
+| --- | --- |
+| A branch GitHub does not have | Created or fast-forwarded. GitHub gets it as `agents/<branch>` |
+| A branch GitHub has, `main` included | Refused |
+| A `refs/dolt/*` ref | Published when the repository's policy allows it, refused otherwise |
+| A tag, a deletion or a rewrite of a branch's pushed commits | Refused |
+
+A push is also refused when its new commits:
+
+- change anything in `.github/`, other than by merging what GitHub already has;
+- hold a secret that gitleaks finds;
+- add a file over 5 MiB, or 100 MiB on a Dolt ref, that no branch on GitHub has yet;
+- merge more than two parents.
+
+When GitHub cannot be reached, fetches and pushes are refused: git-relay serves no stale copy.
+
+In a repository without an upstream, a `user-*` key pushes anything. A `worker-*` key pushes vetted branches other than
+the default one, and nothing goes to GitHub.
+
+## How it works
+
+One binary plays three parts:
+
+| Part | Started by | Runs as |
+| --- | --- | --- |
+| `git-relay serve`, linked as `git-serve` | sshd, for each connection | `git` |
+| `git-relay pre-receive`, linked as `pre-receive` | Git, for each push | `git` |
+| `git-relay publisher` | systemd | `git-relay` |
+
+The publisher alone holds the credential for GitHub, and pushes for the hook, which reaches it over a Unix socket. The
+`git` user, which handles what agents send, cannot read the credential.
+
+## Build
+
+With [mise](https://mise.jdx.dev), which installs the Go version this repository pins:
+
+```sh
+mise run build --os linux --arch amd64   # writes dist/git-relay
+```
+
+The server also needs Git, OpenSSH and [gitleaks](https://github.com/gitleaks/gitleaks). Without gitleaks, every push
+that has to be vetted is refused.
+
+The publisher runs from [its systemd unit](systemd/git-relay-publisher.service), which names the
+user, the group and the files it expects. [What a server needs](docs/architecture.md#what-a-server-needs) has the rest.
+
+## Operate
+
+Run these on the server as the `git` user. `OWNER/REPO` is a repository under the Git root.
+
+| Command | What it does |
+| --- | --- |
+| `git-relay switch OWNER/REPO on` | Serves the repository with git-relay |
+| `git-relay switch OWNER/REPO off` | Hands it back to the older server, written in Bash, that git-relay replaces |
+| `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's, or with the last fetch, warning on stderr, when GitHub cannot be reached |
+| `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all, which also runs the older server's sync and fails without it |
+| `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Changes which `refs/dolt/` refs a push may publish |
+
+When `switch on` finds branches, tags or Dolt refs that GitHub lacks, it keeps them under `refs/legacy/` and lists them.
+Push a branch you still need under a name GitHub does not have. Tags cannot be pushed through git-relay.
+
+## Configure
+
+git-relay reads environment variables. [The architecture page](docs/architecture.md#settings-come-from-the-environment)
+lists them with the defaults a server uses.
+
+The credential is a GitHub App: the publisher takes its ID from `GIT_RELAY_APP_ID` and its private key from standard
+input. For each push, it gets a token that writes to that one repository. Without an App, it cannot push to GitHub.
+
+## Develop
+
+`.worktrees/setup` installs the tools and creates `.env.yaml`, which points git-relay at `.data/` in the checkout. Then
+build it and start the publisher:
+
+```sh
+mise run build
+mise x -- dist/git-relay publisher < /dev/null
+```
+
+[AGENTS.md](AGENTS.md) has the commands, terms and rules, for people and agents.

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Release what the commits on main call for (CI only)"
+set -euo pipefail
+
+if [[ "${CI:-}" != true ]]; then
+  echo "release: only CI releases, on a push to main" >&2
+  exit 1
+fi
+
+pnpm exec semantic-release
+
+# Looked up in Git, because an earlier run may have made the tag and then failed.
+git fetch --tags --force
+tag="$(git tag --points-at HEAD --list 'v*')"
+if [[ -z "$tag" ]]; then
+  echo "release: these commits need no release"
+  exit
+fi
+
+# A late rerun may finish an older release than the latest.
+newest="$(git tag --list 'v*' --sort=-version:refname | sed -n 1p)"
+MAKE_LATEST="$([[ "$tag" == "$newest" ]] && echo true || echo false)" goreleaser release --clean

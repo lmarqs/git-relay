@@ -235,12 +235,12 @@ lmarqs/worker, which installs its server with them.
 
 ```sh
 mise install
-mise run check                    # gofmt, go vet, go test
+mise run check                    # cook check, gofmt, go vet, go test
 mise run test:beads               # bd sync against a relay; needs bd 1.4.0 installed with mise
-mise x -- go build -o ./bin/git-relay ./cmd/git-relay
+mise run build                    # writes dist/git-relay
 ```
 
-`mise install` provides Go, jq and uutils coreutils. The tests also take from the system `bash`, `git` with
+`mise install` provides Go, gitleaks, jq, uutils coreutils and the release tools. The tests also take from the system `bash`, `git` with
 `git-shell` and `openssl`; on Linux `flock`, `timeout`, `sha256sum` and `sha1sum`; on macOS
 [`tests/bin`](../tests/bin) stands in for the first three of those, not for `sha1sum`, and needs `perl`. The tests
 open Unix sockets, which some command sandboxes refuse.

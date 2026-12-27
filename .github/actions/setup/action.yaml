@@ -1,0 +1,30 @@
+name: setup
+description: Restore the caches and run .worktrees/setup, as a person does on a new clone.
+
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@v5
+
+    - name: Cache the Go build
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/go-build
+        key: ${{ runner.os }}-go-build-${{ github.job }}-${{ hashFiles('go.mod', '**/*.go') }}
+        restore-keys: ${{ runner.os }}-go-build-${{ github.job }}-
+
+    - name: Get the pnpm store directory
+      id: pnpm-store
+      shell: bash
+      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+    - name: Cache the pnpm store
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: ${{ runner.os }}-pnpm-store-
+
+    - name: Run .worktrees/setup
+      shell: bash
+      run: .worktrees/setup

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Pack what a release would hold into dist/, and on Linux run the packed binary"
+set -euo pipefail
+
+goreleaser check
+goreleaser release --snapshot --clean
+
+for binary in dist/git-relay_linux_*/git-relay; do
+  if [[ "$(go version -m "$binary")" != *CGO_ENABLED=0* ]]; then
+    echo "pack: $binary was built with cgo, so it needs the C library of the machine that built it" >&2
+    exit 1
+  fi
+done
+
+if [[ "$(uname -s)" != Linux ]]; then
+  echo "pack: the binaries are for Linux, so they were not run here"
+  exit
+fi
+
+case "$(uname -m)" in
+  x86_64) arch=amd64 ;;
+  aarch64) arch=arm64 ;;
+  *) echo "pack: no release is built for $(uname -m)" >&2; exit 1 ;;
+esac
+
+dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+tar -xzf dist/*_linux_"$arch".tar.gz -C "$dir"
+
+# Without arguments git-relay prints its usage and exits 2.
+rc=0
+out="$("$dir/git-relay" 2>&1)" || rc=$?
+if [[ "$rc" != 2 || "$out" != "usage: git-relay "* ]]; then
+  printf 'pack: the packed git-relay exited %s and printed:\n%s\n' "$rc" "$out" >&2
+  exit 1
+fi

@@ -1,0 +1,31 @@
+name: Main
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# On main, runs wait for each other from the start, and only the newest waits: were the release alone to queue, an older
+# commit that finished its tests later could take the newest one's place.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yaml
+
+  test:
+    needs: build
+    uses: ./.github/workflows/test.yaml
+
+  release:
+    needs: test
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/release.yaml
+    permissions:
+      contents: write

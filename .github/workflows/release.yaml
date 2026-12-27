@@ -1,0 +1,20 @@
+name: Release
+
+on:
+  workflow_call:
+
+jobs:
+  main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup
+
+      - name: Release
+        run: mise run release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

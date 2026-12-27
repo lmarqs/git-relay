@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stops and deletes what the worktree it runs in keeps outside Git, before `git worktree remove`. It runs from the
+# worktree's root, by hand or from a runner or hook configured with it, which keeps the worktree when it exits
+# non-zero. Add the steps that undo what setup and use started: containers, databases, caches.
+set -eu
+
+# Git ignores .data/, so it would remove these with the worktree and say nothing.
+for repo in .data/git/*/*.git; do
+  [ -d "$repo" ] || continue
+  echo "teardown: $repo would be lost with this worktree; move or delete it first" >&2
+  exit 1
+done

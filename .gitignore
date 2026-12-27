@@ -1,4 +1,15 @@
 /bin/
+/dist/
+/node_modules/
+/.data/
+/.env.yaml*
 # GitHub App private keys belong only on the server.
 *.pem
 .superpowers/
+# cook:begin io.github.lmarqs.cookbook:git#worktrees/worktrees
+# io.github.lmarqs.cookbook:git#worktrees --instructions=AGENTS.md
+/.worktrees/*
+!/.worktrees/README.md
+!/.worktrees/setup
+!/.worktrees/teardown
+# cook:end io.github.lmarqs.cookbook:git#worktrees/worktrees

@@ -1,0 +1,7 @@
+{
+  "name": "git-relay",
+  "private": true,
+  "devDependencies": {
+    "semantic-release": "26.0.3"
+  }
+}
