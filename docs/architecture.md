@@ -9,7 +9,7 @@ vets what they push and, for a repository on GitHub, accepts a push only once Gi
 git-relay is `agents/fix` on GitHub. The server holds the key of a GitHub App. Before you give it one, read
 [what the key is and is not protected from](decisions/only-the-publisher-daemon-holds-the-app-key.md).
 
-git-relay is young, private for now and used by one server. It can run beside the older Bash server of lmarqs/worker,
+git-relay is young and used by one server. It can run beside the older Bash server of lmarqs/worker,
 taking repositories over from it one at a time:
 
 - A repository is git-relay's once `git-relay switch OWNER/REPO on` has run.
