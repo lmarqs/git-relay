@@ -121,7 +121,8 @@ of a Dolt ref also leaves out what that ref already holds upstream. In those com
   policy` sets these for each repository; until it does, `.github` is the only one;
 - merged into the upstream's default branch, the pushed branch changes no protected path either. This finds an edit to
   a file at its old path that the default branch has since moved into `.github/`. What the merge takes from the
-  upstream's own branches does not count. A Dolt ref, and a branch that shares no history with the default one, are not
+  upstream's own branches does not count, though a branch that merges several of them can still be refused when Git
+  merges them differently in another order. A Dolt ref, and a branch that shares no history with the default one, are not
   checked. The default branch is the one of the last fetch: when a file moves after the push, nothing checks the pushed
   branch again until its next push;
 - no blob that Git's object walk lists as new is over 5 MiB, or 100 MiB on a Dolt ref, so a new path that reuses a

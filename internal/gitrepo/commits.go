@@ -186,7 +186,8 @@ func (c commits) changed(ctx context.Context, from, to string) ([]string, error)
 	return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
 }
 
-// upstreamBases returns the upstream's commits that m.New builds on.
+// upstreamBases returns the upstream's commits that m.New builds on, without those
+// that m.Into has already.
 func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, error) {
 	list := c.repo.command(ctx, "rev-list", "--boundary", "--stdin")
 	list.cmd.Stdin = strings.NewReader(m.New + "\n^" + strings.Join(m.Upstream, "\n^") + "\n")
@@ -194,16 +195,22 @@ func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	if out == "" {
-		return []string{m.New}, nil
+	bases := []string{m.New}
+	if out != "" {
+		bases = slices.DeleteFunc(strings.Fields(out), func(line string) bool { return line[0] != '-' })
 	}
-	var bases []string
-	for _, line := range strings.Fields(out) {
-		if base, boundary := strings.CutPrefix(line, "-"); boundary {
-			bases = append(bases, base)
+	var missing []string
+	for _, base := range bases {
+		base = strings.TrimPrefix(base, "-")
+		has, err := c.IsAncestor(ctx, base, m.Into)
+		if err != nil {
+			return nil, err
+		}
+		if !has {
+			missing = append(missing, base)
 		}
 	}
-	return bases, nil
+	return missing, nil
 }
 
 func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {

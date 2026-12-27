@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -758,5 +759,29 @@ func TestMergeTouches(t *testing.T) {
 				t.Errorf("MergeTouches = %q, %v; want a change: %v", got, err, c.want)
 			}
 		})
+	}
+}
+
+func TestUpstreamBasesLeavesOutWhatTheDefaultBranchHas(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	develop := v.commit(t, map[string]string{"d": "1"})
+	v.checkout(t, v.base)
+	older := v.commit(t, map[string]string{"m": "1"})
+	main := v.commit(t, map[string]string{"m": "2"})
+	v.checkout(t, older)
+	v.commit(t, map[string]string{"f": "1"})
+	v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", develop)
+	tip := v.work.Git(t, "rev-parse", "HEAD")
+	v.publish(t, tip)
+
+	for _, c := range []struct {
+		pushed string
+		want   []string
+	}{{tip, []string{develop}}, {develop, []string{develop}}, {older, nil}} {
+		m := relay.Merge{New: c.pushed, Into: main, Upstream: []string{develop, main}}
+		if got, err := (commits{v.repo}).upstreamBases(context.Background(), m); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("upstreamBases of %s = %q, %v; want %q", c.pushed, got, err, c.want)
+		}
 	}
 }
