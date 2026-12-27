@@ -21,8 +21,8 @@ import (
 // publisher.Token): any other error fails this fetch and leaves no mark.
 type Token func(ctx context.Context, url string) (string, error)
 
-// The upstream's refs are kept apart from what the Bash server records about it,
-// which it must find as it left it.
+// The upstream's refs are kept apart from what the Bash server records about the
+// upstream, which it must find as it left it.
 const (
 	relayPrefix       = relay.MirrorPrefix
 	relayBranchPrefix = relayPrefix + "heads/"

@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	// ErrUnreachable marks a Mirror.Fetch that got no answer from the upstream.
+	// ErrUnreachable marks a Mirror.Fetch or a token that got no answer from the upstream.
 	ErrUnreachable = errors.New("cannot reach the upstream")
 	// ErrRefused marks a token that asking again cannot get.
 	ErrRefused = errors.New("no token can be had")
