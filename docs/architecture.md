@@ -175,7 +175,7 @@ own config:
 | `relay.gitShell` | `git-shell` | What `serve` hands a request to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Limit of a refresh's fetch |
 | `publisher.socket` | `/run/git-relay/publisher.sock` | The daemon's socket |
-| `publisher.state` | `/var/lib/git-relay` | The daemon's own directory. The unit creates the default one and lets the daemon write only there: for another under `/var/lib`, change `StateDirectory=` too; elsewhere, create it and add `ReadWritePaths=` |
+| `publisher.state` | `/var/lib/git-relay` | The daemon's own directory. The unit creates the default one and lets the daemon write only there: for another under `/var/lib`, change `StateDirectory=` too; elsewhere, create it, owned by `git-relay`, and add `ReadWritePaths=` |
 | `publisher.credentials.github.appId` | empty | The App's ID. Empty, with an empty key, means no App |
 | `publisher.pushTimeout` | `120s` | Limit of a publish, waiting included |
 | `publisher.protocols` | empty | `https:file` lets the daemon push to `file://`, for tests |

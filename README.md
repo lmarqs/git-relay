@@ -80,7 +80,7 @@ GitHub.
 ## Configure
 
 Every command reads `/etc/git-relay/config`, in the format of Git's own config, and fails without it. Set only what
-differs from the defaults:
+differs from the defaults, or `relay.root` if nothing does: a file that sets nothing is refused.
 
 ```ini
 [relay]
