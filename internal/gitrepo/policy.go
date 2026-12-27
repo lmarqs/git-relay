@@ -22,8 +22,7 @@ const (
 )
 
 // EditPolicy adds and removes publish patterns, all of them or none.
-func (r *Repo) EditPolicy(add, remove []string) error {
-	ctx := context.Background()
+func (r *Repo) EditPolicy(ctx context.Context, add, remove []string) error {
 	if err := r.checkPatterns(ctx, add, doltPatternPrefix); err != nil {
 		return err
 	}
@@ -32,14 +31,11 @@ func (r *Repo) EditPolicy(add, remove []string) error {
 		return err
 	}
 
-	lock, err := r.OpenLock()
+	lock, err := r.locked(ctx)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := Lock(lock, r.lockWait); err != nil {
-		return err
-	}
 	return r.rewritePolicy(ctx, add, remove)
 }
 

@@ -35,7 +35,7 @@ func editPolicy(ctx context.Context, s settings, name string, add, remove []stri
 
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
-		err = repo.EditPolicy(add, remove)
+		err = repo.EditPolicy(ctx, add, remove)
 	}
 	if err != nil {
 		say("git-relay policy: %s: %s", name, oneLine(err))

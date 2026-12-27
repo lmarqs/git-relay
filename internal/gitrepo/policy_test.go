@@ -25,7 +25,7 @@ func publishRefs(t *testing.T, r *Repo) []string {
 
 func editPolicy(t *testing.T, r *Repo, add, remove []string) {
 	t.Helper()
-	if err := r.EditPolicy(add, remove); err != nil {
+	if err := r.EditPolicy(context.Background(), add, remove); err != nil {
 		t.Fatalf("EditPolicy(%q, %q): %v", add, remove, err)
 	}
 }
@@ -72,7 +72,7 @@ func TestEditPolicy(t *testing.T) {
 	editPolicy(t, r, nil, []string{"refs/tags/v1"})
 	assertRefs("refs/dolt/")
 
-	err := r.EditPolicy([]string{"refs/dolt/a..b"}, nil)
+	err := r.EditPolicy(context.Background(), []string{"refs/dolt/a..b"}, nil)
 	if err == nil || err.Error() != "invalid ref pattern: refs/dolt/a..b" {
 		t.Errorf("EditPolicy of a..b = %v", err)
 	}
@@ -103,7 +103,7 @@ func TestEditPolicyIsAllOrNothing(t *testing.T) {
 		{[]string{"refs/dolt/"}, []string{"refs/tags/a..b"}, "invalid ref pattern: refs/tags/a..b"},
 	}
 	for _, c := range refused {
-		err := r.EditPolicy(c.add, c.remove)
+		err := r.EditPolicy(context.Background(), c.add, c.remove)
 		if err == nil || err.Error() != c.message {
 			t.Errorf("EditPolicy(%q, %q) = %v, want %q", c.add, c.remove, err, c.message)
 		}
@@ -122,7 +122,7 @@ func TestEditPolicyLeavesAMalformedPolicyAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.EditPolicy([]string{"refs/dolt/data"}, nil); err == nil {
+	if err := r.EditPolicy(context.Background(), []string{"refs/dolt/data"}, nil); err == nil {
 		t.Error("no error")
 	}
 	if after := readFile(t, policyPath(r)); after != malformed {
@@ -139,8 +139,30 @@ func TestEditPolicyWaitsForTheLock(t *testing.T) {
 	}
 	r.lockWait = 100 * time.Millisecond
 
-	if err := r.EditPolicy([]string{"refs/dolt/data"}, nil); !errors.Is(err, ErrLocked) {
+	if err := r.EditPolicy(context.Background(), []string{"refs/dolt/data"}, nil); !errors.Is(err, ErrLocked) {
 		t.Errorf("EditPolicy = %v, want ErrLocked", err)
+	}
+	if _, err := os.Stat(policyPath(r)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the policy was written: %v", err)
+	}
+}
+
+func TestEditPolicyStopsWaitingWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	if err := Lock(openLock(t, r), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	r.lockWait = 30 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	start := time.Now()
+	err := r.EditPolicy(ctx, []string{"refs/dolt/data"}, nil)
+
+	if waited := time.Since(start); !errors.Is(err, context.Canceled) || waited > 10*time.Second {
+		t.Errorf("EditPolicy = %v after %v, want context.Canceled", err, waited)
 	}
 	if _, err := os.Stat(policyPath(r)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the policy was written: %v", err)
@@ -187,7 +209,7 @@ func TestUnreadablePolicyIsAnError(t *testing.T) {
 	if got, err := r.doltPolicy(context.Background()); err == nil {
 		t.Errorf("doltPolicy = %q, want an error", got)
 	}
-	if err := r.EditPolicy([]string{"refs/dolt/data"}, nil); err == nil {
+	if err := r.EditPolicy(context.Background(), []string{"refs/dolt/data"}, nil); err == nil {
 		t.Error("EditPolicy: no error")
 	}
 	assertNoTemporaryPolicy(t, r)

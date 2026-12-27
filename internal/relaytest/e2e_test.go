@@ -515,7 +515,7 @@ func (s *server) optIn(pattern string) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	if err := repo.EditPolicy([]string{pattern}, nil); err != nil {
+	if err := repo.EditPolicy(context.Background(), []string{pattern}, nil); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -1809,6 +1809,7 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 		"status":     {"status", "o/r"},
 		"sync":       {"sync", "o/r"},
 		"switch off": {"switch", "o/r", "off"},
+		"policy":     {"policy", "o/r", "--add", "refs/dolt/data"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
