@@ -25,7 +25,7 @@ func (r *Repo) OpenLock() (*os.File, error) {
 // alone to change a setting. The Bash scripts lock the same file.
 func OpenSettingsLock(root string) (*os.File, error) {
 	// A lock needs no write access, which the publisher does not have there.
-	return os.OpenFile(filepath.Join(root, "relay-settings.lock"), os.O_RDONLY|os.O_CREATE, 0o644)
+	return os.OpenFile(filepath.Join(root, ".relay-settings.lock"), os.O_RDONLY|os.O_CREATE, 0o644)
 }
 
 // Share locks f beside others that share it, waiting for as long as one holds it
