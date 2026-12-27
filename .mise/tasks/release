@@ -16,4 +16,7 @@ if [[ -z "$tag" ]]; then
   echo "release: these commits need no release"
   exit
 fi
-goreleaser release --clean
+
+# A late rerun may finish an older release than the latest.
+newest="$(git tag --list 'v*' --sort=-version:refname | sed -n 1p)"
+MAKE_LATEST="$([[ "$tag" == "$newest" ]] && echo true || echo false)" goreleaser release --clean

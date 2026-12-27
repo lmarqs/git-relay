@@ -13,6 +13,8 @@ archives:
   - formats: [tar.gz]
     files:
       - README.md
+      - docs/architecture.md
+      - docs/decisions/*.md
       - systemd/git-relay-publisher.service
 
 checksum:
@@ -26,3 +28,4 @@ release:
   mode: append
   # A rerun finds what the failed run had already uploaded.
   replace_existing_artifacts: true
+  make_latest: "{{ .Env.MAKE_LATEST }}"

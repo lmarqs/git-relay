@@ -23,7 +23,7 @@ A push is also refused when its new commits:
 
 - change anything in `.github/`, other than by merging what GitHub already has;
 - hold a secret that gitleaks finds;
-- add a file over 5 MiB, or 100 MiB on a Dolt ref, that GitHub does not have yet;
+- add a file over 5 MiB, or 100 MiB on a Dolt ref, that no branch on GitHub has yet;
 - merge more than two parents.
 
 When GitHub cannot be reached, fetches and pushes are refused: git-relay serves no stale copy.

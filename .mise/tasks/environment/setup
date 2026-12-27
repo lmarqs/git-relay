@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Create .env, from the main checkout or .env.example, and the .data/ it names"
+#MISE description="Create .env from .env.example, and the .data/ it names"
 set -euo pipefail
 
 # The hook is a link to what `mise run build` writes.
@@ -8,13 +8,7 @@ touch .data/git/.relay-settings.lock
 ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
 
 [ ! -e .env ] || exit 0
-main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
-if [ -f "$main/.env" ]; then
-  from=$main template=$main/.env
-else
-  from=/path/to/git-relay template=.env.example
-fi
 # Each checkout gets a socket of its own. An & in its path would stand for what sed matched.
 number=$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)
 to=$(printf '%s' "$PWD" | sed 's/[&|\\]/\\&/g')
-sed -e "s|$from/|$to/|" -e "s|git-relay-dev[-0-9]*[.]sock|git-relay-dev-$number.sock|" "$template" > .env
+sed -e "s|/path/to/git-relay/|$to/|" -e "s|git-relay-dev|git-relay-dev-$number|" .env.example > .env
