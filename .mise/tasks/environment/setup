@@ -10,7 +10,11 @@ ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
 [ ! -e .env ] || exit 0
 main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
 if [ -f "$main/.env" ]; then
-  sed "s|$main/|$PWD/|" "$main/.env" > .env
+  from=$main template=$main/.env
 else
-  sed "s|/path/to/git-relay/|$PWD/|" .env.example > .env
+  from=/path/to/git-relay template=.env.example
 fi
+# Each checkout gets a socket of its own. An & in its path would stand for what sed matched.
+number=$(printf '%s' "$PWD" | cksum | cut -d' ' -f1)
+to=$(printf '%s' "$PWD" | sed 's/[&|\\]/\\&/g')
+sed -e "s|$from/|$to/|" -e "s|git-relay-dev[-0-9]*[.]sock|git-relay-dev-$number.sock|" "$template" > .env

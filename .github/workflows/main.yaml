@@ -9,9 +9,11 @@ on:
 permissions:
   contents: read
 
+# On main, runs wait for each other from the start, and only the newest waits: were the release alone to queue, an older
+# commit that finished its tests later could take the newest one's place.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

@@ -21,9 +21,9 @@ follow the same rules:
 
 A push is also refused when its new commits:
 
-- change anything in `.github/`;
+- change anything in `.github/`, other than by merging what GitHub already has;
 - hold a secret that gitleaks finds;
-- add a file over 5 MiB, or 100 MiB on a Dolt ref;
+- add a file over 5 MiB, or 100 MiB on a Dolt ref, that GitHub does not have yet;
 - merge more than two parents.
 
 When GitHub cannot be reached, fetches and pushes are refused: git-relay serves no stale copy.
@@ -67,11 +67,11 @@ Run these on the server as the `git` user. `OWNER/REPO` is a repository under th
 | `git-relay switch OWNER/REPO on` | Serves the repository with git-relay |
 | `git-relay switch OWNER/REPO off` | Hands it back to the older server, written in Bash, that git-relay replaces |
 | `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's |
-| `git-relay sync [OWNER/REPO]` | Refreshes one repository, or all, from GitHub |
+| `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all, which also runs the older server's sync and fails without it |
 | `git-relay policy OWNER/REPO [--add P]... [--remove P]...` | Changes which `refs/dolt/` refs a push may publish |
 
 When `switch on` finds branches, tags or Dolt refs that GitHub lacks, it keeps them under `refs/legacy/` and lists them.
-Push the ones you still need again.
+Push a branch you still need under a name GitHub does not have. Tags cannot be pushed through git-relay.
 
 ## Configure
 

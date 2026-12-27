@@ -24,3 +24,5 @@ changelog:
 # semantic-release makes the tag and the GitHub release, and GoReleaser adds the files to it.
 release:
   mode: append
+  # A rerun finds what the failed run had already uploaded.
+  replace_existing_artifacts: true

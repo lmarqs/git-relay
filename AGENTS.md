@@ -8,7 +8,7 @@ Stack: Go 1.27.5, standard library only. It drives the system `git`, `git-shell`
 
 - Build: `mise run build` writes `dist/git-relay`; `mise run pack` packs the release archives into `dist/`.
 - Test one package: `go test ./internal/<package>`
-- Before each commit: `mise run check` checks the cooked files, formatting, vet and every test.
+- Before each commit: `mise run check` checks the cooked files, formatting, vet and the tests, except the Beads one below.
 - After a change that can affect Beads syncing: `mise run test:beads`. It needs `bd` 1.4.0 from mise.
 <!-- cook:begin io.github.lmarqs.cookbook:git#worktrees/worktrees -->
 <!-- io.github.lmarqs.cookbook:git#worktrees --instructions=AGENTS.md -->
