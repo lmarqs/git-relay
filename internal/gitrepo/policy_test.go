@@ -134,9 +134,7 @@ func TestEditPolicyLeavesAMalformedPolicyAlone(t *testing.T) {
 func TestEditPolicyWaitsForTheLock(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	if err := Lock(openLock(t, r), time.Second); err != nil {
-		t.Fatal(err)
-	}
+	takeLock(t, r)
 	r.lockWait = 100 * time.Millisecond
 
 	if err := r.EditPolicy(context.Background(), []string{"refs/dolt/data"}, nil); !errors.Is(err, ErrLocked) {
@@ -150,9 +148,7 @@ func TestEditPolicyWaitsForTheLock(t *testing.T) {
 func TestEditPolicyStopsWaitingWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	if err := Lock(openLock(t, r), time.Second); err != nil {
-		t.Fatal(err)
-	}
+	takeLock(t, r)
 	r.lockWait = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

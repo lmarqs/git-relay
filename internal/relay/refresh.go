@@ -17,7 +17,8 @@ var (
 // MirrorPrefix is where a Mirror keeps the upstream's refs/<name>, as MirrorPrefix<name>.
 const MirrorPrefix = "refs/relay/"
 
-// Mirror is one repo's local copy of its upstream.
+// Mirror is one repo's local copy of its upstream. Whoever calls it holds the
+// repo's lock.
 type Mirror interface {
 	// Fetch brings in the upstream's objects and returns what the upstream has
 	// now, without changing any ref that Install manages. A repo without an

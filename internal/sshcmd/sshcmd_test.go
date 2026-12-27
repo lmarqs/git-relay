@@ -119,24 +119,16 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// replaceThisProcess takes the service, the path, and then the environment
+// git-shell is to get.
 func replaceThisProcess(call string, args []string) error {
-	var lock *os.File
-	if path := os.Getenv("SSHCMD_TEST_LOCK"); path != "" {
-		// Close-on-exec, as gitrepo's lock file is.
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-		if err != nil {
-			return err
-		}
-		lock = f
-	}
-	return sshcmd.Exec(args[0], args[1], lock)
+	return sshcmd.Exec(args[0], args[1], args[2:])
 }
 
-// fakeShell reports how it was run, and writes to the descriptor it was told of.
+// fakeShell reports how it was run.
 const fakeShell = `echo "args=$#"
 for arg; do echo "arg=$arg"; done
-echo "lock=${GIT_RELAY_LOCK_FD-unset}"
-if [ -n "${GIT_RELAY_LOCK_FD-}" ]; then echo inherited >&"$GIT_RELAY_LOCK_FD"; fi`
+echo "lock=${GIT_RELAY_LOCK_FD-unset}"`
 
 // replaced runs call in a process of its own, with env added to it.
 func replaced(t *testing.T, call string, env []string, args ...string) (string, error) {
@@ -149,22 +141,15 @@ func replaced(t *testing.T, call string, env []string, args ...string) (string, 
 
 func TestExec(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	shell := filepath.Join(dir, "shell")
+	shell := filepath.Join(t.TempDir(), "shell")
 	relaytest.WriteScript(t, shell, fakeShell)
-	lock := filepath.Join(dir, "lock")
 
-	out, err := replaced(t, "exec", []string{"GIT_SHELL=" + shell, "SSHCMD_TEST_LOCK=" + lock},
-		"git upload-pack", "Medprev/r.git")
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	if want := "args=2\narg=-c\narg=git upload-pack 'Medprev/r.git'\nlock="; !strings.HasPrefix(out, want) {
-		t.Errorf("git-shell got %q, want it to start with %q", out, want)
-	}
-	written, err := os.ReadFile(lock)
-	if err != nil || string(written) != "inherited\n" {
-		t.Errorf("the lock file holds %q, %v; git-shell did not inherit it", written, err)
+	out, err := replaced(t, "exec", []string{"GIT_SHELL=" + shell},
+		"git upload-pack", "Medprev/r.git", "GIT_RELAY_LOCK_FD=7")
+
+	want := "args=2\narg=-c\narg=git upload-pack 'Medprev/r.git'\nlock=7\n"
+	if err != nil || out != want {
+		t.Errorf("git-shell got %q, %v; want %q", out, err, want)
 	}
 }
 
@@ -172,8 +157,7 @@ func TestExecWithoutALock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	relaytest.WriteScript(t, filepath.Join(dir, "git-shell"), fakeShell)
-	// git-shell is the one on PATH, and the descriptor a caller's environment names
-	// is not one of this process's.
+	// git-shell is the one on PATH, and gets nothing of this process's environment.
 	env := []string{"PATH=" + dir, "GIT_RELAY_LOCK_FD=1"}
 
 	out, err := replaced(t, "exec", env, "git-upload-pack", "x")

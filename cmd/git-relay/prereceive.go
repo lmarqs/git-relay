@@ -8,9 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/lmarqs/worker/internal/gitleaks"
@@ -37,9 +35,9 @@ func preReceive(ctx context.Context, s settings) int {
 		say("push refused: %s: %v", fullName(repo), err)
 		return 1
 	}
-	var lockFile *os.File
+	var lock *gitrepo.RepoLock
 	if snapshot.Upstream != "" {
-		if lockFile = inheritedLock(repo); lockFile == nil {
+		if lock = repo.InheritedLock(); lock == nil {
 			say("push refused: %s takes pushes only through git-serve", fullName(repo))
 			return 1
 		}
@@ -47,10 +45,10 @@ func preReceive(ctx context.Context, s settings) int {
 	refusal := relay.AcceptPush(ctx, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits: repo.Commits(),
 		Scan:    gitleaks.Scanner(s.gitleaks, repo.Path()),
-		// The lock stays on lockFile, which git-receive-pack holds open too, as
-		// relay.PushDeps.Lock requires.
+		// git-receive-pack holds lock's open file too, so the lock outlasts this
+		// hook, as relay.PushDeps.Lock requires: neither unlock nor close it.
 		Lock: func(ctx context.Context) (map[string]string, error) {
-			if err := lock(ctx, lockFile); err != nil {
+			if err := lock.Lock(ctx); err != nil {
 				return nil, err
 			}
 			return repo.Installed(ctx)
@@ -93,27 +91,6 @@ func objectOrNone(id string) string {
 		return ""
 	}
 	return id
-}
-
-// inheritedLock is the repository's lock file as git-serve opened it, on a
-// descriptor that git-receive-pack holds too: a lock taken on it lasts until
-// git-receive-pack has updated the refs and ended. It is nil when the
-// environment names no descriptor of that file.
-func inheritedLock(repo *gitrepo.Repo) *os.File {
-	descriptor, err := strconv.Atoi(os.Getenv("GIT_RELAY_LOCK_FD"))
-	if err != nil {
-		return nil
-	}
-	var held, wanted syscall.Stat_t
-	if syscall.Fstat(descriptor, &held) != nil || syscall.Stat(filepath.Join(repo.Path(), "git-sync.lock"), &wanted) != nil {
-		return nil
-	}
-	if held.Dev != wanted.Dev || held.Ino != wanted.Ino {
-		return nil
-	}
-	// Nothing this hook starts is to hold the lock.
-	syscall.CloseOnExec(descriptor)
-	return os.NewFile(uintptr(descriptor), "git-sync.lock")
 }
 
 // publish lets the daemon read the objects of the push, then asks it to send

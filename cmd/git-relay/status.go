@@ -16,7 +16,7 @@ import (
 // status prints a switched repo's publish patterns, when it was last refreshed
 // and how its refs compare with what the upstream has.
 func status(ctx context.Context, s settings, name string) int {
-	held, err := shareSettings(ctx, s)
+	held, err := gitrepo.ShareSettings(ctx, s.root)
 	if err != nil {
 		say("git-relay status: %s: %s", name, oneLine(err))
 		return 1
@@ -58,16 +58,11 @@ func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
 		return nil
 	}
 
-	file, err := repo.OpenLock()
+	lock, err := repo.Lock(ctx)
 	if err != nil {
 		return err
 	}
-	// Not before the lock is taken: once ctx has ended, lock's goroutine may
-	// still be using the file, and the process is about to end.
-	if err := lock(ctx, file); err != nil {
-		return err
-	}
-	defer file.Close()
+	defer lock.Close()
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
 	snapshot, err = repo.Mirror(client.ReadToken).Fetch(ctx)

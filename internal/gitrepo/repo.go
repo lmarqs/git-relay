@@ -24,7 +24,6 @@ const (
 	agentsDir = "agents/"
 
 	defaultFetchTimeout = 30 * time.Second
-	defaultLockWait     = 150 * time.Second
 )
 
 var (

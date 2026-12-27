@@ -24,7 +24,7 @@ func syncRepos(ctx context.Context, s settings, names []string) int {
 		failed = 1
 		say("git-relay sync: %s: %s", name, oneLine(err))
 	}
-	held, err := shareSettings(ctx, s)
+	held, err := gitrepo.ShareSettings(ctx, s.root)
 	if err != nil {
 		report(s.root, err)
 		return failed
@@ -46,12 +46,12 @@ func syncRepos(ctx context.Context, s settings, names []string) int {
 			report(fullName(repo), ctx.Err())
 			break
 		}
-		file, err := refresh(ctx, s, repo)
+		lock, err := refresh(ctx, s, repo)
 		if err != nil {
 			report(fullName(repo), err)
 			continue
 		}
-		file.Close()
+		lock.Close()
 	}
 	return failed
 }

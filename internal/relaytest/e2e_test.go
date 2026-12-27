@@ -491,22 +491,32 @@ func touch(t *testing.T, file string) {
 // it back.
 func (s *server) lockWithin(wait time.Duration) error {
 	s.t.Helper()
-	f := s.openLock()
-	defer f.Close()
-	return gitrepo.Lock(f, wait)
+	lock, err := s.lock(wait)
+	if err == nil {
+		lock.Close()
+	}
+	return err
 }
 
-func (s *server) openLock() *os.File {
+// lock takes the repo's lock from outside, waiting at most wait.
+func (s *server) lock(wait time.Duration) (*gitrepo.RepoLock, error) {
 	s.t.Helper()
 	repo, err := gitrepo.Find(s.root, "o/r")
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	f, err := repo.OpenLock()
+	repo.LimitLock(wait)
+	return repo.Lock(context.Background())
+}
+
+// takeLock holds the repo's lock, which must be free.
+func (s *server) takeLock() *gitrepo.RepoLock {
+	s.t.Helper()
+	lock, err := s.lock(time.Second)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return f
+	return lock
 }
 
 func (s *server) optIn(pattern string) {
@@ -1627,11 +1637,8 @@ func TestSwitchedPushNeedsOurHook(t *testing.T) {
 func TestServeWaitsForTheLock(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	held := s.openLock()
+	held := s.takeLock()
 	defer held.Close()
-	if err := gitrepo.Lock(held, time.Second); err != nil {
-		t.Fatal(err)
-	}
 	added := s.upstreamCommit("added")
 
 	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
@@ -1642,7 +1649,7 @@ func TestServeWaitsForTheLock(t *testing.T) {
 	if stdout.String() != "" || objectAt(t, s.repo, "refs/heads/main") != "" {
 		t.Errorf("serve went ahead while the repo was locked: %q", stdout)
 	}
-	if err := gitrepo.Unlock(held); err != nil {
+	if err := held.Unlock(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err != nil {
@@ -1656,11 +1663,8 @@ func TestServeWaitsForTheLock(t *testing.T) {
 func TestServeStopsWaitingForTheLockWhenToldTo(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	held := s.openLock()
+	held := s.takeLock()
 	defer held.Close()
-	if err := gitrepo.Lock(held, time.Second); err != nil {
-		t.Fatal(err)
-	}
 
 	reads, path := s.countingReads()
 	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell(), path)
@@ -1899,27 +1903,39 @@ exit $status`)
 	return wait, "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
-// settingsLock opens the server's settings lock from outside.
-func (s *server) settingsLock() *os.File {
+// shareSettings holds the server's settings lock from outside, as a request does.
+func (s *server) shareSettings() *gitrepo.SettingsLock {
 	s.t.Helper()
-	f, err := gitrepo.OpenSettingsLock(s.root)
+	lock, err := gitrepo.ShareSettings(context.Background(), s.root)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	return f
+	return lock
+}
+
+// changeSettings holds it as a change does; no request may be under way.
+func (s *server) changeSettings() *gitrepo.SettingsLock {
+	s.t.Helper()
+	lock, err := gitrepo.ChangeSettings(context.Background(), s.root, time.Second)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return lock
 }
 
 // changeCanStart reports whether a change of settings would get the server's
 // lock, so that no request holds it.
 func (s *server) changeCanStart() bool {
 	s.t.Helper()
-	f := s.settingsLock()
-	defer f.Close()
-	err := gitrepo.Lock(f, 200*time.Millisecond)
-	if err != nil && !errors.Is(err, gitrepo.ErrLocked) {
+	lock, err := gitrepo.ChangeSettings(context.Background(), s.root, 200*time.Millisecond)
+	if errors.Is(err, gitrepo.ErrLocked) {
+		return false
+	}
+	if err != nil {
 		s.t.Fatal(err)
 	}
-	return err == nil
+	lock.Close()
+	return true
 }
 
 // relayCommand is git-relay as the git user would start it.
@@ -2052,11 +2068,8 @@ func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newServer(t)
-			changing := s.settingsLock()
+			changing := s.changeSettings()
 			defer changing.Close()
-			if err := gitrepo.Lock(changing, time.Second); err != nil {
-				t.Fatal(err)
-			}
 			cmd, output := c.start(s)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -2066,7 +2079,7 @@ func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
 				t.Errorf("the request went ahead during the change: %q", got)
 			}
 			relaytest.Git(t, s.repo, append([]string{"config"}, c.change...)...)
-			if err := gitrepo.Unlock(changing); err != nil {
+			if err := changing.Close(); err != nil {
 				t.Fatal(err)
 			}
 			cmd.Wait()
@@ -2101,11 +2114,8 @@ func TestChangesWaitForRequestsUnderWay(t *testing.T) {
 				return all.String()
 			}
 			before := settings()
-			request := s.settingsLock()
+			request := s.shareSettings()
 			defer request.Close()
-			if err := gitrepo.Share(request); err != nil {
-				t.Fatal(err)
-			}
 			cmd, _, stderr := s.relayCommand(args...)
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
@@ -2120,7 +2130,7 @@ func TestChangesWaitForRequestsUnderWay(t *testing.T) {
 			if got := settings(); got != before {
 				t.Errorf("the settings changed under a request:\n%s", got)
 			}
-			if err := gitrepo.Unlock(request); err != nil {
+			if err := request.Close(); err != nil {
 				t.Fatal(err)
 			}
 			if err := <-exited; err != nil {
@@ -2136,11 +2146,8 @@ func TestChangesWaitForRequestsUnderWay(t *testing.T) {
 func TestServeStopsWaitingForAChangeWhenToldTo(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	changing := s.settingsLock()
+	changing := s.changeSettings()
 	defer changing.Close()
-	if err := gitrepo.Lock(changing, time.Second); err != nil {
-		t.Fatal(err)
-	}
 	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -2349,14 +2356,11 @@ func TestSwitchOnRefusesARefNamedRefsLegacy(t *testing.T) {
 		t.Errorf("the refs changed from\n%s\nto\n%s", before, after)
 	}
 	s.delegated(s.root, "git-upload-pack 'o/r.git'")
-	lock, err := gitrepo.OpenSettingsLock(s.root)
+	lock, err := gitrepo.ChangeSettings(context.Background(), s.root, time.Second)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the settings lock is not free: %v", err)
 	}
-	defer lock.Close()
-	if err := gitrepo.Lock(lock, time.Second); err != nil {
-		t.Errorf("the settings lock is not free: %v", err)
-	}
+	lock.Close()
 }
 
 // git-sync gets the arguments git-relay got, and skips the switched repos, which

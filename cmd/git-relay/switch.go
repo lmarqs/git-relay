@@ -10,7 +10,7 @@ import (
 
 // switchRepo hands a repo to git-relay, or back to the Bash server.
 func switchRepo(ctx context.Context, s settings, name string, on bool) int {
-	held, err := changeSettings(ctx, s)
+	held, err := gitrepo.ChangeSettings(ctx, s.root, gitrepo.SettingsWait)
 	if err != nil {
 		say("git-relay switch: %s: %s", name, oneLine(err))
 		return 1

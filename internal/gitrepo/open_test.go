@@ -116,20 +116,20 @@ func TestUnlock(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	first, second := openLock(t, r), openLock(t, r)
-	if err := Lock(first, time.Second); err != nil {
+	if err := lockWithin(first, time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := Lock(second, 10*time.Millisecond); !errors.Is(err, ErrLocked) {
+	if err := lockWithin(second, 10*time.Millisecond); !errors.Is(err, ErrLocked) {
 		t.Fatalf("second lock = %v, want ErrLocked", err)
 	}
-	if err := Unlock(first); err != nil {
+	if err := first.Unlock(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Lock(second, time.Second); err != nil {
+	if err := lockWithin(second, time.Second); err != nil {
 		t.Errorf("lock after Unlock: %v", err)
 	}
 	// The file stays open, to be locked again.
-	if _, err := first.Stat(); err != nil {
+	if _, err := first.file.Stat(); err != nil {
 		t.Errorf("Unlock closed the file: %v", err)
 	}
 }

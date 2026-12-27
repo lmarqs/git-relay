@@ -26,7 +26,7 @@ func policyFlags(args []string) (add, remove []string, ok bool) {
 
 // editPolicy adds and removes publish patterns, all of them or none.
 func editPolicy(ctx context.Context, s settings, name string, add, remove []string) int {
-	held, err := changeSettings(ctx, s)
+	held, err := gitrepo.ChangeSettings(ctx, s.root, gitrepo.SettingsWait)
 	if err != nil {
 		say("git-relay policy: %s: %s", name, oneLine(err))
 		return 1

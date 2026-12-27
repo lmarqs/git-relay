@@ -4,7 +4,6 @@ package gitrepo
 // back. Every step leaves a state that running the switch again completes.
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/lmarqs/worker/internal/relay"
 )
@@ -64,9 +62,10 @@ type Kept struct {
 // under refs/legacy, and returns, what a refresh or SwitchOff would delete and
 // the upstream lacks. On a switched repository it does so again, for what an older
 // server has put there since, and returns what it has copied now. It hands nothing
-// over when the upstream cannot be read.
+// over when the upstream cannot be read. It takes the repository's lock; its
+// caller holds the settings lock.
 func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
-	lock, err := r.locked(ctx)
+	lock, err := r.Lock(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,9 +218,9 @@ func free(refs map[string]refValue, target string) bool {
 // upstream, it leaves their records matching what that holds now, and changes
 // nothing when it cannot be read. It keeps refs/legacy. The publisher's next run
 // pushes what it finds queued, which the upstream has already, and writes the
-// receipts.
+// receipts. It takes the repository's lock; its caller holds the settings lock.
 func (r *Repo) SwitchOff(ctx context.Context, t Token) error {
-	lock, err := r.locked(ctx)
+	lock, err := r.Lock(ctx)
 	if err != nil {
 		return err
 	}
@@ -321,28 +320,8 @@ func (r *Repo) config(ctx context.Context, args ...string) error {
 
 func (r *Repo) configPath() string { return filepath.Join(r.dir, "config") }
 
-// locked takes the repository's lock, waiting for it until ctx ends. Closing the
-// file gives the lock up.
-func (r *Repo) locked(ctx context.Context) (*os.File, error) {
-	file, err := r.OpenLock()
-	if err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(r.lockWait)
-	for {
-		err := Lock(file, min(time.Until(deadline), 2*lockPoll))
-		if err == nil {
-			return file, nil
-		}
-		if !errors.Is(err, ErrLocked) || ctx.Err() != nil || !time.Now().Before(deadline) {
-			file.Close()
-			return nil, cmp.Or(ctx.Err(), err)
-		}
-	}
-}
-
 // Compare says of every branch, tag and Dolt ref that the repository or v has
-// whether Install would leave it as it is.
+// whether Install would leave it as it is. The caller holds the repository's lock.
 func (r *Repo) Compare(ctx context.Context, v relay.View) (map[string]bool, error) {
 	current, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
 	if err != nil {

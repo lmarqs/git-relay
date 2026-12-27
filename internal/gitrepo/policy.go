@@ -21,7 +21,8 @@ const (
 	tagPatternPrefix  = "refs/tags/"
 )
 
-// EditPolicy adds and removes publish patterns, all of them or none.
+// EditPolicy adds and removes publish patterns, all of them or none. It takes the
+// repository's lock; its caller holds the settings lock.
 func (r *Repo) EditPolicy(ctx context.Context, add, remove []string) error {
 	if err := r.checkPatterns(ctx, add, doltPatternPrefix); err != nil {
 		return err
@@ -31,7 +32,7 @@ func (r *Repo) EditPolicy(ctx context.Context, add, remove []string) error {
 		return err
 	}
 
-	lock, err := r.locked(ctx)
+	lock, err := r.Lock(ctx)
 	if err != nil {
 		return err
 	}

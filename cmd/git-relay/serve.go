@@ -35,7 +35,7 @@ func serve(ctx context.Context, s settings) int {
 		return delegate(ctx, s, nil)
 	}
 	// Before the first setting is read, and until the request ends.
-	held, err := shareSettings(ctx, s)
+	held, err := gitrepo.ShareSettings(ctx, s.root)
 	if err != nil {
 		say("git-serve: %v", err)
 		return 1
@@ -79,7 +79,7 @@ func serve(ctx context.Context, s settings) int {
 			return 1
 		}
 	}
-	lockFile, err := refresh(ctx, s, repo)
+	lock, err := refresh(ctx, s, repo)
 	if err != nil {
 		verb := "fetch refused"
 		if strings.HasSuffix(service, "receive-pack") {
@@ -98,13 +98,17 @@ func serve(ctx context.Context, s settings) int {
 		}
 		// The directory that was checked, not the client's spelling of it, which
 		// Git could read as another.
-		return sshcmd.Exec(service, found+".git", lockFile)
+		env, err := lock.HandOn(os.Environ())
+		if err != nil {
+			return err
+		}
+		return sshcmd.Exec(service, found+".git", env)
 	})
 }
 
 // delegate replaces this process with the Bash server's git-serve, which finds
 // the command, the environment and the directory as sshd left them.
-func delegate(ctx context.Context, s settings, held *os.File) int {
+func delegate(ctx context.Context, s settings, held *gitrepo.SettingsLock) int {
 	return handOver(ctx, held, func() error {
 		err := syscall.Exec(s.serveBash, []string{s.serveBash}, os.Environ())
 		return fmt.Errorf("run %s: %w", s.serveBash, err)
@@ -113,17 +117,15 @@ func delegate(ctx context.Context, s settings, held *os.File) int {
 
 // handOver replaces this process with git-shell, as replace does, unless it was
 // told to stop. The program it becomes keeps the settings lock of held, if any.
-func handOver(ctx context.Context, held *os.File, replace func() error) int {
+func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() error) int {
 	if err := ctx.Err(); err != nil {
 		say("git-serve: %v", err)
 		return 1
 	}
 	if held != nil {
-		// The duplicate, unlike held's own descriptor, outlives exec. It is made
-		// this late so that the refresh's auto gc, detached, does not hold the lock,
-		// and above the descriptors a shell script redirects, which would close it.
-		if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, held.Fd(), syscall.F_DUPFD, 10); errno != 0 {
-			say("git-serve: pass on %s: %v", held.Name(), errno)
+		// Not before the refresh, whose auto gc, detached, would keep the lock.
+		if err := held.HandOn(); err != nil {
+			say("git-serve: %v", err)
 			return 1
 		}
 	}
@@ -305,32 +307,25 @@ func expandHome(path string) (expanded string, known bool) {
 }
 
 // refresh makes repo, which is switched to git-relay, show what its upstream has,
-// under the repo's lock, and returns the lock file, open and unlocked. A repo
-// without an upstream contacts nothing.
-func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*os.File, error) {
-	file, err := repo.OpenLock()
+// under the repo's lock, and returns that lock, open and unlocked. A repo without
+// an upstream contacts nothing.
+func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.RepoLock, error) {
+	lock, err := repo.Lock(ctx)
 	if err != nil {
-		return nil, err
-	}
-	if err := lock(ctx, file); err != nil {
-		// Once ctx has ended, lock's goroutine may still be using the file.
-		if ctx.Err() == nil {
-			file.Close()
-		}
 		return nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
 	client := publisher.Client{Socket: s.socket}
 	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadToken))
-	if err := errors.Join(err, gitrepo.Unlock(file)); err != nil {
-		file.Close()
+	if err := errors.Join(err, lock.Unlock()); err != nil {
+		lock.Close()
 		return nil, err
 	}
 	for _, branch := range skipped {
 		say("warning: %s: not showing branch %s, which cannot exist beside a branch of the upstream",
 			fullName(repo), branch)
 	}
-	return file, nil
+	return lock, nil
 }
 
 func refreshFailure(err error) string {

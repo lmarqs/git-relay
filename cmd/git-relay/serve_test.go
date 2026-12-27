@@ -22,60 +22,33 @@ func TestRefreshClosesALockFileItCouldNotLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := repo.OpenLock()
+	holder, err := repo.Lock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer holder.Close()
-	if err := gitrepo.Lock(holder, time.Second); err != nil {
-		t.Fatal(err)
-	}
-	wait := lockWait
-	lockWait = 10 * time.Millisecond
-	defer func() { lockWait = wait }()
+	repo.LimitLock(10 * time.Millisecond)
 	// A finalizer would close a file left open, at a time of its own.
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
+	file := filepath.Join(repo.Path(), "git-sync.lock")
 
 	for _, test := range []struct {
 		name string
 		ctx  context.Context
 		want error
-		left int // descriptors refresh leaves open
 	}{
-		{"the lock did not come free", context.Background(), gitrepo.ErrLocked, 0},
-		// The goroutine that waits for the lock still uses the file.
-		{"told to stop", canceled, context.Canceled, 1},
+		{"the lock did not come free", context.Background(), gitrepo.ErrLocked},
+		{"told to stop", canceled, context.Canceled},
 	} {
-		before := descriptorsOn(t, holder.Name())
+		before := descriptorsOn(t, file)
 		if _, err := refresh(test.ctx, settings{}, repo); !errors.Is(err, test.want) {
 			t.Errorf("%s: refresh = %v, want %v", test.name, err, test.want)
 		}
-		if left := descriptorsOn(t, holder.Name()) - before; left != test.left {
-			t.Errorf("%s: refresh leaves %d descriptors open, want %d", test.name, left, test.left)
+		if left := descriptorsOn(t, file) - before; left != 0 {
+			t.Errorf("%s: refresh leaves %d descriptors open, want 0", test.name, left)
 		}
-	}
-}
-
-func TestAChangeOfSettingsGivesUp(t *testing.T) {
-	s := settings{root: t.TempDir()}
-	request, err := gitrepo.OpenSettingsLock(s.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer request.Close()
-	if err := gitrepo.Share(request); err != nil {
-		t.Fatal(err)
-	}
-	wait := settingsWait
-	settingsWait = 10 * time.Millisecond
-	defer func() { settingsWait = wait }()
-
-	_, err = changeSettings(context.Background(), s)
-
-	if !errors.Is(err, gitrepo.ErrLocked) || !strings.Contains(err.Error(), "nothing changed") {
-		t.Errorf("changeSettings = %v, want ErrLocked and that nothing changed", err)
 	}
 }
 

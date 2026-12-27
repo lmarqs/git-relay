@@ -17,8 +17,8 @@ type settings struct {
 	// The Bash publisher's state; "" is its usual place.
 	publisherState string
 	// 0 leaves the limit to what is timed. A push holds its repository's lock: one
-	// that holds it longer than lockWait (150 s, lock.go) makes a request waiting
-	// for that lock fail.
+	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
+	// makes that request fail.
 	fetchTimeout, pushTimeout time.Duration
 }
 

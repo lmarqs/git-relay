@@ -9,8 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -30,10 +28,6 @@ var (
 	unescape       = strings.NewReplacer(`'\''`, `'`, `'\!'`, `!`)
 )
 
-// lockVariable tells the pre-receive hook which descriptor holds the
-// repository's lock file.
-const lockVariable = "GIT_RELAY_LOCK_FD"
-
 // Parse reads SSH_ORIGINAL_COMMAND. service is the verb as written, such as
 // "git-upload-pack" or "git upload-pack", and repo the path git-shell would
 // open.
@@ -52,24 +46,12 @@ func Parse(command string) (service, repo string, err error) {
 }
 
 // Exec replaces this process with git-shell running service on repoPath, which
-// holds no quote. With a lock, git-shell inherits it and finds its descriptor in
-// GIT_RELAY_LOCK_FD. It returns only on failure.
-func Exec(service, repoPath string, lock *os.File) error {
+// holds no quote, in the environment env. It returns only on failure.
+func Exec(service, repoPath string, env []string) error {
 	path, err := exec.LookPath(cmp.Or(os.Getenv("GIT_SHELL"), "git-shell"))
 	if err != nil {
 		return err
 	}
 	args := []string{path, "-c", service + " '" + repoPath + "'"}
-	env := slices.DeleteFunc(os.Environ(), func(variable string) bool {
-		return strings.HasPrefix(variable, lockVariable+"=")
-	})
-	if lock != nil {
-		// The duplicate, unlike lock's own descriptor, is not close-on-exec.
-		descriptor, err := syscall.Dup(int(lock.Fd()))
-		if err != nil {
-			return fmt.Errorf("pass on %s: %w", lock.Name(), err)
-		}
-		env = append(env, lockVariable+"="+strconv.Itoa(descriptor))
-	}
 	return fmt.Errorf("run %s: %w", path, syscall.Exec(path, args, env))
 }
