@@ -737,20 +737,16 @@ func TestPublishTimesOut(t *testing.T) {
 	}
 }
 
-type tokenError struct{ refused bool }
-
-func (tokenError) Error() string   { return "no token for you" }
-func (e tokenError) Refused() bool { return e.refused }
-
 func TestPublishTokenFailure(t *testing.T) {
 	t.Parallel()
+	final := tokenError{"no token for you", relay.ErrRefused}
 	cases := map[string]struct {
 		err  error
 		want relay.Result
 	}{
-		"a refusal":             {tokenError{refused: true}, relay.Refused},
-		"a wrapped refusal":     {fmt.Errorf("mint: %w", tokenError{refused: true}), relay.Refused},
-		"a transient API error": {tokenError{refused: false}, relay.Unreachable},
+		"a refusal":             {final, relay.Refused},
+		"a wrapped refusal":     {fmt.Errorf("mint: %w", final), relay.Refused},
+		"a transient API error": {tokenError{"no token for you", relay.ErrUnreachable}, relay.Unreachable},
 		"any other error":       {errors.New("connection reset"), relay.Unreachable},
 	}
 	for name, c := range cases {

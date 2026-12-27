@@ -5,8 +5,14 @@ import (
 	"errors"
 )
 
-// ErrUnreachable marks a Mirror.Fetch that got no answer from the upstream.
-var ErrUnreachable = errors.New("cannot reach the upstream")
+var (
+	// ErrUnreachable marks a Mirror.Fetch that got no answer from the upstream.
+	ErrUnreachable = errors.New("cannot reach the upstream")
+	// ErrRefused marks a token that asking again cannot get.
+	ErrRefused = errors.New("no token can be had")
+	// ErrNotAsked marks a token that failed before the upstream was asked anything.
+	ErrNotAsked = errors.New("the upstream was not asked")
+)
 
 // MirrorPrefix is where a Mirror keeps the upstream's refs/<name>, as MirrorPrefix<name>.
 const MirrorPrefix = "refs/relay/"

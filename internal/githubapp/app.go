@@ -185,17 +185,11 @@ func (a *App) remember(repo repository, token readToken) {
 	a.readTokens[repo.folded()] = token
 }
 
-// ownFailure is a failure of the App's, met before GitHub is asked anything.
-type ownFailure struct{ error }
-
-// Local reports that nothing was asked of GitHub.
-func (ownFailure) Local() bool { return true }
-
 // jwt signs the App's own credential.
 func (a *App) jwt() (string, error) {
 	key, err := parseKey(a.key)
 	if err != nil {
-		return "", ownFailure{err}
+		return "", marked{err, relay.ErrNotAsked}
 	}
 	now := a.clock().Unix()
 	claims, err := json.Marshal(struct {
@@ -286,7 +280,8 @@ var client = &http.Client{
 
 // call sends one API request and decodes a 2xx answer into out. Its errors hold
 // no part of the response, which may carry a token. They match
-// relay.ErrUnreachable when the API gave no answer or failed with a 5xx.
+// relay.ErrUnreachable when the API gave no answer or failed with a 5xx, and
+// relay.ErrRefused when its answer is final.
 func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
@@ -307,8 +302,12 @@ func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, o
 	defer response.Body.Close()
 	if response.StatusCode/100 != 2 {
 		failed := statusError{method + " " + path, response.StatusCode}
-		if response.StatusCode >= http.StatusInternalServerError {
-			return unreachableError{failed}
+		switch {
+		case failed.status >= http.StatusInternalServerError:
+			return marked{failed, relay.ErrUnreachable}
+		case failed.status == http.StatusUnauthorized, failed.status == http.StatusNotFound,
+			failed.status == http.StatusUnprocessableEntity:
+			return marked{failed, relay.ErrRefused}
 		}
 		return failed
 	}
@@ -323,10 +322,13 @@ func (a *App) call(ctx context.Context, jwt, method, path string, body []byte, o
 	return nil
 }
 
-// unreachableError marks an error as relay.ErrUnreachable without changing its text.
-type unreachableError struct{ error }
+// marked makes an error one of relay's kinds without changing its text.
+type marked struct {
+	error
+	kind error
+}
 
-func (u unreachableError) Unwrap() []error { return []error{u.error, relay.ErrUnreachable} }
+func (m marked) Unwrap() []error { return []error{m.error, m.kind} }
 
 // unanswered is the error of a call that got no whole answer. A caller that gave
 // up says nothing about the API.
@@ -334,7 +336,7 @@ func unanswered(ctx context.Context, method, path string, err error) error {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return fmt.Errorf("%s %s: %w", method, path, context.Canceled)
 	}
-	return unreachableError{fmt.Errorf("%s %s: %w", method, path, transportCause(err))}
+	return marked{fmt.Errorf("%s %s: %w", method, path, transportCause(err)), relay.ErrUnreachable}
 }
 
 // net/http quotes a malformed response in its error text, so only causes known
@@ -364,19 +366,5 @@ func (e statusError) Error() string {
 	return fmt.Sprintf("%s: %d %s", e.request, e.status, http.StatusText(e.status))
 }
 
-// Refused reports whether asking again cannot help.
-func (e statusError) Refused() bool {
-	switch e.status {
-	case http.StatusUnauthorized, http.StatusNotFound, http.StatusUnprocessableEntity:
-		return true
-	}
-	return false
-}
-
 // refusal is a final answer that the App gives itself.
-type refusal string
-
-func (r refusal) Error() string { return string(r) }
-
-// Refused reports that asking again cannot help.
-func (refusal) Refused() bool { return true }
+func refusal(text string) error { return marked{errors.New(text), relay.ErrRefused} }

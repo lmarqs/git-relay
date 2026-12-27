@@ -14,12 +14,6 @@ import (
 	"github.com/lmarqs/worker/internal/relaytest"
 )
 
-// localFault is how a Token says that it failed before asking anything.
-type localFault struct{}
-
-func (localFault) Error() string { return "the App key is not an RSA private key" }
-func (localFault) Local() bool   { return true }
-
 // A failure of the daemon's own says nothing about the upstream: an Outcome
 // would have it recorded as an outage.
 func TestLocalFailureIsNoOutcome(t *testing.T) {
@@ -70,7 +64,8 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			s.PushToken = func(context.Context, string) (string, error) {
 				asked.Add(1)
 				if c.asked > 0 {
-					return "", fmt.Errorf("token: %w", localFault{})
+					unusable := tokenError{"the App key is not an RSA private key", relay.ErrNotAsked}
+					return "", fmt.Errorf("token: %w", unusable)
 				}
 				return "", nil
 			}

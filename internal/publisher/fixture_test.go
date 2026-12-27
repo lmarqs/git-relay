@@ -204,6 +204,15 @@ func outcomeOf(t *testing.T) func(relay.Outcome, error) relay.Outcome {
 	}
 }
 
+// tokenError is a failure of a Token's, of the kind it names.
+type tokenError struct {
+	text string
+	kind error
+}
+
+func (e tokenError) Error() string { return e.text }
+func (e tokenError) Unwrap() error { return e.kind }
+
 // fixedToken answers every URL with token.
 func fixedToken(token string) Token {
 	return func(context.Context, string) (string, error) { return token, nil }

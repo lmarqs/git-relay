@@ -21,7 +21,12 @@ import (
 	"github.com/lmarqs/worker/internal/relay"
 )
 
-// Token mints a GitHub token for url, "" when url gets none.
+// Token mints a GitHub token for url, "" when url gets none. It serves both
+// Server.PushToken and Server.ReadToken, which take its errors differently. For
+// a push, one that matches relay.ErrNotAsked leaves no Outcome, one that matches
+// relay.ErrRefused refuses the push, and any other means that GitHub could not be
+// reached. For a read, only one that matches relay.ErrUnreachable means that, as
+// for gitrepo.Token.
 type Token func(ctx context.Context, url string) (string, error)
 
 // Session is what one push of the git user comes with.
@@ -93,8 +98,7 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	}
 	token, err := p.token(ctx, s.URL)
 	if err != nil {
-		var own interface{ Local() bool }
-		if errors.As(err, &own) && own.Local() {
+		if errors.Is(err, relay.ErrNotAsked) {
 			return relay.Outcome{}, err
 		}
 		return tokenFailure(err), nil
@@ -264,8 +268,7 @@ func unfinished(ctx context.Context, said string) relay.Outcome {
 }
 
 func tokenFailure(err error) relay.Outcome {
-	var final interface{ Refused() bool }
-	if errors.As(err, &final) && final.Refused() {
+	if errors.Is(err, relay.ErrRefused) {
 		return refused(err.Error())
 	}
 	return relay.Outcome{Result: relay.Unreachable, Detail: err.Error()}

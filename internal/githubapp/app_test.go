@@ -177,10 +177,7 @@ func (f *fake) checkJWT(jwt string) {
 	}
 }
 
-func refused(err error) bool {
-	var final interface{ Refused() bool }
-	return errors.As(err, &final) && final.Refused()
-}
+func refused(err error) bool { return errors.Is(err, relay.ErrRefused) }
 
 type method func(context.Context, string) (string, error)
 
@@ -382,10 +379,7 @@ func TestNew(t *testing.T) {
 
 // An unusable key fails before GitHub is asked, and says so.
 func TestAnUnusableKeyIsALocalFailure(t *testing.T) {
-	local := func(err error) bool {
-		var own interface{ Local() bool }
-		return errors.As(err, &own) && own.Local()
-	}
+	local := func(err error) bool { return errors.Is(err, relay.ErrNotAsked) }
 	f, app := newFake(t)
 	app.key = []byte("no key")
 	for name, get := range methods(app) {

@@ -17,7 +17,8 @@ import (
 // Token returns the token that reads url, or "" to fetch anonymously. It gives up
 // when ctx ends, which counts against the fetch's time. An error that matches
 // relay.ErrUnreachable says the upstream could not be reached, and is remembered
-// as an outage.
+// as an outage. A read tells no other kind apart, unlike a push (see
+// publisher.Token): any other error fails this fetch and leaves no mark.
 type Token func(ctx context.Context, url string) (string, error)
 
 // The upstream's refs/<name> is kept as relayPrefix<name>, apart from what the

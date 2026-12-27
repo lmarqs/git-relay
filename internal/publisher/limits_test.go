@@ -37,11 +37,6 @@ func TestRejectsAnOversizedHeader(t *testing.T) {
 	}
 }
 
-type finalRefusal string
-
-func (r finalRefusal) Error() string { return string(r) }
-func (finalRefusal) Refused() bool   { return true }
-
 // largestPush is as many publications as a push may hold, with long names.
 func largestPush(base, tip string) (pubs []relay.Publication) {
 	for n := range maxPublications {
@@ -88,7 +83,7 @@ func publishLargest(t *testing.T, filler string) (relay.Outcome, error) {
 	t.Helper()
 	f := newFixture(t)
 	s := f.server()
-	s.PushToken = func(context.Context, string) (string, error) { return "", finalRefusal(reachedToken) }
+	s.PushToken = func(context.Context, string) (string, error) { return "", tokenError{reachedToken, relay.ErrRefused} }
 	d := start(t, s, shortSocket(t))
 	base := f.shared("base")
 	pubs := largestPush(base, f.quarantined("tip", base))
