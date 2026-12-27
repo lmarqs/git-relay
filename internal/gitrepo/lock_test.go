@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -226,15 +227,74 @@ func TestRepoLockWaitsForASharedFlock(t *testing.T) {
 	takeLock(t, r)
 }
 
+// On synctest's clock, which the waits' polling alone moves on.
 func TestLockWaits(t *testing.T) {
 	t.Parallel()
-	if defaultLockWait != 150*time.Second || SettingsWait != 5*time.Minute {
-		t.Errorf("the waits are %v and %v, want 150s and 5m", defaultLockWait, SettingsWait)
+	// Made out here, as it runs git.
+	r := newRepo(t)
+	root := t.TempDir()
+	settingsFile := filepath.Join(root, ".relay-settings.lock")
+	gaveUpAfter := func(t *testing.T, want time.Duration, wait func() error) {
+		t.Helper()
+		start := time.Now()
+		err := wait()
+		if waited := time.Since(start); !errors.Is(err, ErrLocked) || waited != want {
+			t.Errorf("waiting = %v after %v, want ErrLocked after %v", err, waited, want)
+		}
 	}
+
+	t.Run("a repository", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			flocked(t, filepath.Join(r.Path(), "git-sync.lock"), syscall.LOCK_EX)
+			gaveUpAfter(t, 150*time.Second, func() error {
+				_, err := r.Lock(context.Background())
+				return err
+			})
+		})
+	})
+	t.Run("a change of settings", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			flocked(t, settingsFile, syscall.LOCK_SH)
+			gaveUpAfter(t, 5*time.Minute, func() error {
+				_, err := ChangeSettings(context.Background(), root, SettingsWait)
+				return err
+			})
+		})
+	})
+	t.Run("sharing the settings", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			changing := flocked(t, settingsFile, syscall.LOCK_EX)
+			shared := make(chan error, 1)
+			go func() {
+				l, err := ShareSettings(context.Background(), root)
+				if err == nil {
+					l.Close()
+				}
+				shared <- err
+			}()
+			time.Sleep(time.Hour)
+			synctest.Wait()
+			select {
+			case err := <-shared:
+				t.Fatalf("ShareSettings = %v within an hour of a change, want it still waiting", err)
+			default:
+			}
+
+			changing.Close()
+
+			if err := <-shared; err != nil {
+				t.Errorf("ShareSettings once the change ended = %v", err)
+			}
+		})
+	})
+}
+
+func TestLimitLock(t *testing.T) {
+	t.Parallel()
 	r := newRepo(t)
 	r.LimitLock(0)
-	if r.lockWait != defaultLockWait {
-		t.Errorf("LimitLock(0) made the wait %v", r.lockWait)
+	if r.lockWait != 150*time.Second {
+		t.Errorf("LimitLock(0) made the wait %v, want 150s", r.lockWait)
 	}
 	r.LimitLock(2 * time.Second)
 	if wait := openLock(t, r).wait; wait != 2*time.Second {
