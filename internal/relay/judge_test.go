@@ -128,7 +128,7 @@ func TestJudgeWithoutUpstream(t *testing.T) {
 func TestJudgeUnknownActor(t *testing.T) {
 	u := Update{"refs/heads/x", "", "new"}
 	for _, actor := range []string{"", "admin", "worker", "user"} {
-		want := refused("push refused: unknown git actor '" + actor + "'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)")
+		want := refused("push refused: unknown git actor '" + actor + "'; the key's authorized_keys line must set GIT_ACTOR")
 		for _, s := range []Snapshot{{Head: "main"}, {Head: "main", Upstream: "https://github.com/o/r"}} {
 			checkDecision(t, actor, s, u, want)
 		}

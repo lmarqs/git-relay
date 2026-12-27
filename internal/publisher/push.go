@@ -103,6 +103,9 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		}
 		return tokenFailure(err), nil
 	}
+	if login.Host == "" && strings.HasPrefix(s.URL, "https://") {
+		return refused("git-relay has no login for the address in remote.github.url"), nil
+	}
 	protocols := "https"
 	if p.protocols == "https:file" {
 		protocols = p.protocols

@@ -15,7 +15,7 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-const usage = "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|switch OWNER/REPO on|off|" +
+const usage = "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|" +
 	"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]..."
 
 func main() { os.Exit(run(os.Args)) }
@@ -38,10 +38,6 @@ func run(args []string) int {
 		start = func(ctx context.Context, s settings) int { return syncRepos(ctx, s, operands) }
 	case command == "publisher" && len(operands) == 0:
 		start = runPublisher
-	case command == "switch" && len(operands) == 2 && (operands[1] == "on" || operands[1] == "off"):
-		start = func(ctx context.Context, s settings) int {
-			return switchRepo(ctx, s, operands[0], operands[1] == "on")
-		}
 	case command == "status" && len(operands) == 1:
 		start = func(ctx context.Context, s settings) int { return status(ctx, s, operands[0]) }
 	case command == "policy" && len(operands) > 1:

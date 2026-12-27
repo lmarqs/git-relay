@@ -214,23 +214,6 @@ func TestSettingsLock(t *testing.T) {
 	shareSettings(t, root)
 }
 
-func TestRepoLockWaitsForASharedFlock(t *testing.T) {
-	t.Parallel()
-	r := newRepo(t)
-	held := flocked(t, filepath.Join(r.Path(), "git-sync.lock"), syscall.LOCK_SH)
-	r.LimitLock(100 * time.Millisecond)
-
-	if _, err := r.Lock(context.Background()); !errors.Is(err, ErrLocked) {
-		t.Errorf("Lock beside a shared flock = %v, want ErrLocked", err)
-	}
-	// Not Close: a child that another test is forking holds a duplicate until it
-	// execs, which would keep the file locked past the 100 ms.
-	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
-	takeLock(t, r)
-}
-
 // On synctest's clock, which the waits' polling alone moves on.
 func TestLockWaits(t *testing.T) {
 	t.Parallel()
@@ -470,10 +453,9 @@ func TestSettingsHandOnKeepsTheLock(t *testing.T) {
 	if _, err := ChangeSettings(context.Background(), root, 10*time.Millisecond); !errors.Is(err, ErrLocked) {
 		t.Errorf("a change after HandOn and Close = %v, want ErrLocked", err)
 	}
-	// What a shell script redirects would close a descriptor below 10.
 	left := descriptorsOn(t, file)
-	if len(left) != 1 || left[0] < 10 || closedOnExec(t, left[0]) {
-		t.Errorf("descriptors left = %v, want one of 10 or more that outlives exec", left)
+	if len(left) != 1 || closedOnExec(t, left[0]) {
+		t.Errorf("descriptors left = %v, want one that outlives exec", left)
 	}
 	for _, descriptor := range left {
 		syscall.Close(descriptor)

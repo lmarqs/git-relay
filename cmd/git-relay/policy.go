@@ -36,17 +36,9 @@ func editPolicy(ctx context.Context, s settings, name string, edit gitrepo.Polic
 	if err == nil {
 		err = repo.EditPolicy(ctx, edit)
 	}
-	var relayed bool
-	if err == nil {
-		relayed, err = repo.Relayed(ctx)
-	}
 	if err != nil {
 		say("git-relay policy: %s: %s", name, oneLine(err))
 		return 1
-	}
-	if !relayed && len(edit.Protect)+len(edit.Unprotect) > 0 {
-		say("git-relay policy: %s: the protected paths apply once the repository is switched to git-relay; "+
-			"until then the Bash server refuses .github/ to workers and nothing else", fullName(repo))
 	}
 	return 0
 }

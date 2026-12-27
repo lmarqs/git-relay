@@ -36,8 +36,6 @@ type Repo struct {
 	dir                    string
 	fetchTimeout, lockWait time.Duration
 	gitPath                string // "" is git from PATH; only tests set it
-	// The Bash publisher's.
-	publisherState string
 	// context.WithTimeout; only tests replace it, to start the clock later.
 	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
@@ -45,7 +43,6 @@ type Repo struct {
 func repoAt(dir string) *Repo {
 	return &Repo{
 		dir: dir, fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
-		publisherState: defaultPublisherState,
 	}
 }
 
@@ -53,26 +50,16 @@ func repoAt(dir string) *Repo {
 // stands for: a name ending in .git is that of another repository. GitHub's names
 // ignore case, so it does too.
 func Find(root, name string) (*Repo, error) {
-	if repos := FindAll(root, name); len(repos) > 0 {
-		return repos[0], nil
-	}
-	return nil, ErrNotFound
-}
-
-// FindAll returns every repository that name stands for in any case, the one
-// Find returns first.
-func FindAll(root, name string) []*Repo {
 	owner, repo, _ := strings.Cut(name, "/")
 	if !named(owner, repo) {
-		return nil
+		return nil, ErrNotFound
 	}
-	var repos []*Repo
 	for _, ownerDir := range subdirectories(root, owner) {
-		for _, dir := range subdirectories(ownerDir, repo+".git") {
-			repos = append(repos, repoAt(dir))
+		if dirs := subdirectories(ownerDir, repo+".git"); len(dirs) > 0 {
+			return repoAt(dirs[0]), nil
 		}
 	}
-	return repos
+	return nil, ErrNotFound
 }
 
 func named(owner, repo string) bool {
@@ -233,7 +220,7 @@ func (r *Repo) install(ctx context.Context, v relay.View) error {
 	if err != nil {
 		return err
 	}
-	if err := r.makeRefs(ctx, current, v.Refs, relay.Managed); err != nil {
+	if err := r.makeRefs(ctx, current, v.Refs); err != nil {
 		return err
 	}
 	// The view may lack the upstream's default branch, as when it shows agents/fix
@@ -245,12 +232,30 @@ func (r *Repo) install(ctx context.Context, v relay.View) error {
 	return err
 }
 
-// makeRefs makes the refs of current that owned accepts equal want, deleting
-// those want lacks and leaving the others alone.
-func (r *Repo) makeRefs(ctx context.Context, current map[string]refValue, want map[string]string, owned func(ref string) bool) error {
+// Compare says of every branch, tag and Dolt ref that the repository or v has
+// whether Install would leave it as it is. The caller holds the repository's lock.
+func (r *Repo) Compare(ctx context.Context, v relay.View) (map[string]bool, error) {
+	current, err := r.refs(ctx, "refs/heads", "refs/tags", "refs/dolt")
+	if err != nil {
+		return nil, err
+	}
+	same := map[string]bool{}
+	for ref := range v.Refs {
+		same[ref] = false
+	}
+	for ref, held := range current {
+		object, shown := v.Refs[ref]
+		same[ref] = shown && held.object == object && !held.symbolic
+	}
+	return same, nil
+}
+
+// makeRefs makes the refs of current that relay.Managed accepts equal want,
+// deleting those want lacks and leaving the others alone.
+func (r *Repo) makeRefs(ctx context.Context, current map[string]refValue, want map[string]string) error {
 	var deletions, updates strings.Builder
 	for ref, held := range current {
-		if _, kept := want[ref]; !kept && owned(ref) {
+		if _, kept := want[ref]; !kept && relay.Managed(ref) {
 			fmt.Fprintf(&deletions, "delete %s %s\n", ref, held.object)
 		}
 	}

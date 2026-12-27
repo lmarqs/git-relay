@@ -68,10 +68,6 @@ func TestEditPolicy(t *testing.T) {
 	editPolicy(t, r, nil, []string{"refs/dolt/data"})
 	assertRefs("refs/dolt/")
 
-	relaytest.Git(t, r.Path(), "config", "--file", policyPath(r), "--add", "worker.publishRef", "refs/tags/v1")
-	editPolicy(t, r, nil, []string{"refs/tags/v1"})
-	assertRefs("refs/dolt/")
-
 	err := r.EditPolicy(context.Background(), PolicyEdit{Add: []string{"refs/dolt/a..b"}})
 	if err == nil || err.Error() != "invalid ref pattern: refs/dolt/a..b" {
 		t.Errorf("EditPolicy of a..b = %v", err)
@@ -100,7 +96,7 @@ func TestEditPolicyIsAllOrNothing(t *testing.T) {
 	}{
 		{[]string{"refs/dolt/", "refs/tags/x"}, nil, "unsupported publish ref: refs/tags/x"},
 		{[]string{"refs/dolt/"}, []string{"refs/heads/main"}, "unsupported publish ref: refs/heads/main"},
-		{[]string{"refs/dolt/"}, []string{"refs/tags/a..b"}, "invalid ref pattern: refs/tags/a..b"},
+		{[]string{"refs/dolt/"}, []string{"refs/dolt/a..b"}, "invalid ref pattern: refs/dolt/a..b"},
 	}
 	for _, c := range refused {
 		err := r.EditPolicy(context.Background(), PolicyEdit{Add: c.add, Remove: c.remove})

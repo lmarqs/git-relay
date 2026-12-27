@@ -146,7 +146,7 @@ func newServer(t *testing.T, settings ...string) *server {
 	if err := os.Symlink(filepath.Join(binaries, "pre-receive"), s.path("hooks", "pre-receive")); err != nil {
 		t.Fatal(err)
 	}
-	s.newRelayRepo("o/r")
+	s.newRepo("o/r")
 	relaytest.Git(t, s.repo, "config", "remote.github.url", "file://"+s.upstream)
 
 	s.gitleaks("exit 0")
@@ -157,11 +157,7 @@ func newServer(t *testing.T, settings ...string) *server {
 		"publisher.state=" + s.path("state"),
 		"publisher.protocols=https:file",
 		"relay.gitShell=" + gitShell,
-		// What the server installs for the repositories git-relay does not serve.
-		"bash.serve=" + relaytest.BashScript(t, "git-serve"),
-		"bash.sync=" + relaytest.BashScript(t, "git-sync"),
 		"relay.hooks=" + filepath.Join(dir, "hooks"),
-		"bash.publisherState=" + s.path("published"),
 	}, settings...)
 	s.writeShim()
 	s.startDaemon()
@@ -203,21 +199,10 @@ func (s *server) path(elements ...string) string {
 	return filepath.Join(append([]string{s.dir}, elements...)...)
 }
 
-// newBashRepo makes <root>/name.git, which mirrors the upstream and has not been
-// switched to git-relay.
-func (s *server) newBashRepo(name string) string {
+// newRepo makes <root>/name.git, without an upstream.
+func (s *server) newRepo(name string) string {
 	s.t.Helper()
-	repo := relaytest.NewBare(s.t, filepath.Join(s.root, name+".git"))
-	relaytest.Git(s.t, repo, "config", "remote.github.url", "file://"+s.upstream)
-	return repo
-}
-
-// newRelayRepo makes <root>/name.git, switched to git-relay.
-func (s *server) newRelayRepo(name string) string {
-	s.t.Helper()
-	repo := relaytest.NewBare(s.t, filepath.Join(s.root, name+".git"))
-	relaytest.Git(s.t, repo, "config", "relay.enabled", "true")
-	return repo
+	return relaytest.NewBare(s.t, filepath.Join(s.root, name+".git"))
 }
 
 func (s *server) gitleaks(script string) {
@@ -974,7 +959,7 @@ func TestAutoGCDoesNotKeepTheLock(t *testing.T) {
 		fmt.Sprintf("(%s) </dev/null >/dev/null 2>&1 &\ncase $PWD in */plain.git) : > %s ;; *) : > %s ;; esac\nexit 1",
 			waiting(release), quote(ranPlain), quote(ran)))
 	t.Cleanup(func() { touch(t, release) })
-	plain := s.newRelayRepo("o/plain")
+	plain := s.newRepo("o/plain")
 	for _, repo := range []string{s.repo, plain} {
 		// Two packs make auto gc due, and every transfer leaves one.
 		for _, setting := range [][]string{
@@ -1098,7 +1083,7 @@ func TestPushOutsideServeRefused(t *testing.T) {
 func TestUserPushesToARepoWithoutUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	plain := s.newRelayRepo("o/plain")
+	plain := s.newRepo("o/plain")
 	c := s.clone("user-1")
 	head := c.commit("work", "work\n")
 	c.git("remote", "set-url", "origin", "user-1@relay:o/plain.git")
@@ -1113,7 +1098,7 @@ func TestUserPushesToARepoWithoutUpstream(t *testing.T) {
 func TestSyncRefreshes(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	plain := s.newRelayRepo("o/plain")
+	plain := s.newRepo("o/plain")
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream, "main:refs/heads/kept")
 
 	added := s.upstreamCommit("added")
@@ -1131,7 +1116,7 @@ func TestSyncRefreshes(t *testing.T) {
 	}
 
 	// One repo that fails does not stop the others.
-	broken := s.newRelayRepo("a/broken")
+	broken := s.newRepo("a/broken")
 	relaytest.Git(t, broken, "config", "remote.github.url", "file://"+s.path("missing"))
 	added = s.upstreamCommit("after the broken repo")
 	got := s.relay("sync")
@@ -1151,11 +1136,11 @@ func TestUsage(t *testing.T) {
 	s := newServer(t)
 	for _, args := range [][]string{
 		{}, {"status"}, {"serve", "x"}, {"sync", "o/r", "o/r"}, {"publisher", "x"}, {"status", "o/r", "x"},
-		{"switch", "o/r"}, {"switch", "o/r", "maybe"}, {"policy"}, {"policy", "o/r"}, {"policy", "o/r", "--add"},
+		{"switch", "o/r", "on"}, {"policy"}, {"policy", "o/r"}, {"policy", "o/r", "--add"},
 		{"policy", "o/r", "refs/dolt/data"}, {"policy", "o/r", "--drop", "refs/dolt/data"},
 	} {
 		got := s.relay(args...)
-		want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|switch OWNER/REPO on|off|" +
+		want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|" +
 			"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]...\n"
 		if got.exit != 2 || got.stderr != want {
 			t.Errorf("git-relay %q = %+v, want exit 2 and %q", args, got, want)
@@ -1348,7 +1333,7 @@ func TestServeRefreshesBeforeReceivePack(t *testing.T) {
 func TestServeDoesNotRefreshARepoWithoutUpstream(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	plain := s.newRelayRepo("o/plain")
+	plain := s.newRepo("o/plain")
 	seed := relaytest.NewWork(t)
 	seed.Commit(t, "work", map[string]string{"file": "kept\n"})
 	// Fetched into place: a push would run the hook.
@@ -1369,59 +1354,50 @@ func TestServeRefusesOtherCommands(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	shell := s.fakeShell()
-	for _, command := range []string{"git-serve", "git-serve x", "no-interactive-login", "ls -la",
-		"git-upload-packx foo", "sh -c 'git-upload-pack x'"} {
+	for command, want := range map[string]string{
+		"":                               "there is no shell here, only git fetch and git push",
+		"git-serve":                      "command not allowed: git-serve",
+		"git-serve x":                    "command not allowed: git-serve x",
+		"no-interactive-login":           "command not allowed: no-interactive-login",
+		"ls -la":                         "command not allowed: ls -la",
+		"git-upload-packx foo":           "command not allowed: git-upload-packx foo",
+		"sh -c 'git-upload-pack x'":      "command not allowed: sh -c 'git-upload-pack x'",
+		"git-upload-pack o/r.git":        "the command names no quoted path: git-upload-pack o/r.git",
+		"git-upload-pack 'o/r.git' x":    "the command names no quoted path: git-upload-pack 'o/r.git' x",
+		"a phrase of bd's: fetch  first": "command not allowed: a phrase of bd's: f-etch  first",
+	} {
 		got := s.serve(command, shell)
-		if want := "git-serve: command not allowed: " + command + "\n"; got.exit != 1 || got.stdout != "" || got.stderr != want {
-			t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
+		if want := "git-serve: " + want + "\n"; got.exit != 1 || got.stdout != "" || got.stderr != want {
+			t.Errorf("%q = %+v, want exit 1 and %q", command, got, want)
 		}
-	}
-	// The Bash server answers, in its own words.
-	got := s.serve("echo fetch first", shell)
-	if want := "git-serve: command not allowed: echo fetch first\n"; got.exit != 1 || got.stdout != "" || got.stderr != want {
-		t.Errorf("a command holding a phrase bd retries on = %+v, want %q", got, want)
 	}
 }
 
 func TestServePassesTransportCommandsToGitShell(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.newRelayRepo("o/plain")
+	s.newRepo("o/plain")
 	shell := s.fakeShell()
 	for _, command := range []string{"git-receive-pack 'o/plain.git'", "git upload-pack 'o/plain.git'"} {
 		if got := s.serve(command, shell); got.exit != 0 || got.shell() != ran(command) || got.stderr != "" {
 			t.Errorf("%s = %+v", command, got)
 		}
 	}
-	// git-shell refuses these itself.
-	for _, command := range []string{"git-upload-pack o/r.git", "git-upload-pack 'o/r.git' x"} {
-		got := s.serve(command, shell)
-		if got.exit != 0 || got.stdout != "shell -c "+command+"\nlock=unset\n" || got.stderr != "" {
-			t.Errorf("%s = %+v", command, got)
-		}
-	}
 }
 
-func TestEmptyCommandRunsGitShell(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	if got := s.serve("", s.fakeShell()); got.exit != 0 || got.stdout != ran("") || got.stderr != "" {
-		t.Errorf("serve = %+v", got)
-	}
-}
+const noSuchRepository = ": no such repository; name it as OWNER/REPO\n"
 
-func TestServeHandsOddPathsToGitShell(t *testing.T) {
+func TestServeRefusesAPathThatNamesNoRepository(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	shell := s.fakeShell()
-	for _, path := range []string{"../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git", "./none.git", "~/none.git"} {
-		command := "git-upload-pack '" + path + "'"
-		got := s.serve(command, shell)
-		if got.exit != 0 || got.stdout != "shell -c "+command+"\nlock=unset\n" {
-			t.Errorf("%s = %+v", command, got)
-		}
-		if want := "git-serve: not refreshing an unexpected repository path\n"; got.stderr != want {
-			t.Errorf("%s warned %q, want %q", command, got.stderr, want)
+	s.newRepo("ownerless")
+	for _, path := range []string{
+		"other/tool.git", "ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
+		"~nobody-here/o/r.git", "o/r/x.git", "",
+	} {
+		got := s.serve("git-upload-pack '"+path+"'", s.fakeShell())
+		if want := "git-serve: " + path + noSuchRepository; got.exit != 1 || got.stdout != "" || got.stderr != want {
+			t.Errorf("%q = %+v, want exit 1 and %q", path, got, want)
 		}
 	}
 }
@@ -1454,24 +1430,11 @@ func TestServeRefusesAnOddPathToAMirroredRepo(t *testing.T) {
 		for _, service := range []string{"git-upload-pack", "git receive-pack", "git-upload-archive"} {
 			command := service + " " + gitQuote(path)
 			got := s.serve(command, shell)
-			want := "git-serve: " + path + ": name the repository as on GitHub, OWNER/REPO\n"
-			if strings.Contains(path, "behind") {
-				want = "git-serve: ./b-ehind.git: name the repository as on GitHub, OWNER/REPO\n"
-			}
+			want := "git-serve: " + strings.Replace(path, "behind", "b-ehind", 1) + noSuchRepository
 			if got.exit != 1 || got.stdout != "" || got.stderr != want {
 				t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
 			}
 		}
-	}
-}
-
-func TestServeRefusesAHomeItCannotLookInto(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	got := s.serve("git-upload-pack '~nobody-here/o/r.git'", s.fakeShell())
-	want := "git-serve: ~nobody-here/o/r.git: name the repository as on GitHub, OWNER/REPO\n"
-	if got.exit != 1 || got.stdout != "" || got.stderr != want {
-		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
 }
 
@@ -1493,35 +1456,6 @@ func TestServeFindsARepoInAnyCase(t *testing.T) {
 		if main := objectAt(t, s.repo, "refs/heads/main"); main != added {
 			t.Errorf("main is %q, want %q", main, added)
 		}
-	}
-}
-
-func TestServeSaysHowToAddAMissingRepo(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	shell := s.fakeShell()
-	got := s.serve("git-upload-pack 'other/tool.git'", shell)
-	want := "git-serve: other/tool is not on the git server; add it from the workstation: " +
-		"mise run git-server:repo other/tool --from https://github.com/other/tool.git\n"
-	if got.exit != 1 || got.stdout != "" || got.stderr != want {
-		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
-	}
-	// git-relay words its own answer for a switched repo, here one without an
-	// owner, whose name holds a phrase bd retries on.
-	s.newRelayRepo("behind")
-	if got := s.serve("git-upload-pack 'behind.git'", shell); got.exit != 1 || retryPhrases.MatchString(got.stderr) {
-		t.Errorf("a repo without an owner named by a phrase bd retries on = %+v", got)
-	}
-}
-
-func TestServeRefusesAnAddressWithoutAnOwner(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	s.newRelayRepo("r")
-	got := s.serve("git-upload-pack 'r.git'", s.fakeShell())
-	want := "git-serve: r.git: name the repository as on GitHub, OWNER/REPO\n"
-	if got.exit != 1 || got.stdout != "" || got.stderr != want {
-		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
 }
 
@@ -1562,14 +1496,12 @@ func TestGitShellRunsGitServeFromItsCommands(t *testing.T) {
 	}
 }
 
-// Clients of a switched repository see branches, tags and Dolt refs alone,
-// whatever else it holds and whatever its own config says.
 // Without an upstream there is nothing to show the same as: a user keeps every
-// namespace, as with the Bash server.
-func TestSwitchedLocalRepoHidesNothing(t *testing.T) {
+// namespace.
+func TestLocalRepoHidesNothing(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	repo := s.newRelayRepo("o/local")
+	repo := s.newRepo("o/local")
 	c := s.clone("user-1")
 	head := c.commit("work", "work\n")
 	address := "user-1@relay:o/local.git"
@@ -1584,7 +1516,9 @@ func TestSwitchedLocalRepoHidesNothing(t *testing.T) {
 	}
 }
 
-func TestSwitchedRepoShowsNoPrivateRefs(t *testing.T) {
+// Clients of a repository with an upstream see branches, tags and Dolt refs
+// alone, whatever else it holds and whatever its own config says.
+func TestMirroredRepoShowsNoPrivateRefs(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	s.optIn("refs/dolt/data")
@@ -1594,14 +1528,11 @@ func TestSwitchedRepoShowsNoPrivateRefs(t *testing.T) {
 		t.Fatalf("sync = %+v", got)
 	}
 	main := objectAt(t, s.repo, "refs/heads/main")
-	private := []string{
-		"refs/legacy/heads/work", "refs/vetted/heads/work", "refs/mirrored/dolt/old", "refs/upstream/heads/main",
-		"refs/keep/one",
-	}
+	private := []string{"refs/keep/heads/work", "refs/keep/dolt/old", "refs/notes/one"}
 	for _, ref := range private {
 		relaytest.Git(t, s.repo, "update-ref", ref, main)
 	}
-	relaytest.Git(t, s.repo, "config", "transfer.hideRefs", "!refs/legacy")
+	relaytest.Git(t, s.repo, "config", "transfer.hideRefs", "!refs/keep")
 	relaytest.Git(t, s.repo, "config", "core.hooksPath", s.path("nowhere"))
 	c := s.clone("worker-1")
 
@@ -1617,38 +1548,26 @@ func TestSwitchedRepoShowsNoPrivateRefs(t *testing.T) {
 		c.refused("couldn't find remote ref", "fetch", "-q", "origin", ref)
 	}
 	c.commit("work", "work\n")
-	c.refused("deny updating a hidden ref", "push", "origin", "HEAD:refs/legacy/heads/work")
+	c.refused("deny updating a hidden ref", "push", "origin", "HEAD:refs/keep/heads/work")
 	// The hook runs although the repo names no directory that has one.
 	c.refused("main belongs to the upstream; push a new branch", "push", "origin", "HEAD:refs/heads/main")
 }
 
-func TestServeRefusesArchiveOfASwitchedRepo(t *testing.T) {
+func TestServeRefusesArchive(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.newRelayRepo("o/plain")
+	s.newRepo("o/plain")
 	for _, name := range []string{"o/r", "o/plain"} {
 		got := s.serve("git-upload-archive '"+name+".git'", s.fakeShell())
-		want := "git-serve: " + name + ": git archive is refused on a repository switched to git-relay\n"
+		want := "git-serve: " + name + ": git archive is refused\n"
 		if got.exit != 1 || got.stdout != "" || got.stderr != want {
 			t.Errorf("%s = %+v, want exit 1 and %q", name, got, want)
 		}
 	}
 }
 
-// git-shell takes its settings from the request, which only a plain name gives it.
-func TestServeRefusesAnOddPathToASwitchedRepoWithoutUpstream(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	s.newRelayRepo("o/plain")
-	got := s.serve("git-upload-pack './o/plain.git'", s.fakeShell())
-	want := "git-serve: ./o/plain.git: name the repository as on GitHub, OWNER/REPO\n"
-	if got.exit != 1 || got.stdout != "" || got.stderr != want {
-		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
-	}
-}
-
 // Git runs no hook where it finds none, and then takes every push.
-func TestSwitchedPushNeedsOurHook(t *testing.T) {
+func TestPushNeedsOurHook(t *testing.T) {
 	t.Parallel()
 	for name, spoil := range map[string]func(t *testing.T, hook string){
 		"missing":     func(*testing.T, string) {},
@@ -1720,14 +1639,16 @@ func TestServeStopsWaitingForTheLockWhenToldTo(t *testing.T) {
 	held := s.takeLock()
 	defer held.Close()
 
-	reads, path := s.countingReads()
-	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell(), path)
+	cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// Once serve has twice found the repo switched, it can only wait for the lock.
-	reads(2)
-	// The second read is recorded before git has exited.
+	// Once serve holds the settings lock, only the repository's is left to wait for.
+	for deadline := time.Now().Add(limit); s.changeCanStart(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("serve never took the settings lock: %s", stderr)
+		}
+	}
 	time.Sleep(500 * time.Millisecond)
 	stopped := time.Now()
 	cmd.Process.Signal(syscall.SIGTERM)
@@ -1826,50 +1747,12 @@ func TestLockFiles(t *testing.T) {
 	}
 }
 
-// The Bash scripts flock the same files: git-ref-policy status shares a
-// repository's lock, and git-serve the settings'.
-func TestRelayHonoursTheScriptsFlocks(t *testing.T) {
-	t.Parallel()
-	t.Run("a shared lock on the repository", func(t *testing.T) {
-		t.Parallel()
-		s := newServer(t)
-		held := flocked(t, filepath.Join(s.repo, "git-sync.lock"), syscall.LOCK_SH)
-		added := s.upstreamCommit("added")
-
-		cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(500 * time.Millisecond)
-		if stdout.String() != "" || objectAt(t, s.repo, "refs/heads/main") != "" {
-			t.Errorf("serve went ahead while the repo was locked: %q", stdout)
-		}
-		held.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Fatalf("serve: %v: %s", err, stderr)
-		}
-		if main := objectAt(t, s.repo, "refs/heads/main"); main != added {
-			t.Errorf("main is %q, want %q", main, added)
-		}
-	})
-	t.Run("a shared lock on the settings", func(t *testing.T) {
-		t.Parallel()
-		s := newServer(t)
-		flocked(t, filepath.Join(s.root, ".relay-settings.lock"), syscall.LOCK_SH)
-
-		if got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell()); got.exit != 0 {
-			t.Errorf("serve = %+v", got)
-		}
-	})
-}
-
 func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{
-		"status":     {"status", "o/r"},
-		"sync":       {"sync", "o/r"},
-		"switch off": {"switch", "o/r", "off"},
-		"policy":     {"policy", "o/r", "--add", "refs/dolt/data"},
+		"status": {"status", "o/r"},
+		"sync":   {"sync", "o/r"},
+		"policy": {"policy", "o/r", "--add", "refs/dolt/data"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1905,9 +1788,6 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 			if cmd.ProcessState.ExitCode() != 1 || stderr.String() != want {
 				t.Errorf("git-relay %q ended with %v, saying %q, want %q", args, cmd.ProcessState, stderr, want)
 			}
-			if got := relaytest.Git(t, s.repo, "config", "--default", "unset", "relay.enabled"); got != "true" {
-				t.Errorf("relay.enabled is %q, want it left set", got)
-			}
 			if _, err := os.Stat(filepath.Join(s.repo, "publish-policy")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("a policy was written: %v", err)
 			}
@@ -1926,7 +1806,7 @@ func TestNothingTheHookStartsInheritsTheLock(t *testing.T) {
 			s := newServer(t)
 			c, repo := s.clone("worker-1"), s.repo
 			if !upstream {
-				repo = s.newRelayRepo("o/plain")
+				repo = s.newRepo("o/plain")
 				c.git("remote", "set-url", "origin", "worker-1@relay:o/plain.git")
 			}
 			c.commit("work", "work\n")
@@ -2042,33 +1922,6 @@ func TestServeGivesTheLocksToGitShellAlone(t *testing.T) {
 	}
 }
 
-// countingReads returns the setting that puts first on PATH a git that records
-// each read of relay.enabled once it is done, and a wait for that many of them.
-func (s *server) countingReads() (wait func(n int), setting string) {
-	s.t.Helper()
-	git, err := exec.LookPath("git")
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	read := s.path("read")
-	relaytest.WriteScript(s.t, s.path("bin", "git"), quote(git)+` "$@"
-status=$?
-case "$*" in *relay.enabled*) echo >> `+quote(read)+` ;; esac
-exit $status`)
-	wait = func(n int) {
-		s.t.Helper()
-		for deadline := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
-			if reads, _ := os.ReadFile(read); len(reads) >= n {
-				return
-			}
-			if time.Now().After(deadline) {
-				s.t.Fatalf("relay.enabled was not read %d times", n)
-			}
-		}
-	}
-	return wait, "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
-}
-
 // shareSettings holds the server's settings lock from outside, as a request does.
 func (s *server) shareSettings() *gitrepo.SettingsLock {
 	s.t.Helper()
@@ -2137,22 +1990,11 @@ func (s *server) pausingGit() (setting, began, release string) {
 func TestRequestsHoldTheSettingsLock(t *testing.T) {
 	t.Parallel()
 	type request func(s *server) (cmd *exec.Cmd, began, release string)
-	handedTo := func(setting string, command string) request {
-		return func(s *server) (*exec.Cmd, string, string) {
+	for name, start := range map[string]request{
+		"a fetch handed to git-shell": func(s *server) (*exec.Cmd, string, string) {
 			pause, began, release := s.pausing()
 			relaytest.WriteScript(s.t, s.path("next"), pause)
-			cmd, _, _ := s.serveCommand(command, setting+"="+s.path("next"))
-			return cmd, began, release
-		}
-	}
-	for name, start := range map[string]request{
-		"a fetch handed to git-shell":         handedTo("relay.gitShell", "git-upload-pack 'o/r.git'"),
-		"a request handed to the Bash server": handedTo("bash.serve", "git-upload-pack 'o/other.git'"),
-		// Closing what it inherited on a descriptor it uses must not let go.
-		"a Bash server that reuses the single-digit descriptors": func(s *server) (*exec.Cmd, string, string) {
-			pause, began, release := s.pausing()
-			relaytest.WriteScript(s.t, s.path("next"), "exec 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-\n"+pause)
-			cmd, _, _ := s.serveCommand("git-upload-pack 'o/other.git'", "bash.serve="+s.path("next"))
+			cmd, _, _ := s.serveCommand("git-upload-pack 'o/r.git'", "relay.gitShell="+s.path("next"))
 			return cmd, began, release
 		},
 		"a push in the hook": func(s *server) (*exec.Cmd, string, string) {
@@ -2206,51 +2048,34 @@ func TestRequestsHoldTheSettingsLock(t *testing.T) {
 // A request that starts while settings change waits, then goes by the new ones.
 func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]struct {
-		start  func(s *server) (*exec.Cmd, *buffer)
-		change []string // git config arguments for o/r
-		want   string   // in the request's output
-	}{
-		"a fetch of a repo switched off": {func(s *server) (*exec.Cmd, *buffer) {
-			cmd, stdout, _ := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell())
-			return cmd, stdout
-		}, []string{"--unset", "relay.enabled"}, "args=0\n"},
-		"a fetch of a repo switched on": {func(s *server) (*exec.Cmd, *buffer) {
-			relaytest.Git(s.t, s.repo, "config", "--unset", "relay.enabled")
-			cmd, stdout, _ := s.serveCommand("git-upload-pack 'o/r.git'", s.reportingBash(), s.fakeShell())
-			return cmd, stdout
-		}, []string{"relay.enabled", "true"}, "shell -c git-upload-pack 'o/r.git'"},
-		"a sync": {func(s *server) (*exec.Cmd, *buffer) {
-			relaytest.WriteScript(s.t, s.path("sync"), `echo "git-sync $*"`)
-			s.settings = append(s.settings, "bash.sync="+s.path("sync"))
-			cmd, stdout, _ := s.relayCommand("sync")
-			return cmd, stdout
-		}, []string{"--unset", "relay.enabled"}, "git-sync"},
-		"a status": {func(s *server) (*exec.Cmd, *buffer) {
-			cmd, _, stderr := s.relayCommand("status", "o/r")
-			return cmd, stderr
-		}, []string{"--unset", "relay.enabled"}, "o/r is not switched to git-relay"},
+	for name, args := range map[string][]string{
+		"a fetch":  nil,
+		"a sync":   {"sync", "o/r"},
+		"a status": {"status", "o/r"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newServer(t)
 			changing := s.changeSettings()
 			defer changing.Close()
-			cmd, output := c.start(s)
+			cmd, stdout, stderr := s.serveCommand("git-upload-pack 'o/r.git'", s.fakeShell())
+			if args != nil {
+				cmd, stdout, stderr = s.relayCommand(args...)
+			}
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(500 * time.Millisecond)
-			if got := output.String(); got != "" {
-				t.Errorf("the request went ahead during the change: %q", got)
+			if stdout.String() != "" || stderr.String() != "" {
+				t.Errorf("the request went ahead during the change: %q, %q", stdout, stderr)
 			}
-			relaytest.Git(t, s.repo, append([]string{"config"}, c.change...)...)
+			relaytest.Git(t, s.repo, "config", "remote.github.url", "file://"+s.path("elsewhere"))
 			if err := changing.Close(); err != nil {
 				t.Fatal(err)
 			}
 			cmd.Wait()
-			if got := output.String(); !strings.Contains(got, c.want) {
-				t.Errorf("the request said %q, want %q", got, c.want)
+			if got := stderr.String(); !strings.Contains(got, "cannot reach the upstream") {
+				t.Errorf("the request said %q, want it to use the new address", got)
 			}
 		})
 	}
@@ -2259,53 +2084,32 @@ func TestRequestsWaitForAChangeUnderWay(t *testing.T) {
 // A change of settings waits for the requests under way.
 func TestChangesWaitForRequestsUnderWay(t *testing.T) {
 	t.Parallel()
-	for name, args := range map[string][]string{
-		"switch off": {"switch", "o/r", "off"},
-		"switch on":  {"switch", "o/bash", "on"},
-		"policy":     {"policy", "o/r", "--add", "refs/dolt/data"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newServer(t)
-			s.newBashRepo("o/bash")
-			settings := func() string {
-				var all strings.Builder
-				for _, file := range []string{"r.git/config", "bash.git/config", "r.git/publish-policy"} {
-					content, err := os.ReadFile(filepath.Join(s.root, "o", file))
-					if err != nil && !errors.Is(err, fs.ErrNotExist) {
-						t.Fatal(err)
-					}
-					all.Write(content)
-				}
-				return all.String()
-			}
-			before := settings()
-			request := s.shareSettings()
-			defer request.Close()
-			cmd, _, stderr := s.relayCommand(args...)
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			exited := make(chan error, 1)
-			go func() { exited <- cmd.Wait() }()
-			select {
-			case err := <-exited:
-				t.Fatalf("git-relay %q did not wait: %v: %s", args, err, stderr)
-			case <-time.After(500 * time.Millisecond):
-			}
-			if got := settings(); got != before {
-				t.Errorf("the settings changed under a request:\n%s", got)
-			}
-			if err := request.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := <-exited; err != nil {
-				t.Fatalf("git-relay %q: %v: %s", args, err, stderr)
-			}
-			if settings() == before {
-				t.Error("nothing changed")
-			}
-		})
+	s := newServer(t)
+	policy := filepath.Join(s.repo, "publish-policy")
+	request := s.shareSettings()
+	defer request.Close()
+	cmd, _, stderr := s.relayCommand("policy", "o/r", "--add", "refs/dolt/data")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		t.Fatalf("policy did not wait: %v: %s", err, stderr)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if _, err := os.Stat(policy); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the policy changed under a request: %v", err)
+	}
+	if err := request.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-exited; err != nil {
+		t.Fatalf("policy: %v: %s", err, stderr)
+	}
+	if _, err := os.Stat(policy); err != nil {
+		t.Errorf("nothing changed: %v", err)
 	}
 }
 
@@ -2318,12 +2122,10 @@ func TestNoCommandTakesARepositoryBeforeTheSettings(t *testing.T) {
 		hold func(*server) *gitrepo.SettingsLock // whom the command waits for
 		args []string                            // of git-relay, nil for a fetch from git-serve
 	}{
-		"a fetch":    {change, nil},
-		"a sync":     {change, []string{"sync", "o/r"}},
-		"a status":   {change, []string{"status", "o/r"}},
-		"switch on":  {request, []string{"switch", "o/r", "on"}},
-		"switch off": {request, []string{"switch", "o/r", "off"}},
-		"policy":     {request, []string{"policy", "o/r", "--add", "refs/dolt/data"}},
+		"a fetch":  {change, nil},
+		"a sync":   {change, []string{"sync", "o/r"}},
+		"a status": {change, []string{"status", "o/r"}},
+		"policy":   {request, []string{"policy", "o/r", "--add", "refs/dolt/data"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2375,262 +2177,12 @@ func TestServeStopsWaitingForAChangeWhenToldTo(t *testing.T) {
 	}
 }
 
-// What follows is how a server takes to git-relay one repo at a time.
-
-// reportingBash returns the setting that replaces git-serve-bash with a report
-// of where and with what environment it was run.
-func (s *server) reportingBash() string {
-	s.t.Helper()
-	path := s.path("bash-serve")
-	relaytest.WriteScript(s.t, path, `echo "args=$#"
-pwd -P
-env`)
-	return "bash.serve=" + path
-}
-
-// variables is an environment without what a shell sets for itself, sorted.
-func variables(environment []string) []string {
-	last := map[string]string{}
-	for _, variable := range environment {
-		name, value, _ := strings.Cut(variable, "=")
-		switch name {
-		case "PWD", "OLDPWD", "SHLVL", "_":
-		default:
-			last[name] = value
-		}
-	}
-	var all []string
-	for name, value := range last {
-		all = append(all, name+"="+value)
-	}
-	slices.Sort(all)
-	return all
-}
-
-// delegated runs serve for command from dir, and checks that git-serve-bash got
-// it there with the environment as it was and the settings the scripts read.
-func (s *server) delegated(dir, command string, env ...string) {
-	s.t.Helper()
-	cmd, stdout, stderr := s.serveCommand(command, append([]string{s.reportingBash()}, env...)...)
-	cmd.Dir = dir
-	if err := cmd.Run(); err != nil {
-		s.t.Errorf("serve %q: %v: %s", command, err, stderr)
-		return
-	}
-	lines := strings.Split(strings.TrimRight(stdout.String(), "\n"), "\n")
-	physical, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if stderr.String() != "" || len(lines) < 2 || lines[0] != "args=0" || lines[1] != physical {
-		s.t.Errorf("serve %q said %q and %q, want git-serve-bash run in %s", command, stdout, stderr, physical)
-		return
-	}
-	if got, want := variables(lines[2:]), variables(append(cmd.Env,
-		"GIT_ROOT="+s.root, "GITLEAKS="+s.path("gitleaks"), "GIT_SHELL="+gitShell,
-		"GIT_SYNC="+relaytest.BashScript(s.t, "git-sync"), "PUBLISH_STATE="+s.path("published"))); !slices.Equal(got, want) {
-		s.t.Errorf("serve %q gave git-serve-bash\n%q\nwant\n%q", command, got, want)
-	}
-}
-
-func TestServeDelegates(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	bash := s.newBashRepo("o/bash")
-	// A directory with a HEAD that is no repository.
-	if err := os.MkdirAll(filepath.Join(bash, "logs"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	touch(t, filepath.Join(bash, "logs", "HEAD"))
-	off := s.newBashRepo("o/off")
-	relaytest.Git(t, off, "config", "relay.enabled", "false")
-	commands := []string{
-		"", "ls -la", "git-serve", "echo fetch first",
-		"git-upload-pack o/r.git", "git-upload-pack 'o/r.git' x",
-		"git-upload-pack 'o/off.git'", "git-upload-pack 'other/tool.git'", "git-upload-pack 'r.git'",
-	}
-	for _, path := range []string{
-		"o/bash.git", "O/BASH", s.root + "/o/bash.git", "/o/bash.git", "./o/bash.git", "o//bash.git",
-		"~/o/bash.git", "o/bash.git/logs", "../etc.git", "o/a..b.git", "-x.git", "o/bash.git/../bash.git",
-	} {
-		for _, service := range []string{"git-upload-pack", "git receive-pack", "git-upload-archive"} {
-			commands = append(commands, service+" "+gitQuote(path))
-		}
-	}
-	for _, command := range commands {
-		s.delegated(s.root, command)
-	}
-	// From elsewhere too: what git-shell opens depends on where it runs.
-	s.delegated(s.dir, "git-upload-pack 'o/bash.git'")
-	for _, repo := range []string{bash, off} {
-		if got := allRefs(t, repo); got != "" {
-			t.Errorf("serve refreshed %s, which it does not serve:\n%s", repo, got)
-		}
-	}
-}
-
-// git-serve-bash takes the first name that matches in any case, whatever git-relay
-// would take, and would refresh a switched repo as it does its own.
-func TestServeRefusesANameThatAlsoMeansASwitchedRepo(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	if _, err := os.Stat(filepath.Join(s.root, "O")); err == nil {
-		t.Skip("the filesystem folds case, so no two repositories differ only in case")
-	}
-	s.newBashRepo("O/R")
-	for _, name := range []string{"O/R.git", "O/r.git"} {
-		got := s.serve("git-upload-pack '"+name+"'", s.reportingBash(), s.fakeShell())
-		want := "git-serve: " + name + ": name the repository as on GitHub, OWNER/REPO\n"
-		if got.exit != 1 || got.stdout != "" || got.stderr != want {
-			t.Errorf("%s = %+v, want exit 1 and %q", name, got, want)
-		}
-	}
-	command := "git-upload-pack 'o/r.git'"
-	if got := s.serve(command, s.reportingBash(), s.fakeShell()); got.exit != 0 || got.shell() != ran(command) {
-		t.Errorf("%s = %+v", command, got)
-	}
-}
-
-func TestServeDelegatesAnUnknownHomeWhereNothingIsSwitched(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
-	s.delegated(s.root, "git-upload-pack '~nobody-here/o/r.git'")
-}
-
 func TestServeStopsWhenItCannotHandOver(t *testing.T) {
 	t.Parallel()
-	for name, spoil := range map[string]func(s *server) []string{
-		"the setting cannot be read": func(s *server) []string {
-			relaytest.Git(s.t, s.repo, "config", "relay.enabled", "maybe")
-			return []string{s.reportingBash()}
-		},
-		"there is no git-serve-bash": func(s *server) []string {
-			relaytest.Git(s.t, s.repo, "config", "--unset", "relay.enabled")
-			return []string{"bash.serve=" + s.path("missing")}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newServer(t)
-			env := append(spoil(s), s.fakeShell())
-			got := s.serve("git-upload-pack 'o/r.git'", env...)
-			if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "git-serve: ") {
-				t.Errorf("serve = %+v, want exit 1 and a reason", got)
-			}
-			if main := objectAt(t, s.repo, "refs/heads/main"); main != "" {
-				t.Errorf("serve refreshed the repo: main is %q", main)
-			}
-		})
-	}
-}
-
-func TestSwitchHandsARepoOverAndBack(t *testing.T) {
-	t.Parallel()
 	s := newServer(t)
-	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
-	// A branch the upstream does not have.
-	relaytest.Git(t, s.repo, "fetch", "-q", s.upstream, "main:refs/heads/kept")
-
-	want := "o/r: kept refs/heads/kept as refs/legacy/heads/kept\no/r is switched to git-relay\n"
-	if got := s.relay("switch", "O/R", "on"); got.exit != 0 || got.stdout != want || got.stderr != "" {
-		t.Fatalf("switch on = %+v", got)
-	}
-	c := s.clone("worker-1")
-	head := c.commit("work", "work\n")
-	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
-	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != head {
-		t.Errorf("after switch on a push left the upstream at %q, want %q", got, head)
-	}
-
-	if got := s.relay("switch", "o/r", "off"); got.exit != 0 || got.stdout != "o/r is served by the Bash server\n" || got.stderr != "" {
-		t.Fatalf("switch off = %+v", got)
-	}
-	s.delegated(s.root, "git-upload-pack 'o/r.git'")
-	if got := s.relay("switch", "o/none", "on"); got.exit != 1 || !strings.Contains(got.stderr, "o/none") {
-		t.Errorf("switch of a missing repo = %+v", got)
-	}
-}
-
-// Git keeps no ref below another, so no name under refs/legacy would ever be
-// free.
-func TestSwitchOnRefusesARefNamedRefsLegacy(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
-	// A branch the upstream does not have, which switch on would keep.
-	relaytest.Git(t, s.repo, "fetch", "-q", s.upstream, "main:refs/heads/kept")
-	relaytest.Git(t, s.repo, "update-ref", "refs/legacy", "refs/heads/kept")
-	before := allRefs(t, s.repo)
-
-	got := s.relay("switch", "o/r", "on")
-
-	if got.exit != 1 || got.stdout != "" || !strings.Contains(got.stderr, "refs/legacy is a ref") {
-		t.Errorf("switch on = %+v, want it to refuse refs/legacy", got)
-	}
-	if after := allRefs(t, s.repo); after != before {
-		t.Errorf("the refs changed from\n%s\nto\n%s", before, after)
-	}
-	s.delegated(s.root, "git-upload-pack 'o/r.git'")
-	lock, err := gitrepo.ChangeSettings(context.Background(), s.root, time.Second)
-	if err != nil {
-		t.Fatalf("the settings lock is not free: %v", err)
-	}
-	lock.Close()
-}
-
-// git-sync gets the arguments git-relay got, and skips the switched repos, which
-// git-relay refreshes.
-func TestSyncDelegates(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	s.newBashRepo("o/bash")
-	log := s.path("synced")
-	sync := s.path("sync")
-	relaytest.WriteScript(t, sync, `echo "$#:$*" >> `+quote(log)+`
-exit ${SYNC_STATUS:-0}`)
-	s.settings = append(s.settings, "bash.sync="+sync)
-	synced := func() string {
-		t.Helper()
-		content, err := os.ReadFile(log)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		os.Remove(log)
-		return string(content)
-	}
-	// Each names to git-sync what the Bash server alone would look for.
-	cases := map[string]string{"": "0:\n", "o/bash": "1:o/bash\n", "O/BASH": "1:O/BASH\n", "a..b/x": "1:a..b/x\n"}
-	// Where the filesystem folds case, O/R is the switched repo itself.
-	if _, err := os.Stat(filepath.Join(s.root, "O")); err != nil {
-		cases["O/R"] = "1:O/R\n"
-	}
-	for name, want := range cases {
-		args := append([]string{"sync"}, strings.Fields(name)...)
-		if got := s.relay(args...); got.exit != 0 || got.stdout != "" || got.stderr != "" {
-			t.Errorf("git-relay %q = %+v", args, got)
-		}
-		if got := synced(); got != want {
-			t.Errorf("git-relay %q ran git-sync with %q, want %q", args, got, want)
-		}
-	}
-	added := s.upstreamCommit("added")
-	if got := s.relay("sync", "o/r"); got.exit != 0 || synced() != "" {
-		t.Errorf("sync of a switched repo = %+v, want no git-sync", got)
-	}
-	if got := objectAt(t, s.repo, "refs/heads/main"); got != added {
-		t.Errorf("sync left the switched repo at %q, want %q", got, added)
-	}
-
-	s.settings = append(s.settings, "SYNC_STATUS=1")
-	added = s.upstreamCommit("more")
-	for _, args := range [][]string{{"sync"}, {"sync", "o/bash"}} {
-		if got := s.relay(args...); got.exit != 1 || !strings.Contains(got.stderr, "git-sync: exit status 1") {
-			t.Errorf("git-relay %q with a failing git-sync = %+v", args, got)
-		}
-	}
-	if got := objectAt(t, s.repo, "refs/heads/main"); got != added {
-		t.Errorf("a failing git-sync left the switched repo at %q, want %q", got, added)
+	got := s.serve("git-upload-pack 'o/r.git'", "relay.gitShell="+s.path("missing"))
+	if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "git-serve: ") {
+		t.Errorf("serve = %+v, want exit 1 and a reason", got)
 	}
 }
 
@@ -2790,51 +2342,32 @@ func TestPushSharesTheQuarantineOnlyWhereThereIsRoom(t *testing.T) {
 // repositories, and a client's path loses one .git at most.
 func TestOneNameOneDirectory(t *testing.T) {
 	t.Parallel()
-	for name, switched := range map[string]string{"the shorter switched": "o/local", "the longer switched": "o/local.git"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newServer(t)
-			dirs := map[string]string{
-				"o/local":     filepath.Join(s.root, "o", "local.git"),
-				"o/local.git": filepath.Join(s.root, "o", "local.git.git"),
+	s := newServer(t)
+	c := s.clone("user-1")
+	head := c.commit("work", "work\n")
+	dirs := map[string]string{"o/local": s.newRepo("o/local"), "o/local.git": s.newRepo("o/local.git")}
+	for repo, dir := range dirs {
+		branch := "for-" + filepath.Base(dir)
+		address := "user-1@relay:" + repo + ".git"
+		c.git("push", "-q", address, "HEAD:refs/heads/"+branch)
+		if got := objectAt(t, dir, "refs/heads/"+branch); got != head {
+			t.Errorf("a push to %s left %s without it", address, dir)
+		}
+		if got, want := c.git("ls-remote", address), head+"\trefs/heads/"+branch; got != want {
+			t.Errorf("ls-remote %s = %q, want %q", address, got, want)
+		}
+		for _, command := range []string{"sync", "status"} {
+			if got := s.relay(command, repo); got.exit != 0 {
+				t.Errorf("%s %s = %+v", command, repo, got)
 			}
-			for _, dir := range dirs {
-				relaytest.NewBare(t, dir)
-			}
-			if got := s.relay("switch", switched, "on"); got.exit != 0 || got.stdout != switched+" is switched to git-relay\n" {
-				t.Fatalf("switch %s on = %+v", switched, got)
-			}
-			c := s.clone("user-1")
-			head := c.commit("work", "work\n")
-
-			for repo, dir := range dirs {
-				branch := "for-" + filepath.Base(dir)
-				address := "user-1@relay:" + repo + ".git"
-				c.git("push", "-q", address, "HEAD:refs/heads/"+branch)
-				if got := objectAt(t, dir, "refs/heads/"+branch); got != head {
-					t.Errorf("a push to %s left %s without it", address, dir)
-				}
-				if got, want := c.git("ls-remote", address), head+"\trefs/heads/"+branch; got != want {
-					t.Errorf("ls-remote %s = %q, want %q", address, got, want)
-				}
-				if relayed := strings.Contains(relaytest.Git(t, dir, "config", "--list"), "relay.enabled=true"); relayed != (repo == switched) {
-					t.Errorf("%s is switched: %v", dir, relayed)
-				}
-				if got := s.relay("sync", repo); got.exit != 0 {
-					t.Errorf("sync %s = %+v", repo, got)
-				}
-				status := s.relay("status", repo)
-				if (status.exit == 0) != (repo == switched) {
-					t.Errorf("status %s = %+v", repo, status)
-				}
-				if got := s.relay("policy", repo, "--add", "refs/dolt/"+filepath.Base(dir)); got.exit != 0 {
-					t.Errorf("policy %s = %+v", repo, got)
-				}
-				if got := relaytest.Git(t, dir, "config", "--file", "publish-policy", "--get-all", "worker.publishRef"); got != "refs/dolt/"+filepath.Base(dir) {
-					t.Errorf("%s has the policy %q", dir, got)
-				}
-			}
-		})
+		}
+		pattern := "refs/dolt/" + filepath.Base(dir)
+		if got := s.relay("policy", repo, "--add", pattern); got.exit != 0 {
+			t.Errorf("policy %s = %+v", repo, got)
+		}
+		if got := relaytest.Git(t, dir, "config", "--file", "publish-policy", "--get-all", "worker.publishRef"); got != pattern {
+			t.Errorf("%s has the policy %q", dir, got)
+		}
 	}
 }
 
@@ -2847,7 +2380,7 @@ func TestServeGivesGitTheDirectoryItChecked(t *testing.T) {
 	got := s.clone("worker-1").git("ls-remote", "worker-1@relay:o/r", "refs/heads/main")
 
 	if want := objectAt(t, s.upstream, "refs/heads/main") + "\trefs/heads/main"; got != want {
-		t.Errorf("ls-remote o/r = %q, want the switched repository's %q", got, want)
+		t.Errorf("ls-remote o/r = %q, want %q", got, want)
 	}
 }
 
@@ -2892,11 +2425,7 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status with the upstream down warned %q", got.stderr)
 	}
 
-	s.newBashRepo("o/bash")
-	if got := s.relay("status", "o/bash"); got.exit != 1 || got.stdout != "" || got.stderr != "o/bash is not switched to git-relay\n" {
-		t.Errorf("status of a repo not switched = %+v", got)
-	}
-	plain := s.newRelayRepo("o/plain")
+	plain := s.newRepo("o/plain")
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
 	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "protect .github\nlast refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
@@ -2959,18 +2488,4 @@ func TestPushToAProtectedPath(t *testing.T) {
 	c.git("push", "-q", "origin", "workflow")
 	change("more-infra", "infra/more.tf")
 	c.refused("push refused: more-infra changes infra, a protected path", "push", "origin", "more-infra")
-
-	off := s.relay("switch", "o/r", "off")
-	if want := "because the Bash server ignores the setting: infra\n"; off.exit != 0 || !strings.HasSuffix(off.stderr, want) {
-		t.Errorf("switch off = %+v, want a warning that ends in %q", off, want)
-	}
-
-	s.newBashRepo("o/bash")
-	got := s.relay("policy", "o/bash", "--protect", "infra")
-	if got.exit != 0 || !strings.Contains(got.stderr, "apply once the repository is switched to git-relay") {
-		t.Errorf("policy --protect of a repo not switched = %+v, want a warning", got)
-	}
-	if got := s.relay("policy", "o/bash", "--add", "refs/dolt/data"); got.exit != 0 || got.stderr != "" {
-		t.Errorf("policy --add of a repo not switched = %+v", got)
-	}
 }

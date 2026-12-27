@@ -11,8 +11,8 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// With no App installed, a push to github.com is refused before it is tried,
-// and one to another host goes out without credentials.
+// With no App installed, a push is refused before any host is asked: one to
+// github.com for want of the App, one elsewhere for want of a login.
 func TestPublishWithoutAnApp(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -31,29 +31,19 @@ func TestPublishWithoutAnApp(t *testing.T) {
 		session.URL = "https://" + host + "/o/r.git"
 		return outcomeOf(t)(p.publish(context.Background(), session, []relay.Publication{{Ref: branch, New: tip}}))
 	}
-	asked := func(host string) (requested, authorized bool) {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		return w.requested[host], w.authorized[host]
-	}
 
-	got := publish("github.com")
-
-	want := relay.Outcome{Result: relay.Refused, Detail: "no GitHub App on this server"}
-	if got != want {
-		t.Errorf("publish to github.com = %+v, want %+v", got, want)
+	for host, detail := range map[string]string{
+		"github.com":       "no GitHub App on this server",
+		"git.example.test": "git-relay has no login for the address in remote.github.url",
+	} {
+		if got, want := publish(host), (relay.Outcome{Result: relay.Refused, Detail: detail}); got != want {
+			t.Errorf("publish to %s = %+v, want %+v", host, got, want)
+		}
 	}
-	if requested, _ := asked("github.com"); requested {
-		t.Error("github.com was asked")
-	}
-
-	wantResult(t, publish("git.example.test"), relay.Accepted)
-
-	if at := f.ref(branch); at != tip {
-		t.Errorf("upstream has %q, want %q", at, tip)
-	}
-	if requested, authorized := asked("git.example.test"); !requested || authorized {
-		t.Errorf("git.example.test: asked = %t, with a credential = %t", requested, authorized)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.requested) != 0 {
+		t.Errorf("asked %v", w.requested)
 	}
 }
 

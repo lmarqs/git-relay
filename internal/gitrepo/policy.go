@@ -24,7 +24,6 @@ const (
 	unprotectedKey = "worker.unprotectedPath"
 
 	doltPatternPrefix = "refs/dolt/"
-	tagPatternPrefix  = "refs/tags/"
 )
 
 // defaultProtected is what a repository protects until its policy says
@@ -43,8 +42,7 @@ func (r *Repo) EditPolicy(ctx context.Context, edit PolicyEdit) error {
 	if err := r.checkPatterns(ctx, edit.Add, doltPatternPrefix); err != nil {
 		return err
 	}
-	// Old policies hold tag patterns, which can only be removed.
-	if err := r.checkPatterns(ctx, edit.Remove, doltPatternPrefix, tagPatternPrefix); err != nil {
+	if err := r.checkPatterns(ctx, edit.Remove, doltPatternPrefix); err != nil {
 		return err
 	}
 	for _, paths := range []*[]string{&edit.Protect, &edit.Unprotect} {

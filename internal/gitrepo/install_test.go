@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lmarqs/git-relay/internal/relay"
 	"github.com/lmarqs/git-relay/internal/relaytest"
@@ -76,7 +77,7 @@ func TestFetchThenInstall(t *testing.T) {
 		agent+":refs/heads/agents/fix", "refs/tags/v1", main+":refs/dolt/data", main+":refs/dolt/other")
 	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 	u.work.Git(t, "push", "--quiet", r.Path(),
-		agent+":refs/heads/stale", agent+":refs/dolt/other", agent+":refs/legacy/heads/keep")
+		agent+":refs/heads/stale", agent+":refs/dolt/other", agent+":refs/keep/heads/keep")
 
 	want := map[string]string{
 		"refs/heads/master": main,
@@ -100,8 +101,8 @@ func TestFetchThenInstall(t *testing.T) {
 	}
 
 	refreshAndCompare("first fetch")
-	if kept := refsIn(t, r.Path(), "refs/legacy"); kept["refs/legacy/heads/keep"] != agent {
-		t.Errorf("unmanaged refs = %v, want refs/legacy/heads/keep", kept)
+	if kept := refsIn(t, r.Path(), "refs/keep"); kept["refs/keep/heads/keep"] != agent {
+		t.Errorf("unmanaged refs = %v, want refs/keep/heads/keep", kept)
 	}
 
 	data := u.unrelatedCommit(t)
@@ -123,33 +124,6 @@ func TestFetchThenInstall(t *testing.T) {
 	delete(want, "refs/heads/foo")
 	want["refs/heads/foo/bar"] = main
 	refreshAndCompare("a branch became a directory")
-}
-
-// The Bash server's own records of the upstream have to be as it left them when
-// a repository goes back to it.
-func TestRefreshLeavesTheBashRecordsAlone(t *testing.T) {
-	t.Parallel()
-	r := newRepo(t)
-	u := newUpstream(t, r)
-	main := u.work.Commit(t, "one", map[string]string{"a": "1"})
-	old := u.work.Commit(t, "two", map[string]string{"a": "2"})
-	u.work.Git(t, "push", "--quiet", r.Path(),
-		old+":refs/upstream/heads/dev", old+":refs/upstream/heads/foo", old+":refs/upstream/tags/v0",
-		old+":refs/upstream/dolt/data", old+":refs/mirrored/dolt/data")
-	records := refsIn(t, r.Path(), "refs/upstream", "refs/mirrored")
-	u.push(t, main+":refs/heads/main", main+":refs/heads/foo/bar", main+":refs/heads/agents/fix",
-		main+":refs/tags/v1", main+":refs/dolt/data")
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
-
-	for range 2 {
-		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if got := refsIn(t, r.Path(), "refs/upstream", "refs/mirrored"); !maps.Equal(got, records) {
-		t.Errorf("the Bash records = %v, want %v", got, records)
-	}
 }
 
 func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
@@ -251,14 +225,14 @@ func TestFetchForgetsADefaultBranchTheUpstreamNoLongerNames(t *testing.T) {
 func symbolicRef(t *testing.T, r *Repo, u upstream, name string) string {
 	t.Helper()
 	commit := u.work.Commit(t, "kept", map[string]string{"kept": name})
-	u.work.Git(t, "push", "--quiet", "--force", r.Path(), commit+":refs/legacy/heads/keep")
-	relaytest.Git(t, r.Path(), "symbolic-ref", name, "refs/legacy/heads/keep")
+	u.work.Git(t, "push", "--quiet", "--force", r.Path(), commit+":refs/keep/heads/keep")
+	relaytest.Git(t, r.Path(), "symbolic-ref", name, "refs/keep/heads/keep")
 	return commit
 }
 
 func wantTargetKept(t *testing.T, r *Repo, commit string) {
 	t.Helper()
-	if kept := refsIn(t, r.Path(), "refs/legacy"); kept["refs/legacy/heads/keep"] != commit {
+	if kept := refsIn(t, r.Path(), "refs/keep"); kept["refs/keep/heads/keep"] != commit {
 		t.Errorf("the symbolic ref's target = %v, want %s", kept, commit)
 	}
 }
@@ -343,5 +317,56 @@ func TestFetchRemovesSymbolicRefsAndNotTheirTargets(t *testing.T) {
 			}
 			wantTargetKept(t, r, kept)
 		})
+	}
+}
+
+func TestInstallRecordsWhenItSucceeded(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	if at, ok := r.RefreshedAt(); ok {
+		t.Errorf("RefreshedAt before any refresh = %v", at)
+	}
+	u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
+	before := time.Now()
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+		t.Fatal(err)
+	}
+	at, ok := r.RefreshedAt()
+	if !ok || at.Before(before.Add(-time.Second)) || at.After(time.Now()) {
+		t.Errorf("RefreshedAt = %v, %v; want about %v", at, ok, before)
+	}
+
+	// A failed Install records nothing.
+	err := r.Install(context.Background(), relay.View{Refs: map[string]string{"refs/heads/x": strings.Repeat("1", 40)}})
+	if again, _ := r.RefreshedAt(); err == nil || !again.Equal(at) {
+		t.Errorf("after a failed Install: %v, RefreshedAt = %v, want %v", err, again, at)
+	}
+}
+
+func TestCompare(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	work := relaytest.NewWork(t)
+	main := work.Commit(t, "one", map[string]string{"a": "1"})
+	other := work.Commit(t, "two", map[string]string{"a": "2"})
+	work.Git(t, "push", "--quiet", r.Path(), main+":refs/heads/main", main+":refs/heads/moved", main+":refs/heads/extra",
+		main+":refs/dolt/data", other+":refs/keep/heads/other")
+	relaytest.Git(t, r.Path(), "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+
+	got, err := r.Compare(context.Background(), relay.View{Refs: map[string]string{
+		"refs/heads/main": main, "refs/heads/moved": other, "refs/heads/missing": main, "refs/heads/alias": main,
+		"refs/dolt/data": main,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]bool{
+		"refs/heads/main": true, "refs/heads/moved": false, "refs/heads/missing": false,
+		"refs/heads/extra": false, "refs/heads/alias": false, "refs/dolt/data": true,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("Compare = %v, want %v", got, want)
 	}
 }

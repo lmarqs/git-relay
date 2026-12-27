@@ -13,8 +13,6 @@ running `git`. It implements no part of the Git protocol.
   scan rest on `git log --diff-merges=remerge`, which shows where a merge differs from a clean merge of its parents. The
   `.github/` rule also turns rename detection off, so that a merge cannot carry a change into that directory unseen.
 - A push must be refusable as a whole, before any of its refs moves.
-- git-relay shares bare repositories and their locks with the Bash server, so that one repository can be switched and
-  switched back.
 
 ## Options
 
@@ -23,8 +21,8 @@ running `git`. It implements no part of the Git protocol.
 - **A server of git-relay's own that speaks the Git protocol.** It would decide on a push without a hook or a lock
   passed between processes. It would have to redo what `receive-pack` does: quarantine, a say over
   the whole push before any ref moves, and atomic ref updates for a client that asks for them.
-- **System Git** (chosen). `receive-pack` quarantines, runs the hook and updates the refs, gitleaks reads history
-  by running Git, and the repositories stay ones the Bash server can use.
+- **System Git** (chosen). `receive-pack` quarantines, runs the hook and updates the refs, and gitleaks reads history
+  by running Git.
 
 ## Consequences
 

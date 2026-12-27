@@ -16,7 +16,7 @@ func Judge(actor string, s Snapshot, u Update) Decision {
 func judge(actor string, s Snapshot, u Update, branches []string) Decision {
 	user := strings.HasPrefix(actor, "user-")
 	if !user && !strings.HasPrefix(actor, "worker-") {
-		return refuse("push refused: unknown git actor '" + actor + "'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)")
+		return refuse("push refused: unknown git actor '" + actor + "'; the key's authorized_keys line must set GIT_ACTOR")
 	}
 	mirrored := s.Upstream != ""
 	if user && !mirrored {

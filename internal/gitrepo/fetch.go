@@ -22,8 +22,7 @@ import (
 // leaves no mark.
 type LogIn func(ctx context.Context, url string) (relay.Login, error)
 
-// The upstream's refs are kept apart from what the Bash server records about the
-// upstream, which it must find as it left it.
+// The upstream's refs, kept apart from those that clients see.
 const (
 	relayPrefix       = relay.MirrorPrefix
 	relayBranchPrefix = relayPrefix + "heads/"

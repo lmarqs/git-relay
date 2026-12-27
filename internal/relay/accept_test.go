@@ -349,7 +349,7 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 		f := passingPush()
 		f.errs = map[string]error{"Scan": errors.New("gitleaks is missing\nexit status 127\n")}
 		got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
-		checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
+		checkRefusal(t, got, "push refused: x secret scanner unavailable\n"+
 			"  gitleaks is missing\n  exit status 127")
 		f.checkNothingPublished(t)
 	})
@@ -359,7 +359,7 @@ func TestAcceptShowsTheEndOfAScanError(t *testing.T) {
 	f := passingPush()
 	f.errs = map[string]error{"Scan": errors.New("one\ntwo\nthree\nfour\nfive\nsix\n")}
 	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
-	checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
+	checkRefusal(t, got, "push refused: x secret scanner unavailable\n"+
 		"  two\n  three\n  four\n  five\n  six")
 }
 
@@ -367,7 +367,7 @@ func TestAcceptKeepsATrailingBlankLineOfAScanError(t *testing.T) {
 	f := passingPush()
 	f.errs = map[string]error{"Scan": errors.New("one\ntwo\nthree\nfour\nfive\nsix\n\n")}
 	got := f.accept(t, "worker-1", pushSnapshot(), branchUpdate)
-	checkRefusal(t, got, "push refused: x secret scanner unavailable; rerun mise run git-server:up\n"+
+	checkRefusal(t, got, "push refused: x secret scanner unavailable\n"+
 		"  three\n  four\n  five\n  six\n  ")
 }
 
@@ -508,7 +508,7 @@ func TestAcceptNothingToPublishTakesNoLock(t *testing.T) {
 // may hold words bd sync would retry on.
 func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 	behind := Update{"refs/heads/behind", "old", "new"}
-	const scanFailed = "push refused: x secret scanner unavailable; rerun mise run git-server:up\n  "
+	const scanFailed = "push refused: x secret scanner unavailable\n  "
 	tests := []struct {
 		name, actor string
 		u           Update
@@ -516,7 +516,7 @@ func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 		want        string
 	}{
 		{"actor", "stale info", branchUpdate, func(*fakePush) {},
-			"push refused: unknown git actor 's-tale info'; the key's authorized_keys line must set GIT_ACTOR (rerun mise run git-server:up)"},
+			"push refused: unknown git actor 's-tale info'; the key's authorized_keys line must set GIT_ACTOR"},
 		{"name rule", "worker-1", Update{"refs/heads/behind", "old", ""}, func(*fakePush) {},
 			"workers cannot delete branches: b-ehind"},
 		{"ref", "worker-1", behind, func(f *fakePush) { f.kind = NotCommit },

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,9 +20,8 @@ const (
 )
 
 type settings struct {
-	root, hooks, gitleaks, gitShell         string
-	socket, state, appID, protocols         string
-	bashServe, bashSync, bashPublisherState string
+	root, hooks, gitleaks, gitShell string
+	socket, state, appID, protocols string
 	// 0 leaves the limit to what is timed. A push holds its repository's lock: one
 	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
 	// makes that request fail.
@@ -32,15 +30,12 @@ type settings struct {
 
 func defaultSettings() settings {
 	return settings{
-		root:               "/srv/git",
-		hooks:              "/usr/local/share/git-relay-hooks",
-		gitleaks:           "/usr/local/bin/gitleaks",
-		gitShell:           "git-shell",
-		socket:             publisher.DefaultSocket,
-		state:              "/var/lib/git-relay",
-		bashServe:          "/usr/local/bin/git-serve-bash",
-		bashSync:           "/usr/local/bin/git-sync",
-		bashPublisherState: "/var/lib/git-publish",
+		root:     "/srv/git",
+		hooks:    "/usr/local/share/git-relay-hooks",
+		gitleaks: "/usr/local/bin/gitleaks",
+		gitShell: "git-shell",
+		socket:   publisher.DefaultSocket,
+		state:    "/var/lib/git-relay",
 	}
 }
 
@@ -96,12 +91,6 @@ func (s *settings) set(key, value string) error {
 		return nil
 	case "publisher.pushtimeout":
 		return setLimit(&s.pushTimeout, value)
-	case "bash.serve":
-		return setPath(&s.bashServe, value)
-	case "bash.sync":
-		return setProgram(&s.bashSync, value)
-	case "bash.publisherstate":
-		return setPath(&s.bashPublisherState, value)
 	}
 	return errors.New("unknown setting")
 }
@@ -137,19 +126,4 @@ func setLimit(to *time.Duration, value string) error {
 	}
 	*to = d
 	return nil
-}
-
-func (s settings) bashEnvironment() []string {
-	return append(os.Environ(),
-		"GIT_ROOT="+s.root, "GITLEAKS="+asFile(s.gitleaks), "GIT_SHELL="+s.gitShell,
-		"GIT_SYNC="+s.bashSync, "PUBLISH_STATE="+s.bashPublisherState)
-}
-
-// asFile returns the path of a program that may be a name on PATH. The Bash
-// server's scripts look for the scanner as a file only.
-func asFile(program string) string {
-	if path, err := exec.LookPath(program); err == nil {
-		return path
-	}
-	return program
 }

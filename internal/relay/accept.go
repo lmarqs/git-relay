@@ -242,7 +242,7 @@ func (c candidate) secrets(ctx context.Context) string {
 	case err != nil:
 		lines := strings.Split(strings.TrimSuffix(err.Error(), "\n"), "\n")
 		last := lines[max(len(lines)-scanErrorLines, 0):]
-		return "push refused: " + c.name() + " secret scanner unavailable; rerun mise run git-server:up" + indented(last)
+		return "push refused: " + c.name() + " secret scanner unavailable" + indented(last)
 	case findings.Found:
 		return "push refused: " + c.name() + " carries a secret gitleaks found; remove it from history" + indented(findings.Fingerprints)
 	}

@@ -70,10 +70,10 @@ func descriptorsOn(t *testing.T, path string) (count int) {
 func TestRequestConfig(t *testing.T) {
 	const upstream, hooks = "https://github.com/o/r.git", "/hooks"
 	local := []string{"core.hooksPath=/hooks"}
-	switched := append(slices.Clip(local),
+	mirrored := append(slices.Clip(local),
 		"transfer.hideRefs=refs/", "transfer.hideRefs=!refs/heads/", "transfer.hideRefs=!refs/tags/",
 		"transfer.hideRefs=!refs/dolt/")
-	pushed := append(slices.Clip(switched), "receive.autogc=false")
+	pushed := append(slices.Clip(mirrored), "receive.autogc=false")
 	// What GIT_CONFIG_COUNT and its variables hold after after settings of the environment's.
 	environment := func(after int, settings []string) map[string]string {
 		want := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(after + len(settings))}
@@ -93,7 +93,7 @@ func TestRequestConfig(t *testing.T) {
 		{"after what is already set", "git-receive-pack", upstream, "2", environment(2, pushed)},
 		{"push without an upstream", "git-receive-pack", "", "", environment(0, local)},
 		{"fetch without an upstream", "git-upload-pack", "", "", environment(0, local)},
-		{"fetch", "git-upload-pack", upstream, "", environment(0, switched)},
+		{"fetch", "git-upload-pack", upstream, "", environment(0, mirrored)},
 	} {
 		got, err := requestConfig(test.service, hooks, test.upstream, test.count)
 		if err != nil || !maps.Equal(got, test.want) {

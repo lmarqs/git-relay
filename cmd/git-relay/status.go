@@ -13,8 +13,7 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// status prints a switched repo's policy, when it was last refreshed
-// and how its refs compare with what the upstream has.
+// status prints a repo's policy, when it was last refreshed and how its refs compare with what the upstream has.
 func status(ctx context.Context, s settings, name string) int {
 	held, err := gitrepo.ShareSettings(ctx, s.root)
 	if err != nil {
@@ -24,13 +23,6 @@ func status(ctx context.Context, s settings, name string) int {
 	defer held.Close()
 
 	repo, err := gitrepo.Find(s.root, name)
-	if err == nil {
-		var relayed bool
-		if relayed, err = repo.Relayed(ctx); err == nil && !relayed {
-			say("%s is not switched to git-relay", fullName(repo))
-			return 1
-		}
-	}
 	if err == nil {
 		err = printStatus(ctx, s, repo)
 	}

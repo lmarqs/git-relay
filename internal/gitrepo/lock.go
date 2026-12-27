@@ -1,11 +1,10 @@
 package gitrepo
 
-// git-relay and the Bash scripts keep out of each other with flock(2) on two
-// files. <root>/.relay-settings.lock stands for the settings of every
-// repository: shared to serve or sync one, held alone to change one.
-// <repo>/git-sync.lock stands for one repository: held alone to change it,
-// shared by a script that only reads it. Take the settings lock first, never
-// while holding a repository's.
+// Processes of git-relay keep out of each other with flock(2) on two files.
+// <root>/.relay-settings.lock stands for the settings of every repository:
+// shared to serve or sync one, held alone to change one. <repo>/git-sync.lock
+// stands for one repository: held alone to change it. Take the settings lock
+// first, never while holding a repository's.
 
 import (
 	"context"
@@ -160,10 +159,9 @@ func (l *SettingsLock) Close() error { return l.file.Close() }
 // HandOn keeps the lock held by the program this process becomes and by what
 // that starts.
 func (l *SettingsLock) HandOn() error {
-	// The duplicate, unlike l's own descriptor, outlives exec. It is above the
-	// descriptors a shell script redirects, which would close it.
-	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, l.file.Fd(), syscall.F_DUPFD, 10); errno != 0 {
-		return fmt.Errorf("pass on %s: %w", l.file.Name(), errno)
+	// The duplicate, unlike l's own descriptor, outlives exec.
+	if _, err := syscall.Dup(int(l.file.Fd())); err != nil {
+		return fmt.Errorf("pass on %s: %w", l.file.Name(), err)
 	}
 	return nil
 }

@@ -46,10 +46,8 @@ One binary plays three parts:
 The publisher alone holds the credential for GitHub, and pushes for the hook, which reaches it over a Unix socket. The
 `git` user, which handles what agents send, cannot read the credential.
 
-The publisher does not vet what it is asked to push. Whoever takes over the `git` user can have it push unvetted commits
-to `agents/*` branches and `refs/dolt/*` of every repository the GitHub App is installed on, and read those
-repositories. So install the App only on repositories this server serves.
-[The key's decision record](docs/decisions/only-the-publisher-daemon-holds-the-app-key.md) has the full list.
+Whoever controls the `git` user controls what git-relay pushes, so install the App only on the repositories this server
+serves. [The key's decision record](docs/decisions/only-the-publisher-daemon-holds-the-app-key.md) has the details.
 
 ## Build
 
@@ -67,21 +65,24 @@ user, the group and the files it expects. [What a server needs](docs/architectur
 
 ## Operate
 
+git-relay serves every repository under its Git root. To add one, create it there as the `git` user:
+
+```sh
+git init --bare OWNER/REPO.git
+git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   # leave out for one that stays local
+```
+
+With an address, the repository mirrors GitHub: the first refresh deletes the branches and tags that GitHub lacks.
+git-relay can push to github.com only.
+
 Run these on the server as the `git` user. `OWNER/REPO` is a repository under the Git root.
 
 | Command | What it does |
 | --- | --- |
-| `git-relay switch OWNER/REPO on` | Serves the repository with git-relay |
-| `git-relay switch OWNER/REPO off` | Hands it back to the older server, written in Bash, that git-relay replaces |
 | `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's, or with the last fetch, warning on stderr, when GitHub cannot be reached |
-| `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all, which also runs the older server's sync and fails without it |
+| `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all |
 | `git-relay policy OWNER/REPO [--add REF]... [--remove REF]...` | Changes which `refs/dolt/` refs a push may publish |
 | `git-relay policy OWNER/REPO [--protect PATH]... [--unprotect PATH]...` | Changes which files and directories a push may not change |
-
-`switch on` refuses a repository whose `remote.github.url` is not an `https://github.com/OWNER/REPO` address, because
-git-relay could not push there. When it finds branches, tags or Dolt refs that GitHub lacks, it keeps them under
-`refs/legacy/` and lists them. Push a branch you still need under a name GitHub does not have. Tags cannot be pushed to
-a repository that mirrors GitHub.
 
 ## Configure
 

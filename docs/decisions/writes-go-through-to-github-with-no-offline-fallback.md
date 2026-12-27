@@ -17,10 +17,10 @@ refreshes the repository from the upstream, and is refused when that fails.
 
 ## Options
 
-- **Accept the push, publish it later** (the Bash server's queue). Pushes are fast and work while GitHub is down. It
+- **Accept the push, publish it later**. Pushes are fast and work while GitHub is down. It
   leaves the pusher with a wrong answer: an accepted push may never reach GitHub, because someone committed on
   `agents/<branch>` or GitHub's Dolt ref moved meanwhile. Competing Dolt versions then need a person to reconcile them.
-- **Publish on push, but serve the server's copy to fetches when GitHub is unreachable** (the Bash server's fetch).
+- **Publish on push, but serve the server's copy to fetches when GitHub is unreachable**.
   Reading keeps working through an outage. It ignores that the upstream changes without the server: the client gets old
   refs with no more than a warning, and cannot push work based on them until GitHub is back.
 - **Publish on push and refuse without GitHub** (chosen). A push is accepted only when the upstream took it. A ref that

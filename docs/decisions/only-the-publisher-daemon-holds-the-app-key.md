@@ -21,7 +21,7 @@ read-only token of one repository.
 - **The daemon hands out write tokens and the hook pushes.** The daemon stays small and never runs Git on pushed
   objects. It protects the key, but a flaw in what runs as `git` would yield write tokens, which are not limited to
   `agents/*` and `refs/dolt/*`.
-- **A publisher on a timer**, as the Bash server has. `git` never talks to the key's user. No push can be answered with
+- **A publisher on a timer.** `git` never talks to the key's user. No push can be answered with
   what became of it upstream.
 - **A daemon that pushes** (chosen). The key and every write token stay with `git-relay`.
 
@@ -36,8 +36,7 @@ it for the following, **in every repository the App is installed on, whether or 
 - create any `refs/dolt/*` ref, or replace it with something unrelated;
 - get a token that reads the repository, which GitHub keeps valid for an hour.
 
-They can also have it push commits to those refs at any `https` URL outside github.com, without a token, and keep it
-busy so that others' pushes and fetches are refused.
+They can also keep it busy so that others' pushes and fetches are refused.
 
 The daemon still refuses them any other ref, a deletion, and a rewrite of an `agents/*` branch. Its tokens ask only for
 Contents and Metadata.
@@ -45,8 +44,6 @@ Contents and Metadata.
 Root reads the key, and so does anything that takes over the daemon. The Git that the daemon runs has the daemon's
 user. It cannot open the key's file, and the one that pushes holds that push's write token. Whether these Git processes
 can read the daemon's memory, where the key is, depends on the kernel's ptrace setting; the unit adds no restriction.
-
-On a server that also runs the Bash server, that server's publisher reads the key too.
 
 ## Consequences
 
