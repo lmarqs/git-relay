@@ -153,11 +153,12 @@ func TestExec(t *testing.T) {
 	}
 }
 
-func TestExecWithoutALock(t *testing.T) {
+func TestExecRunsTheGitShellOnPathInTheEnvironmentGiven(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	relaytest.WriteScript(t, filepath.Join(dir, "git-shell"), fakeShell)
-	// git-shell is the one on PATH, and gets nothing of this process's environment.
+	// With no GIT_SHELL, git-shell is the one on PATH. It is given an empty
+	// environment, so it sees none of this process's variables.
 	env := []string{"PATH=" + dir, "GIT_RELAY_LOCK_FD=1"}
 
 	out, err := replaced(t, "exec", env, "git-upload-pack", "x")
