@@ -77,8 +77,18 @@ git push, over SSH
    7. accepted: receive-pack updates the refs and exits; the repository lock is free
 ```
 
-A push is all or nothing: one refused ref refuses every ref. An unconfirmed push may have reached the upstream all the
-same; the next refresh then shows it. Without an upstream nothing is published: a push that passes step 4 is accepted.
+The hook takes or refuses a push as a whole: one refused ref refuses every ref, and publishing to the upstream is
+atomic. The server's own refs are updated after that, by `receive-pack`, which updates them all or none only for a
+client that pushes with `--atomic`. Otherwise one update can fail while the others stay:
+
+- Without an upstream, one push of the new branches `foo` and `foo/bar` passes the hook, and Git creates only one of
+  them.
+- With an upstream, the hook has checked that every ref still fits, so a failure takes something it cannot see, such as
+  a stale `.lock` file. The upstream then holds every pushed ref, `--atomic` or not, although the client is told that an
+  update failed. A later refresh copies them to the server, and is refused for as long as the cause remains.
+
+An unconfirmed push may have reached the upstream all the same; the next refresh then shows it. Without an upstream
+nothing is published: a push that passes step 4 goes straight to the server's ref updates.
 
 A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read token, so a github.com
 upstream needs the daemon running for fetches too. A refresh that fails refuses the request; the server never serves
@@ -107,13 +117,13 @@ Pushing depends on `GIT_ACTOR`, set by the key's `authorized_keys` line. It must
 
 No pushed branch belongs to one key: any pusher may fast-forward a branch another pushed.
 
-Every other push is vetted. The pushed ref, and each commit the upstream's branches lack (without an upstream, each
-commit no ref holds), must pass all of these:
+Every other push is vetted. The pushed object itself must be a commit, and on a Dolt ref one with a `manifest` file at
+its root. The commits vetted are those the upstream's branches lack (without an upstream, those no ref holds); an update
+of a Dolt ref also leaves out what that ref already holds upstream. In those commits:
 
-- the pushed object is a commit, and on a Dolt ref one with a `manifest` file at its root;
 - no commit has more than two parents;
 - nothing under `.github/` changes, a merge counting only where it differs from a clean merge of its parents;
-- no file the commits add is over 5 MiB, or 100 MiB on a Dolt ref;
+- no file they add is over 5 MiB, or 100 MiB on a Dolt ref;
 - gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
   refuses the push.
 
@@ -228,7 +238,7 @@ lmarqs/worker, which installs its server with them.
 mise install
 mise run check                    # gofmt, go vet, go test
 mise run test:beads               # bd sync against a relay; needs bd 1.4.0 installed with mise
-mise x -- go build ./cmd/git-relay
+mise x -- go build -o ./bin/git-relay ./cmd/git-relay
 ```
 
 `mise install` provides Go, jq and uutils coreutils. The tests also take from the system `bash`, `git` with

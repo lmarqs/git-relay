@@ -33,5 +33,6 @@ refreshes the repository from the upstream, and is refused when that fails.
   github.com upstreams.
 - Every request costs a round trip to GitHub, and a push waits for its publication.
 - Refreshes and publications of one repository run one at a time.
-- A push reported as unconfirmed may have reached the upstream all the same.
+- A push reported as unconfirmed may have reached the upstream all the same, and one that fails while the server
+  updates its own refs has reached it.
 - A repository without an upstream contacts nothing and is unaffected.

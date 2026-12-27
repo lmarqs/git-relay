@@ -12,7 +12,7 @@ running `git`. It implements no part of the Git protocol.
 - Vetting has to read a push as Git does, while its objects are still in quarantine. The `.github/` rule and the secret
   scan rest on `git log --diff-merges=remerge`, which shows where a merge differs from a clean merge of its parents. The
   `.github/` rule also turns rename detection off, so that a merge cannot carry a change into that directory unseen.
-- A push must update all its refs or none, and be refusable before any of them moves.
+- A push must be refusable as a whole, before any of its refs moves.
 - git-relay shares bare repositories and their locks with the Bash server, so that one repository can be switched and
   switched back.
 
@@ -21,8 +21,8 @@ running `git`. It implements no part of the Git protocol.
 - **A Git library in Go.** One process, typed errors, no output to parse. Vetting would be only as good as its copy of
   Git's merge and quarantine: where the two differ, vetting judges something other than what Git stores.
 - **A server of git-relay's own that speaks the Git protocol.** It would decide on a push without a hook or a lock
-  passed between processes. It would have to redo what `receive-pack` does to make a push all or nothing: quarantine and
-  atomic ref updates.
+  passed between processes. It would have to redo what `receive-pack` does: quarantine, a hook's say
+  over the whole push before any ref moves, and atomic ref updates for a client that asks for them.
 - **System Git** (chosen). `receive-pack` quarantines, runs the hook and updates the refs, gitleaks reads history
   through the same Git, and the repositories stay ones the Bash server can use.
 
