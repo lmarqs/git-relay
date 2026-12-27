@@ -62,8 +62,6 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// serve checks the repository that Parse names, and git-shell then reads the
-// command for itself.
 func TestGitShellAgreesOnWhatIsAPath(t *testing.T) {
 	t.Parallel()
 	shell, err := exec.LookPath("git-shell")
