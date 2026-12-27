@@ -95,35 +95,52 @@ func (c commits) MergeTouches(ctx context.Context, m relay.Merge, paths []string
 	if firstTouched(paths, names) == "" {
 		return "", nil
 	}
-	bases, err := c.upstreamBases(ctx, m)
+	upstream, err := c.mergeUpstream(ctx, m)
 	if err != nil {
 		return "", err
 	}
+	differ, err := c.changed(ctx, upstream.tree, merged.tree)
+	if err != nil {
+		return "", err
+	}
+	names = slices.DeleteFunc(names, func(name string) bool {
+		// The markers of a conflict may name the commit, so its two files differ.
+		if slices.Contains(merged.conflicts, name) {
+			return slices.Contains(upstream.conflicts, name)
+		}
+		return !slices.Contains(differ, name)
+	})
+	return firstTouched(paths, names), nil
+}
+
+// mergeUpstream merges into m.Into only the upstream's commits that m.New builds on.
+func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (merge, error) {
+	bases, err := c.upstreamBases(ctx, m)
+	if err != nil {
+		return merge{}, err
+	}
+	into, all := m.Into, merge{tree: m.Into + "^{tree}"}
 	for _, base := range bases {
-		alone, ok, err := c.merge(ctx, m.Into, base)
+		next, ok, err := c.merge(ctx, into, base)
 		if err != nil {
-			return "", err
+			return merge{}, err
 		}
 		if !ok {
 			continue
 		}
-		differ, err := c.changed(ctx, alone.tree, merged.tree)
+		all = merge{tree: next.tree, conflicts: append(all.conflicts, next.conflicts...)}
+		commit, err := c.repo.git(ctx, "-c", "user.name=git-relay", "-c", "user.email=git-relay@localhost",
+			"commit-tree", "-p", into, "-p", base, "-m", "merge", next.tree)
 		if err != nil {
-			return "", err
+			return merge{}, err
 		}
-		names = slices.DeleteFunc(names, func(name string) bool {
-			// The markers of a conflict name the commit, so its two files differ.
-			if slices.Contains(merged.conflicts, name) {
-				return slices.Contains(alone.conflicts, name)
-			}
-			return !slices.Contains(differ, name)
-		})
+		into = strings.TrimSpace(commit)
 	}
-	return firstTouched(paths, names), nil
+	return all, nil
 }
 
-// merge is what Git makes of merging one commit into another. A file in conflict
-// holds conflict markers in tree.
+// merge is what Git makes of merging one commit into another. tree holds the files
+// in conflict too, with or without conflict markers.
 type merge struct {
 	tree      string
 	conflicts []string

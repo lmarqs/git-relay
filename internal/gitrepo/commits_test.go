@@ -705,6 +705,23 @@ func TestMergeTouches(t *testing.T) {
 			v.ref(t, develop, v.commit(t, map[string]string{"ci.yml": edited}))
 			return v.commit(t, map[string]string{"ci.yml": edited + "      - run: more evil\n"})
 		}, true},
+		"a merge of two upstream branches that both changed it": {func(t *testing.T, v vetting) string {
+			const file = ".github/ci.yml"
+			lines := func(first, middle, last string) map[string]string {
+				gap := strings.Repeat("same\n", 10)
+				return map[string]string{file: first + "\n" + gap + middle + "\n" + gap + last + "\n"}
+			}
+			before := v.commit(t, lines("a", "b", "c"))
+			v.ref(t, develop, v.commit(t, lines("develop's", "b", "c")))
+			v.checkout(t, before)
+			release := v.commit(t, lines("a", "b", "release's"))
+			v.ref(t, "refs/relay/heads/release", release)
+			v.checkout(t, before)
+			v.ref(t, main, v.commit(t, lines("a", "main's", "c")))
+			v.work.Git(t, "checkout", "--quiet", "--detach", relaytest.Git(t, v.repo.Path(), "rev-parse", develop))
+			merged(t, v, release)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
 		"no common history": {func(t *testing.T, v vetting) string {
 			v.orphan(t, "other")
 			return v.commit(t, map[string]string{".github/x.yml": "x"})

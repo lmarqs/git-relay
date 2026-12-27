@@ -32,8 +32,8 @@ type Commits interface {
 	// clean merge of its parents, and renaming a file away changes its old path.
 	Touches(ctx context.Context, r Range, paths []string) (path string, err error)
 	// MergeTouches returns the first of paths that m changes in m.Into, as Touches
-	// does, "" when none does. What the merge of an upstream commit that New builds
-	// on changes alike does not count, nor does a merge without common history.
+	// does, "" when none does. What the upstream's commits that New builds on change
+	// by themselves does not count, nor does a merge without common history.
 	MergeTouches(ctx context.Context, m Merge, paths []string) (path string, err error)
 	// BlobOver returns the path of a blob of r larger than bytes, "" when none is.
 	BlobOver(ctx context.Context, r Range, bytes int64) (path string, err error)
