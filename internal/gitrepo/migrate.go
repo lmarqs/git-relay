@@ -72,6 +72,17 @@ func (r *Repo) SwitchOn(ctx context.Context, t Token) ([]Kept, error) {
 	}
 	defer lock.Close()
 
+	// Git keeps no ref below another, so legacyName would look for a free name
+	// for ever.
+	root := strings.TrimSuffix(legacyPrefix, "/")
+	at, err := r.refs(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if _, taken := at[root]; taken {
+		return nil, fmt.Errorf("%s is a ref, so nothing can be kept below it: rename or delete it first", root)
+	}
+
 	switched, err := r.Relayed(ctx)
 	if err != nil {
 		return nil, err

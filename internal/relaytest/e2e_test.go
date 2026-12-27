@@ -2181,6 +2181,36 @@ func TestSwitchHandsARepoOverAndBack(t *testing.T) {
 	}
 }
 
+// Git keeps no ref below another, so no name under refs/legacy would ever be
+// free.
+func TestSwitchOnRefusesARefNamedRefsLegacy(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.Git(t, s.repo, "config", "--unset", "relay.enabled")
+	// A branch the upstream does not have, which switch on would keep.
+	relaytest.Git(t, s.repo, "fetch", "-q", s.upstream, "main:refs/heads/kept")
+	relaytest.Git(t, s.repo, "update-ref", "refs/legacy", "refs/heads/kept")
+	before := allRefs(t, s.repo)
+
+	got := s.relay("switch", "o/r", "on")
+
+	if got.exit != 1 || got.stdout != "" || !strings.Contains(got.stderr, "refs/legacy is a ref") {
+		t.Errorf("switch on = %+v, want it to refuse refs/legacy", got)
+	}
+	if after := allRefs(t, s.repo); after != before {
+		t.Errorf("the refs changed from\n%s\nto\n%s", before, after)
+	}
+	s.delegated(s.root, "git-upload-pack 'o/r.git'")
+	lock, err := gitrepo.OpenSettingsLock(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := gitrepo.Lock(lock, time.Second); err != nil {
+		t.Errorf("the settings lock is not free: %v", err)
+	}
+}
+
 // git-sync gets the arguments git-relay got, and skips the switched repos, which
 // git-relay refreshes.
 func TestSyncDelegates(t *testing.T) {
