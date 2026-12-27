@@ -113,30 +113,44 @@ func (c commits) MergeTouches(ctx context.Context, m relay.Merge, paths []string
 	return firstTouched(paths, names), nil
 }
 
-// mergeUpstream merges into m.Into only the upstream's commits that m.New builds on.
+// mergeUpstream merges into m.Into only the upstream's commits that m.New builds
+// on. As in m.New, they come together first: one alone may change a file so much
+// that Git no longer sees where the next one's edit of it belongs.
 func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (merge, error) {
 	bases, err := c.upstreamBases(ctx, m)
 	if err != nil {
 		return merge{}, err
 	}
-	into, all := m.Into, merge{tree: m.Into + "^{tree}"}
-	for _, base := range bases {
-		next, ok, err := c.merge(ctx, into, base)
+	if len(bases) == 0 {
+		return merge{tree: m.Into + "^{tree}"}, nil
+	}
+	together := bases[0]
+	var conflicts []string
+	for _, base := range bases[1:] {
+		both, ok, err := c.merge(ctx, together, base)
 		if err != nil {
 			return merge{}, err
 		}
 		if !ok {
 			continue
 		}
-		all = merge{tree: next.tree, conflicts: append(all.conflicts, next.conflicts...)}
+		conflicts = append(conflicts, both.conflicts...)
 		commit, err := c.repo.git(ctx, "-c", "user.name=git-relay", "-c", "user.email=git-relay@localhost",
-			"commit-tree", "-p", into, "-p", base, "-m", "merge", next.tree)
+			"commit-tree", "-p", together, "-p", base, "-m", "merge", both.tree)
 		if err != nil {
 			return merge{}, err
 		}
-		into = strings.TrimSpace(commit)
+		together = strings.TrimSpace(commit)
 	}
-	return all, nil
+	upstream, ok, err := c.merge(ctx, m.Into, together)
+	if err != nil {
+		return merge{}, err
+	}
+	if !ok {
+		return merge{tree: m.Into + "^{tree}"}, nil
+	}
+	upstream.conflicts = append(upstream.conflicts, conflicts...)
+	return upstream, nil
 }
 
 // merge is what Git makes of merging one commit into another. tree holds the files

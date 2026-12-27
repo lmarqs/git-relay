@@ -722,6 +722,16 @@ func TestMergeTouches(t *testing.T) {
 			merged(t, v, release)
 			return v.commit(t, map[string]string{"f": "1"})
 		}, false},
+		"a merge of two upstream branches that grew a file main moved": {func(t *testing.T, v vetting) string {
+			job := func(name string) string { return name + ":\n" + strings.Repeat("  - "+name+"\n", 8) }
+			before := moved(t, v, map[string]string{"ci.yml": job("build")}, "ci.yml", ".github/ci.yml")
+			release := v.commit(t, map[string]string{"ci.yml": job("build") + job("sign") + job("ship")})
+			v.ref(t, "refs/relay/heads/release", release)
+			v.checkout(t, before)
+			v.ref(t, develop, v.commit(t, map[string]string{"ci.yml": job("lint") + job("test") + job("build")}))
+			merged(t, v, release)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
 		"no common history": {func(t *testing.T, v vetting) string {
 			v.orphan(t, "other")
 			return v.commit(t, map[string]string{".github/x.yml": "x"})
