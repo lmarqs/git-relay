@@ -19,8 +19,8 @@ func TestMain(m *testing.M) { relaytest.Main(m) }
 func newRepo(t *testing.T) *Repo {
 	t.Helper()
 	root := t.TempDir()
-	relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
-	r, err := Find(root, "Medprev/app")
+	relaytest.NewBare(t, filepath.Join(root, "Acme", "app.git"))
+	r, err := Find(root, "Acme/app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,19 +30,19 @@ func newRepo(t *testing.T) *Repo {
 func TestFind(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	app := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
+	app := relaytest.NewBare(t, filepath.Join(root, "Acme", "app.git"))
 	owner := t.TempDir()
 	relaytest.NewBare(t, filepath.Join(owner, "tool.git"))
 	if err := os.Symlink(owner, filepath.Join(root, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "Medprev", "file.git"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "Acme", "file.git"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	found := map[string]string{
-		"medprev/app": app,
-		"MEDPREV/APP": app,
+		"acme/app":    app,
+		"ACME/APP":    app,
 		"linked/tool": filepath.Join(root, "linked", "tool.git"),
 	}
 	for name, path := range found {
@@ -57,8 +57,8 @@ func TestFind(t *testing.T) {
 	}
 
 	missing := []string{
-		"../x", "a/../b", "missing/app", "Medprev/missing", "app", "a/b/c", "",
-		"Medprev/app/", "/Medprev/app", "Medprev/app..git", "Medprev/app.git", "Medprev/file", "-Medprev/app",
+		"../x", "a/../b", "missing/app", "Acme/missing", "app", "a/b/c", "",
+		"Acme/app/", "/Acme/app", "Acme/app..git", "Acme/app.git", "Acme/file", "-Acme/app",
 	}
 	for _, name := range missing {
 		if r, err := Find(root, name); !errors.Is(err, ErrNotFound) {
@@ -70,14 +70,14 @@ func TestFind(t *testing.T) {
 func TestFindPrefersTheExactCase(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	upper := relaytest.NewBare(t, filepath.Join(root, "Medprev", "app.git"))
-	if _, err := os.Stat(filepath.Join(root, "medprev")); err == nil {
+	upper := relaytest.NewBare(t, filepath.Join(root, "Acme", "app.git"))
+	if _, err := os.Stat(filepath.Join(root, "acme")); err == nil {
 		t.Skip("the filesystem folds case, so no two repositories differ only in case")
 	}
-	lower := relaytest.NewBare(t, filepath.Join(root, "medprev", "app.git"))
-	only := relaytest.NewBare(t, filepath.Join(root, "Medprev", "only.git"))
+	lower := relaytest.NewBare(t, filepath.Join(root, "acme", "app.git"))
+	only := relaytest.NewBare(t, filepath.Join(root, "Acme", "only.git"))
 
-	for name, path := range map[string]string{"Medprev/app": upper, "medprev/app": lower, "medprev/only": only} {
+	for name, path := range map[string]string{"Acme/app": upper, "acme/app": lower, "acme/only": only} {
 		r, err := Find(root, name)
 		if err != nil {
 			t.Errorf("Find(%q): %v", name, err)

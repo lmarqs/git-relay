@@ -40,7 +40,7 @@ if [[ "$cmd" =~ ^git[-\ ](upload|receive)-pack\ \'([^\']*)\'$ ]]; then
     echo "git-serve: not refreshing an unexpected repository path" >&2
     exec "$GIT_SHELL" -c "$cmd"
   fi
-  # GitHub's names are case-insensitive, so github.com/medprev/x is Medprev/x.
+  # GitHub's names are case-insensitive, so github.com/acme/x is Acme/x.
   found=""
   shopt -s nocasematch
   for repo in "$GIT_ROOT"/*/*.git; do

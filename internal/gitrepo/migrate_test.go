@@ -87,7 +87,7 @@ func (s *server) push(actor, refspec string) (string, error) {
 	shim := filepath.Join(s.t.TempDir(), "ssh")
 	relaytest.WriteScript(s.t, shim, `cd "$GIT_ROOT" || exit 1
 GIT_ACTOR=`+actor+` SSH_ORIGINAL_COMMAND="$2" exec bash '`+relaytest.BashScript(s.t, "git-serve")+`'`)
-	cmd := exec.Command("git", "push", actor+"@server:Medprev/app.git", refspec)
+	cmd := exec.Command("git", "push", actor+"@server:Acme/app.git", refspec)
 	cmd.Dir = s.u.work.Dir
 	cmd.Env = append(slices.Clip(s.env), "GIT_SSH_COMMAND="+shim, "GIT_SSH_VARIANT=simple")
 	out, err := cmd.CombinedOutput()
@@ -100,12 +100,12 @@ func (s *server) publish() {
 	s.t.Helper()
 	dir := s.t.TempDir()
 	app, github := filepath.Join(dir, "app"), filepath.Join(dir, "github")
-	for _, made := range []string{app, filepath.Join(github, "Medprev")} {
+	for _, made := range []string{app, filepath.Join(github, "Acme")} {
 		if err := os.MkdirAll(made, 0o700); err != nil {
 			s.t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(s.u.dir, filepath.Join(github, "Medprev", "app.git")); err != nil {
+	if err := os.Symlink(s.u.dir, filepath.Join(github, "Acme", "app.git")); err != nil {
 		s.t.Fatal(err)
 	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -122,14 +122,14 @@ func (s *server) publish() {
 	relaytest.WriteScript(s.t, filepath.Join(dir, "curl"), `cat > /dev/null
 for url; do :; done
 case $url in
-  */app/installations\?*) echo '[{"id":42,"account":{"login":"Medprev"}}]' ;;
+  */app/installations\?*) echo '[{"id":42,"account":{"login":"Acme"}}]' ;;
   */installation) echo '{"id":42}' ;;
   *) echo '{"token":"ghs_test"}' ;;
 esac
 printf '\n200'`)
 	// git-publish wants GitHub's address, which the pass then leaves again.
 	url := relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url")
-	relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", "https://github.com/Medprev/app")
+	relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", "https://github.com/Acme/app")
 	defer relaytest.Git(s.t, s.r.Path(), "config", "remote.github.url", url)
 	// GitHub runs none of the git server's hooks.
 	relaytest.Git(s.t, s.u.dir, "config", "core.hooksPath", "hooks")
