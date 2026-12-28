@@ -20,6 +20,9 @@ func TestMergeOf(t *testing.T) {
 		"another prefix":                  {"bots/", "bots/x", Merge{New: "new", Into: "old", Upstream: []string{"d", "m", "old"}}},
 		"no prefix":                       {"", "main", Merge{New: "new", Into: "m", Upstream: []string{"d", "m"}}},
 		"no prefix, and an unborn branch": {"", "unborn", Merge{}},
+		// The prefix need not end in "/".
+		"a branch of the upstream that starts like the prefix": {"dev", "develop",
+			Merge{New: "new", Into: "d", Upstream: []string{"d", "m"}}},
 	} {
 		s := Snapshot{BranchPrefix: c.prefix, Head: c.head, Heads: heads, Agents: agents}
 		if got, ok := MergeOf(s, Update{"refs/heads/x", "old", "new"}); !reflect.DeepEqual(got, c.want) || ok != (c.want.Into != "") {
