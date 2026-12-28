@@ -12,10 +12,14 @@ import (
 // Unadded returns the name, OWNER/REPO in lower case, that a repository Find
 // does not have gets: GitHub ignores case, and the client chose the spelling.
 func Unadded(name string) (string, bool) {
+	owner, repo, _ := strings.Cut(name, "/")
+	// Checked as spelled: some letters outside ASCII lower into ASCII.
+	if !named(owner, repo) {
+		return "", false
+	}
 	lower := strings.ToLower(name)
-	owner, repo, _ := strings.Cut(lower, "/")
 	// GitHub drops a .git at the end, and would take the name for another's.
-	if !named(owner, repo) || strings.HasSuffix(repo, ".git") {
+	if strings.HasSuffix(lower, ".git") {
 		return "", false
 	}
 	return lower, true

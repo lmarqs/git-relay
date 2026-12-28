@@ -260,6 +260,83 @@ func TestEverySpellingAddsOneRepository(t *testing.T) {
 	}
 }
 
+// The Kelvin sign lowers into k, and would name a repository that is there.
+func TestANameOutsideASCIIAsksNobody(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	g := s.newGitHub(nil)
+	s.newRepo("acme/kit")
+	s.writePolicy("repos/closed.rego", "package relay.repos\n\ndeny contains \"asked\" if true\n")
+	before := s.everything()
+
+	got := s.serve("git-upload-pack 'acme/\u212Ait'", s.fakeShell())
+
+	want := "git-serve: acme/\u212Ait: no such repository; name it as OWNER/REPO\n"
+	if got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("serve = %+v, want %q", got, want)
+	}
+	if asked := g.asked.Load(); asked != 0 {
+		t.Errorf("the daemon was asked %d times", asked)
+	}
+	s.unchanged(before)
+}
+
+func TestTheFirstDownloadUsesTheLoginThatWasChecked(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	var mu sync.Mutex
+	// Whether the repository was in place at each question.
+	var placed []bool
+	g := s.newGitHub(func(context.Context, string) (relay.Login, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, err := os.Stat(filepath.Join(s.root, "acme", "api.git"))
+		placed = append(placed, err == nil)
+		if len(placed) == 1 {
+			return token()
+		}
+		return relay.Login{Host: "github.com"}, nil
+	})
+	g.newRepo("acme/api")
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := s.path("calls")
+	// Not echo, which would split the credential helper's \n into two lines.
+	relaytest.WriteScript(t, s.path("bin", "git"), `printf '%s\n' "token=${GIT_RELAY_TOKEN-} $*" >>`+
+		quote(calls)+"\nexec "+quote(git)+` "$@"`)
+
+	got := s.serve("git-upload-pack 'acme/api'", s.fakeShell(),
+		"PATH="+s.path("bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if got.exit != 0 || got.stderr != "" {
+		t.Fatalf("serve = %+v", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []bool{false, true}; !slices.Equal(placed, want) {
+		t.Errorf("in place at each question: %v, want %v", placed, want)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downloads int
+	for _, call := range strings.Split(string(log), "\n") {
+		if strings.Contains(call, "/.adding-") &&
+			(strings.Contains(call, " ls-remote ") || strings.Contains(call, " fetch ")) {
+			downloads++
+			if !strings.HasPrefix(call, "token=made-up ") {
+				t.Errorf("downloaded without the checked token: %s", call)
+			}
+		}
+	}
+	if downloads != 2 {
+		t.Errorf("%d downloading calls, want ls-remote and fetch:\n%s", downloads, log)
+	}
+}
+
 func TestArchiveAddsNothing(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)

@@ -273,8 +273,10 @@ func add(ctx context.Context, s settings, name string) (*gitrepo.Repo, error) {
 		return nil, errBeyondTheApp
 	}
 	return gitrepo.Add(ctx, s.root, name, address, func(repo *gitrepo.Repo) error {
+		// Another login could have no token, and download anonymously.
+		checked := func(context.Context, string) (relay.Login, error) { return login, nil }
 		// What it skips, the refresh after this one names.
-		lock, _, err := mirror(ctx, s, repo)
+		lock, _, err := mirror(ctx, s, repo, checked)
 		if err != nil {
 			return err
 		}
@@ -286,7 +288,7 @@ func add(ctx context.Context, s settings, name string) (*gitrepo.Repo, error) {
 // returns that lock, open and unlocked. A repo without an upstream contacts
 // nothing.
 func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.RepoLock, error) {
-	lock, skipped, err := mirror(ctx, s, repo)
+	lock, skipped, err := mirror(ctx, s, repo, publisher.Client{Socket: s.socket}.ReadLogin)
 	if err != nil {
 		return nil, err
 	}
@@ -298,15 +300,16 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.Repo
 }
 
 // mirror is refresh without the warnings.
-func mirror(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.RepoLock, []string, error) {
+func mirror(ctx context.Context, s settings, repo *gitrepo.Repo, logIn gitrepo.LogIn) (
+	*gitrepo.RepoLock, []string, error,
+) {
 	lock, err := repo.Lock(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
 	repo.SetBranchPrefix(s.branchPrefix)
-	client := publisher.Client{Socket: s.socket}
-	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadLogin))
+	skipped, err := relay.Refresh(ctx, repo.Mirror(logIn))
 	if err := errors.Join(err, lock.Unlock()); err != nil {
 		lock.Close()
 		return nil, nil, err

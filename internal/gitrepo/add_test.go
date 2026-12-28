@@ -32,6 +32,8 @@ func TestUnadded(t *testing.T) {
 		// GitHub reads it as acme/api, a name that a rule about acme/api misses.
 		"acme/api.git": "",
 		"acme/api.GIT": "",
+		// The Kelvin sign, which lowers into k.
+		"acme/\u212Ait": "",
 	} {
 		got, ok := Unadded(name)
 		if got != want || ok != (want != "") {
@@ -157,6 +159,11 @@ func TestAddAtOnce(t *testing.T) {
 	root := t.TempDir()
 	var inside, done sync.WaitGroup
 	inside.Add(2)
+	both := make(chan struct{})
+	go func() { inside.Wait(); close(both) }()
+	// One that fails may never reach fill, where the other would wait for it.
+	failing, abandon := context.WithCancel(context.Background())
+	defer abandon()
 	var added [2]*Repo
 	var failed [2]error
 	for i := range added {
@@ -164,8 +171,6 @@ func TestAddAtOnce(t *testing.T) {
 		go func() {
 			defer done.Done()
 			added[i], failed[i] = Add(context.Background(), root, "acme/api", addedURL, func(r *Repo) error {
-				defer inside.Wait()
-				defer inside.Done()
 				// Neither sees the other's, nor its own.
 				if _, err := Find(root, "acme/api"); !errors.Is(err, ErrNotFound) {
 					t.Errorf("Find while adding: %v", err)
@@ -173,8 +178,16 @@ func TestAddAtOnce(t *testing.T) {
 				if got := listedPaths(t, root); len(got) != 0 {
 					t.Errorf("List while adding = %q", got)
 				}
+				inside.Done()
+				select {
+				case <-both:
+				case <-failing.Done():
+				}
 				return nil
 			})
+			if failed[i] != nil {
+				abandon()
+			}
 		}()
 	}
 	done.Wait()

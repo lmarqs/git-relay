@@ -115,10 +115,9 @@ The policy directory holds one folder for each question: `repos/` for every fetc
 `dolt/` for each pushed ref of that kind, and `lib/` for what they share. An answer is a set of reasons to refuse.
 [The policy page](interfaces/policy.md) defines the folders, facts and answers.
 
-In outline, `repos/` is told the repository, the key's name, whether it fetches or pushes, and whether the server has the
-repository already. The other folders are told
-the repository and the key's name, what the push does to which ref, the new commits and the files they change, and what
-each [check](interfaces/checks.md) found.
+In outline, `repos/` is told the repository, the key's name, whether it fetches or pushes, and whether the server has
+the repository already. The other folders are told the repository and the key's name, what the push does to which ref,
+the new commits and the files they change, and what each [check](interfaces/checks.md) found.
 
 New commits are those no branch of the upstream holds; without an upstream, those no branch of the repository holds. An
 update of a Dolt ref also leaves out what that ref already held. Tags and other Dolt refs do not count, so what only
