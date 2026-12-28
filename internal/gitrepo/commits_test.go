@@ -34,6 +34,7 @@ func newVetting(t *testing.T) vetting {
 	v := vetting{repo: newRepo(t), work: relaytest.NewWork(t)}
 	v.base = v.commit(t, map[string]string{"readme": "base"})
 	v.ref(t, "refs/relay/heads/main", v.base)
+	relaytest.Git(t, v.repo.Path(), "symbolic-ref", "refs/relay/HEAD", "refs/relay/heads/main")
 	return v
 }
 
