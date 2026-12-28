@@ -56,15 +56,14 @@ func Load(dir string, checks []string) (*Policy, error) {
 	}
 	// Otherwise lib is compiled with each folder that uses it.
 	if len(p.folders) == 0 {
-		if _, err := compile(nil, folders[libFolder]); err != nil {
+		if _, err := compile(newCompiler(nil), folders[libFolder]); err != nil {
 			return nil, err
 		}
 	}
 	return p, nil
 }
 
-func compile(facts schema, files modules) (*ast.Compiler, error) {
-	compiler := newCompiler(facts)
+func compile(compiler *ast.Compiler, files modules) (*ast.Compiler, error) {
 	if compiler.Compile(files); compiler.Failed() {
 		return nil, compiler.Errors
 	}
@@ -72,7 +71,7 @@ func compile(facts schema, files modules) (*ast.Compiler, error) {
 }
 
 func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery, error) {
-	compiler, err := compile(facts, files)
+	compiler, err := compile(newCompiler(facts), files)
 	if err != nil {
 		return rego.PreparedEvalQuery{}, err
 	}

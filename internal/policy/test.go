@@ -7,11 +7,13 @@ import (
 	"io"
 	"slices"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/tester"
 )
 
 // Test loads dir, runs its tests and writes to out which failed. A folder's tests
-// see what Ask sees: that folder and lib.
+// see what Ask sees: that folder and lib. Like the rules, they may read only what
+// a file defines: what none does is undefined, and "not" of it holds.
 func Test(ctx context.Context, dir string, checks []string, out io.Writer) error {
 	if _, err := Load(dir, checks); err != nil {
 		return err
@@ -39,8 +41,12 @@ func Test(ctx context.Context, dir string, checks []string, out io.Writer) error
 }
 
 func runFolder(ctx context.Context, facts schema, files modules) ([]*tester.Result, error) {
+	// The runner does not look at what the references name.
+	if _, err := compile(testCompiler(facts), files); err != nil {
+		return nil, err
+	}
 	running, err := tester.NewRunner().
-		SetCompiler(newCompiler(facts).WithEnablePrintStatements(true)).
+		SetCompiler(testCompiler(facts)).
 		SetModules(files).
 		StrictBuiltinErrors(true).
 		CapturePrintOutput(true).
@@ -54,6 +60,11 @@ func runFolder(ctx context.Context, facts schema, files modules) ([]*tester.Resu
 		results = append(results, result)
 	}
 	return results, ctx.Err()
+}
+
+// testCompiler keeps print, which the rules Ask evaluates drop.
+func testCompiler(facts schema) *ast.Compiler {
+	return newCompiler(facts).WithEnablePrintStatements(true)
 }
 
 func report(results []*tester.Result, out io.Writer) error {

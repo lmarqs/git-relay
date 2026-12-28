@@ -103,3 +103,45 @@ func TestTestCompilesLibThatNoFolderUses(t *testing.T) {
 		}
 	}
 }
+
+// A misspelled name is undefined, so the test that reads it would pass.
+func TestTestRefusesATestThatReadsWhatNoFileDefines(t *testing.T) {
+	for name, c := range map[string]struct{ folder, test, want string }{
+		"a misspelled rule": {"branches", "import data.relay.branches\n\ntest_a if not branches.denny[\"no\"]", "data.relay.branches.denny"},
+		"another folder":    {"branches", "import data.relay.tags\n\ntest_a if not tags.deny[\"no\"]", "data.relay.tags.deny"},
+		"in print":          {"branches", "import data.relay.branches\n\ntest_a if print(branches.denny)", "data.relay.branches.denny"},
+		"a lib test":        {"lib", "import data.relay.lib\n\ntest_a if not lib.nope\n# end", "data.relay.lib.nope"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runTests(t, files{
+				"branches/a.rego":         noDeletions,
+				"lib/a.rego":              "package relay.lib\n\ndouble(n) := n * 2\n",
+				c.folder + "/a_test.rego": "package relay." + c.folder + "_test\n\n" + c.test + "\n",
+			})
+			if err == nil || !strings.Contains(err.Error(), c.folder+"/a_test.rego:5") || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("Test = %v, want an error naming line 5 and %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestTestAllowsATestsOwnHelpers(t *testing.T) {
+	out, err := runTests(t, files{
+		"branches/a.rego": noDeletions,
+		"branches/a_test.rego": `package relay.branches_test
+
+import data.relay.branches
+
+deletion := {"action": "delete"}
+
+refused(facts) if branches.deny == {"no"} with input as facts
+
+test_refused if refused(deletion)
+
+test_mocked if count(branches.deny) == 0 with branches.deny as set()
+`,
+	})
+	if err != nil || !strings.Contains(out, "PASS: 2/2") {
+		t.Errorf("Test = %v, wrote %q; want 2 passes", err, out)
+	}
+}

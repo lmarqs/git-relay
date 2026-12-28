@@ -7,7 +7,7 @@ import (
 )
 
 // checkReferences refuses what OPA lets pass: a rule that reads something no file
-// defines, and so never applies.
+// defines, and so never applies as written.
 func checkReferences(compiled *ast.Compiler) error {
 	var unknown error
 	for _, module := range compiled.Modules {
