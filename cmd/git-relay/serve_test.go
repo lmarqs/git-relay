@@ -231,6 +231,7 @@ func said(t *testing.T, start func() int) (code int, text string) {
 }
 
 func TestServeLogsWhatOnlyTheOwnerMayRead(t *testing.T) {
+	relaytest.Isolate(t)
 	root := t.TempDir()
 	repo, upstream := filepath.Join(root, "o", "r.git"), filepath.Join(t.TempDir(), "o", "r.git")
 	relaytest.NewBare(t, repo)
