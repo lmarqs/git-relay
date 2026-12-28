@@ -8,34 +8,18 @@ repository can also live on git-relay alone, with no copy on GitHub.
 
 This page is for whoever runs the server. It assumes you know Git, SSH and systemd.
 
-## What a push may do
+## Who may push what
 
-git-relay ships no policy. A new server refuses every fetch and push until its owner
-[writes a policy](docs/interfaces/policy.md), or copies [the example](examples/policy) and edits it.
-[Install a policy](#install-a-policy) says how. The rest of this section describes the example.
+That is for you to say. git-relay ships no policy: until a server has one, it refuses every fetch and push. Either
+[write the rules](docs/interfaces/policy.md), or copy [the example](examples/policy) and edit it, as
+[Install a policy](#install-a-policy) shows.
 
-Each SSH key names its actor: `worker-*` for an agent, `user-*` for a person. In a repository that mirrors GitHub, both
-follow the same rules:
+On a repository that mirrors GitHub, the example lets `worker-*` and `user-*` keys push new commits to branches below
+`agents/` and to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`, among other things.
+The files of the example state each rule.
 
-| Push | Result |
-| --- | --- |
-| A branch GitHub does not have | Created or fast-forwarded. GitHub gets it as `agents/<branch>` |
-| A branch GitHub has, `main` included | Refused |
-| A `refs/dolt/*` ref | Published when the repository's policy allows it, refused otherwise |
-| A tag, a deletion or a rewrite of a branch's pushed commits | Refused |
-
-A push is also refused when its new commits:
-
-- change a protected path, other than by merging what GitHub already has. `.github` is protected until the repository's
-  policy says otherwise;
-- hold a secret that gitleaks finds;
-- add a file over 5 MiB, or 100 MiB on a Dolt ref, that no branch on GitHub has yet;
-- merge more than two parents.
-
-When GitHub cannot be reached, fetches and pushes are refused: git-relay serves no stale copy.
-
-In a repository without an upstream, a `user-*` key pushes anything. A `worker-*` key pushes vetted branches other than
-the default one, and nothing goes to GitHub.
+[Pushing](docs/features/pushing.md) and [Fetching](docs/features/fetching.md) say what git-relay does with a request,
+and what it refuses whatever the policy says.
 
 ## How it works
 
@@ -61,8 +45,7 @@ With [mise](https://mise.jdx.dev), which installs the Go version this repository
 mise run build --os linux --arch amd64   # writes dist/git-relay
 ```
 
-The server also needs Git, OpenSSH and [gitleaks](https://github.com/gitleaks/gitleaks). Without gitleaks, every push
-that has to be vetted is refused.
+The server also needs Git 2.38 or later with `git-shell`, OpenSSH, and whatever your [checks](#add-a-check) need.
 
 The publisher runs from [its systemd unit](systemd/git-relay-publisher.service), which names the
 user, the group and the files it expects. [What a server needs](docs/architecture.md#what-a-server-needs) has the rest.
@@ -80,13 +63,55 @@ cp -r examples/policy/. /etc/git-relay/policy
 
 The copy replaces files of the same name. In a checkout, `mise run build` writes the program to `dist/git-relay`.
 
+The `git` user must be able to read the directory. Let only root write it: whoever writes it decides what is pushed.
+
 A server without a policy tells its clients only that no policy allows the request, and writes to syslog, tagged
-`git-relay`, which directory is missing.
+`git-relay`, what is missing.
+
+## Add a check
+
+A [check](docs/interfaces/checks.md) looks at the new commits of a push, and the policy decides what its findings mean.
+Without one, nothing is scanned for secrets. [The example check](examples/checks/gitleaks) scans with
+[gitleaks](https://github.com/gitleaks/gitleaks); it needs `bash`, gitleaks and `jq` on the `PATH` of the `git` user's
+SSH sessions.
+
+1. Install the script:
+
+   ```sh
+   install -D -m 755 examples/checks/gitleaks /etc/git-relay/checks/gitleaks
+   ```
+
+2. List it in the [configuration file](#configure):
+
+   ```ini
+   [check "gitleaks"]
+       command = /etc/git-relay/checks/gitleaks
+   ```
+
+3. Uncomment the rule in `branches/secrets.rego` and `dolt/secrets.rego` of your policy.
+4. Run `git-relay policy test` again. It reads the configuration file to learn the names of the checks.
+
+The scan reads the diffs `git log` prints, which have no text for a binary file.
 
 ## Upgrade
 
-A version of `git-relay` that reads no policy directory had its rules built in. Before you replace it, install a
-policy, or every fetch and push is refused. Check the policy with the new program, as above: the installed one cannot.
+A version of `git-relay` that reads no policy directory had its rules built in. A newer one has none, does not scan for
+secrets by itself, and refuses a configuration file that still has `hooks` or `gitleaks` in its `[relay]` section.
+Prepare everything with the new program before you replace the old one:
+
+1. [Install a policy](#install-a-policy). What `git-relay policy` set for a repository is no longer read, so write the
+   paths it protects into your policy. The example accepts every Dolt ref, not only the ones opted in.
+2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy. A file must set something: keep
+   `root` if nothing else is left. To go on scanning for secrets, [add the check](#add-a-check) to the copy.
+3. Test the policy with the copy:
+
+   ```sh
+   GIT_RELAY_CONFIG=/etc/git-relay/config.new ./git-relay policy test
+   ```
+
+4. Replace the program, put the copy in place of the configuration file, and restart `git-relay-publisher`.
+5. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
+   `git-relay sync`. The `git-relay policy OWNER/REPO` command is gone.
 
 ## Operate
 
@@ -98,18 +123,10 @@ git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   #
 ```
 
 With an address, the repository mirrors GitHub. The first refresh deletes every branch, tag and `refs/dolt/` ref that
-the mirror does not show, and resets those that differ from GitHub's, losing commits that only this server has. Before
-you set the address of a repository with work in it, push that work to GitHub, and add the Dolt refs to keep with
-`git-relay policy`. git-relay can push to github.com only.
+GitHub does not have, and resets those that differ, losing commits that only this server has. Before you set the address
+of a repository with work in it, push that work to GitHub, Dolt refs included. git-relay can push to github.com only.
 
-Run these on the server as the `git` user. `OWNER/REPO` is a repository under the Git root.
-
-| Command | What it does |
-| --- | --- |
-| `git-relay status OWNER/REPO` | Prints its policy, its last refresh and how its refs compare with GitHub's, or with the last fetch, warning on stderr, when GitHub cannot be reached |
-| `git-relay sync [OWNER/REPO]` | Refreshes one repository from GitHub, or all |
-| `git-relay policy OWNER/REPO [--add REF]... [--remove REF]...` | Changes which `refs/dolt/` refs a push may publish |
-| `git-relay policy OWNER/REPO [--protect PATH]... [--unprotect PATH]...` | Changes which files and directories a push may not change |
+[The command line](docs/interfaces/command-line.md) lists the commands you run on the server, as the `git` user.
 
 ## Configure
 
@@ -124,7 +141,7 @@ differs from the defaults, or `relay.root` if nothing does: a file that sets not
 ```
 
 Only root may write the file, and the `git` and `git-relay` users must be able to read it.
-[The architecture page](docs/architecture.md#settings-come-from-one-file) lists every setting. To use another file, put
+[Configuration](docs/interfaces/configuration.md) lists every setting. To use another file, put
 its absolute path in `GIT_RELAY_CONFIG`, for `sshd` (`SetEnv`), for the publisher's unit (`Environment=`) and in the
 shell you run the commands from: they must all read the same file.
 
@@ -141,6 +158,8 @@ everything but a socket in the checkout. `mise` points git-relay at it. Then bui
 mise run build
 mise x -- dist/git-relay publisher < /dev/null
 ```
+
+It refuses every request until you set `relay.policy` in `.data/config`, as to the absolute path of `examples/policy`.
 
 [AGENTS.md](AGENTS.md) has the commands, terms and rules, for people and agents.
 

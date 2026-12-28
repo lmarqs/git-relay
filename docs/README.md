@@ -40,7 +40,8 @@ How to write something new that users will see, so that it fits what is there.
 Why git-relay is built as it is, where another way was possible and changing course would be costly:
 [system Git](decisions/git-relay-runs-system-git.md),
 [no offline copy](decisions/writes-go-through-to-github-with-no-offline-fallback.md),
-[who holds the key](decisions/only-the-publisher-daemon-holds-the-app-key.md).
+[who holds the key](decisions/only-the-publisher-daemon-holds-the-app-key.md),
+[who says what may be pushed](decisions/the-owners-policy-decides.md).
 
 ## Architecture
 
