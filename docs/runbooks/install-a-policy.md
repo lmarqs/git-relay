@@ -6,8 +6,9 @@ audience: Whoever sets up a git-relay server, or finds that one refuses every fe
 
 Until a server has a [policy](../interfaces/policy.md), it refuses every fetch and push.
 
-The policy is the directory that [`relay.policy`](../interfaces/configuration.md) names, `/etc/git-relay/policy` unless you set it. To start from the
-example, run this as root in an unpacked release, into a folder that holds no policy yet, then edit the copy:
+The policy is the directory that [`relay.policy`](../interfaces/configuration.md) names, `/etc/git-relay/policy` unless
+you set it. To start from the example, run this as root in an unpacked release, into a folder that holds no policy yet,
+then edit the copy:
 
 ```sh
 mkdir -p /etc/git-relay/policy

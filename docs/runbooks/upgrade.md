@@ -23,6 +23,10 @@ The program of a release names its version, as in `lmarqs/git-relay v0.9.2`:
 grep -aom1 'lmarqs/git-relay.v[0-9.]*' /usr/local/bin/git-relay
 ```
 
+The new program needs Git 2.38 or later, which versions up to 0.5 did not, and a syslog daemon, which versions up to 0.6
+did not. Systemd's journal is one. Only there does the program say what is wrong when it tells a client to ask the
+server's owner.
+
 Unpack the new release into a directory that every user may enter, such as one below `/opt`: below `/root`, the commands
 that run as `git` fail. Run everything there, as root, in one bash shell. With another
 [`relay.root`](../interfaces/configuration.md), put it in place of `/srv/git`, and with another `relay.policy` in place
@@ -236,8 +240,8 @@ Give what such a hook did another place.
 ## 8. Make the link to the hook
 
 The new program refuses every push, with `the server's pre-receive hook is not git-relay's; ask the server's owner`,
-until `/usr/local/lib/git-relay/hooks/pre-receive` is a link to it. Only root can make it. Make it now, and check that
-`git` can reach it. The last command prints nothing when it cannot:
+until `/usr/local/lib/git-relay/hooks/pre-receive` is a link to it. Only root can make it. Make it now, which changes
+nothing for the old program, and check that `git` can reach it. The last command prints nothing when it cannot:
 
 ```sh
 install -d -m 755 /usr/local/lib/git-relay /usr/local/lib/git-relay/hooks &&
@@ -319,7 +323,15 @@ the fact, and refuses everything.
   cp examples/policy/repos/names.rego /etc/git-relay/policy.new/repos/names.rego
   ```
 
-To go on adding every repository by hand, write [the rule that refuses all](add-a-repository.md) to that file instead.
+To go on [adding every repository by hand](add-a-repository.md), have that file hold this rule instead, and delete the
+example's `names_test.rego` beside it, if it is there:
+
+```rego
+package relay.repos
+
+deny contains "only repositories on the server may be used" if not input.on_server
+```
+
 Otherwise `git` must be able to write to `relay.root`:
 
 ```sh
@@ -345,9 +357,14 @@ one of the old names, and then refuses every fetch and push. A few old expressio
    ```
 
 5. Have each [check](../interfaces/checks.md#what-it-prints) write full object IDs in `commit`, or leave it out. A
-   shortened one now refuses the push. The example gitleaks check writes full ones. The example of 0.7 can leave files
-   behind when it runs out of time: from 0.7, install it again with the first step of [Add a check](add-a-check.md).
-   Merge edits of your own into the new script first.
+   shortened one now refuses the push. The example gitleaks check writes full ones.
+6. From 0.7, if you use the example gitleaks check, install it again: the old one can leave files behind when it runs
+   out of time. Merge edits of your own into the new script first. The old program runs the new script too:
+
+   ```sh
+   install -D -m 755 examples/checks/gitleaks /etc/git-relay/checks/gitleaks
+   ```
+
 
 ### The facts
 
@@ -401,7 +418,7 @@ pushes through.
 Some pushes that the old program took are now
 [refused whatever the policy says](../features/pushing.md#refused-whatever-the-policy-says):
 
-- **From any of these versions**, a tag that leads to its commit over more than 100 other tags.
+- **Up to 0.8**, a tag that leads to its commit over more than 100 other tags.
 - **Up to 0.6**, all that the page lists, in a repository without a GitHub address too, where a `user-*` key could push
   anything Git allows. Push in parts, and keep other refs elsewhere. A tag or Dolt ref there cannot be moved to
   something that leads to no commit.
