@@ -72,11 +72,11 @@ Prepare everything with the new program before you replace the old one, as root 
    ```sh
    unset GIT_RELAY_CONFIG
    install -m 755 git-relay /usr/local/bin/git-relay.new &&
-     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay
-   mv /etc/git-relay/config.new /etc/git-relay/config
-   install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/
-   systemctl daemon-reload
-   systemctl restart git-relay-publisher
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
+     mv /etc/git-relay/config.new /etc/git-relay/config &&
+     install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
+     systemctl daemon-reload &&
+     systemctl restart git-relay-publisher
    ```
 
 7. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
