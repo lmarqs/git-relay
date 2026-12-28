@@ -44,19 +44,24 @@ func findingsOf(checks []string) schema {
 	return byCheck
 }
 
-// inputSchema makes a misspelled fact an error when a folder's files are compiled.
-// lib has none: each folder that uses it brings its own.
-func inputSchema(folder string, checks []string) *ast.SchemaSet {
-	var facts schema
+// factsOf describes the input of a folder. lib has none: each folder that uses it
+// brings its own.
+func factsOf(folder string, checks []string) schema {
 	switch folder {
 	case libFolder:
 		return nil
 	case reposFolder:
-		facts = reposFacts()
-	default:
-		facts = refFacts(checks)
+		return object(reposFacts())
+	}
+	return object(refFacts(checks))
+}
+
+// schemas makes a misspelled fact an error when a folder's files are compiled.
+func schemas(facts schema) *ast.SchemaSet {
+	if facts == nil {
+		return nil
 	}
 	set := ast.NewSchemaSet()
-	set.Put(ast.SchemaRootRef, object(facts))
+	set.Put(ast.SchemaRootRef, facts)
 	return set
 }

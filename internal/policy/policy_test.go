@@ -2,11 +2,14 @@ package policy
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 type files map[string]string
@@ -35,13 +38,26 @@ func load(t *testing.T, policy files, checks ...string) *Policy {
 	return p
 }
 
-func checkAnswer(t *testing.T, p *Policy, folder string, input map[string]any, want ...string) {
+// request is an ordinary push of a ref, with change made to it.
+func request(change map[string]any) map[string]any {
+	input := map[string]any{
+		"repo": "acme/api", "actor": "worker-1", "name": "fix", "target": "agents/fix", "action": "create",
+		"on_github": true, "default_branch": "main", "commits": []any{}, "files": []any{},
+	}
+	maps.Copy(input, change)
+	return input
+}
+
+func checkAnswer(t *testing.T, p *Policy, folder string, change map[string]any, want ...string) {
 	t.Helper()
+	input := request(change)
 	got, err := p.Ask(context.Background(), folder, input)
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("Ask(%s, %v) = %q, %v; want %q", folder, input, got, err, want)
 	}
 }
+
+func file(path string) map[string]any { return map[string]any{"path": path, "size": 1, "commit": "c1"} }
 
 func TestFilesOfAFolderAddUp(t *testing.T) {
 	p := load(t, files{
@@ -66,13 +82,13 @@ deny contains file.path if {
 }
 `,
 	})
-	changed := []any{map[string]any{"path": "a/b"}, map[string]any{"path": "b"}}
+	changed := []any{file("a/b"), file("b")}
 	checkAnswer(t, p, "branches", map[string]any{"files": changed}, "a/b")
 }
 
 func TestAMissingFolderRefuses(t *testing.T) {
 	p := load(t, files{"repos/a.rego": "package relay.repos\n\ndeny contains \"x\" if false\n"})
-	checkAnswer(t, p, "tags", map[string]any{}, "no policy for tags")
+	checkAnswer(t, p, "tags", nil, "no policy for tags")
 }
 
 func TestEveryMemberOfDenyRefuses(t *testing.T) {
@@ -84,7 +100,7 @@ func TestEveryMemberOfDenyRefuses(t *testing.T) {
 		`{"why": 1}`: `{"why":1}`,
 	} {
 		p := load(t, files{"tags/a.rego": "package relay.tags\n\ndeny contains " + member + "\n"})
-		checkAnswer(t, p, "tags", map[string]any{}, want)
+		checkAnswer(t, p, "tags", nil, want)
 	}
 }
 
@@ -178,13 +194,47 @@ func TestAPolicySeesNothingButItsInput(t *testing.T) {
 
 func TestAFindingReachesThePolicy(t *testing.T) {
 	p := load(t, files{"dolt/a.rego": "package relay.dolt\n\ndeny contains found.message if some found in input.checks.gitleaks\n"}, "gitleaks", "licenses")
-	finding := map[string]any{"rule": "key", "message": "a key"}
-	checkAnswer(t, p, "dolt", map[string]any{"checks": map[string]any{"gitleaks": []any{finding}}}, "a key")
+	found := []relay.Finding{{Rule: "key", Message: "a key"}}
+	checkAnswer(t, p, "dolt", map[string]any{"checks": map[string]any{"gitleaks": found, "licenses": []relay.Finding{}}}, "a key")
+}
+
+// A rule about a fact that is not there does not apply, so it would refuse nothing.
+func TestAMissingFactIsAnError(t *testing.T) {
+	p := load(t, files{
+		"repos/a.rego": "package relay.repos\n\ndeny contains \"x\" if input.actor == \"x\"\n",
+		"tags/a.rego":  "package relay.tags\n\ndeny contains \"x\" if input.name == \"x\"\n",
+	}, "gitleaks")
+	checked := func(findings any) map[string]any {
+		return request(map[string]any{"checks": map[string]any{"gitleaks": findings}})
+	}
+	but := func(fact string, value any) map[string]any {
+		input := checked([]any{})
+		input[fact] = value
+		return input
+	}
+	for _, test := range []struct {
+		folder string
+		input  map[string]any
+		want   string
+	}{
+		{"repos", map[string]any{"repo": "acme/api", "actor": "x"}, "input.operation"},
+		{"tags", request(nil), "input.checks"},
+		{"tags", request(map[string]any{"checks": map[string]any{}}), "input.checks.gitleaks"},
+		{"tags", checked([]any{map[string]any{"rule": "key"}}), "input.checks.gitleaks[0].commit"},
+		{"tags", checked(nil), "input.checks.gitleaks"},
+		{"tags", checked("none"), "input.checks.gitleaks"},
+		{"tags", but("files", []relay.File{{Path: "a"}}), "input.files[0].commit"},
+		{"tags", but("on_github", "yes"), "input.on_github"},
+	} {
+		if got, err := p.Ask(context.Background(), test.folder, test.input); err == nil || !strings.Contains(err.Error(), test.want+" ") {
+			t.Errorf("Ask(%s, %v) = %q, %v; want an error naming %s", test.folder, test.input, got, err, test.want)
+		}
+	}
 }
 
 func TestAnEvaluationErrorIsAnError(t *testing.T) {
 	p := load(t, files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if 1 / count(input.files) > 1\n"})
-	got, err := p.Ask(context.Background(), "tags", map[string]any{"files": []any{}})
+	got, err := p.Ask(context.Background(), "tags", request(nil))
 	if err == nil || !strings.Contains(err.Error(), "tags/a.rego:3") {
 		t.Errorf("Ask = %q, %v; want an error naming the line", got, err)
 	}
@@ -194,7 +244,7 @@ func TestACancelledQuestionIsAnError(t *testing.T) {
 	p := load(t, files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if count([1 | some _ in numbers.range(1, 1000000)]) == 0\n"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got, err := p.Ask(ctx, "tags", map[string]any{}); err == nil {
+	if got, err := p.Ask(ctx, "tags", request(nil)); err == nil {
 		t.Errorf("Ask = %q, want an error", got)
 	}
 }
@@ -204,5 +254,5 @@ func TestTestsAreNotLoaded(t *testing.T) {
 		"tags/a.rego":      "package relay.tags\n\ndeny contains \"x\"\n",
 		"tags/a_test.rego": "broken",
 	})
-	checkAnswer(t, p, "tags", map[string]any{}, "x")
+	checkAnswer(t, p, "tags", nil, "x")
 }

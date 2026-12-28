@@ -12,11 +12,17 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/util"
 )
 
 // Policy is a policy directory, ready to be asked.
 type Policy struct {
-	deny map[string]rego.PreparedEvalQuery // by folder
+	folders map[string]question
+}
+
+type question struct {
+	facts schema
+	deny  rego.PreparedEvalQuery
 }
 
 // Load reads dir. checks are the names configured, which input.checks may use.
@@ -28,7 +34,7 @@ func Load(dir string, checks []string) (*Policy, error) {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(folders)), func(m modules) bool { return len(m) > 0 }) {
 		return nil, fmt.Errorf("%s: holds no %s file", dir, extension)
 	}
-	p := &Policy{deny: map[string]rego.PreparedEvalQuery{}}
+	p := &Policy{folders: map[string]question{}}
 	for _, folder := range decisions {
 		rules, exists := folders[folder]
 		if !exists {
@@ -37,16 +43,19 @@ func Load(dir string, checks []string) (*Policy, error) {
 		if err := checkDeny(folder, rules); err != nil {
 			return nil, err
 		}
-		if p.deny[folder], err = prepare(folder, checks, rules, folders[libFolder]); err != nil {
+		facts := factsOf(folder, checks)
+		deny, err := prepare(folder, facts, join(rules, folders[libFolder]))
+		if err != nil {
 			return nil, err
 		}
+		p.folders[folder] = question{facts: facts, deny: deny}
 	}
 	return p, nil
 }
 
-func prepare(folder string, checks []string, rules, lib modules) (rego.PreparedEvalQuery, error) {
-	compiler := newCompiler(folder, checks)
-	if compiler.Compile(join(rules, lib)); compiler.Failed() {
+func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery, error) {
+	compiler := newCompiler(facts)
+	if compiler.Compile(files); compiler.Failed() {
 		return rego.PreparedEvalQuery{}, compiler.Errors
 	}
 	return rego.New(
@@ -56,10 +65,10 @@ func prepare(folder string, checks []string, rules, lib modules) (rego.PreparedE
 	).PrepareForEval(context.Background())
 }
 
-func newCompiler(folder string, checks []string) *ast.Compiler {
+func newCompiler(facts schema) *ast.Compiler {
 	return ast.NewCompiler().
 		WithCapabilities(capabilities()).
-		WithSchemas(inputSchema(folder, checks)).
+		WithSchemas(schemas(facts)).
 		WithUseTypeCheckAnnotations(true).
 		WithStrict(true)
 }
@@ -81,13 +90,18 @@ func capabilities() *ast.Capabilities {
 	return c
 }
 
-// Ask returns the sorted reasons to refuse; none lets the request go on.
+// Ask returns the sorted reasons to refuse; none lets the request go on. input must
+// hold every fact of the folder, and what each configured check found.
 func (p *Policy) Ask(ctx context.Context, folder string, input map[string]any) ([]string, error) {
-	deny, exists := p.deny[folder]
+	q, exists := p.folders[folder]
 	if !exists {
 		return []string{"no policy for " + folder}, nil
 	}
-	results, err := deny.Eval(ctx, rego.EvalInput(input))
+	facts, err := q.read(input)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", folder, err)
+	}
+	results, err := q.deny.Eval(ctx, rego.EvalParsedInput(facts))
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +112,21 @@ func (p *Policy) Ask(ctx context.Context, folder string, input map[string]any) (
 	if !isSet {
 		return nil, fmt.Errorf("%s: deny is not a set", folder)
 	}
+	return reasonsOf(members)
+}
+
+func (q question) read(input map[string]any) (ast.Value, error) {
+	var facts any = input
+	if err := util.RoundTrip(&facts); err != nil {
+		return nil, err
+	}
+	if err := checkFacts(q.facts, facts, "input"); err != nil {
+		return nil, err
+	}
+	return ast.InterfaceToValue(facts)
+}
+
+func reasonsOf(members []any) ([]string, error) {
 	var reasons []string
 	for _, member := range members {
 		reason, err := reasonOf(member)
