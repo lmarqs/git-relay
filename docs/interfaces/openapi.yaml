@@ -1,0 +1,304 @@
+openapi: 3.1.0
+info:
+  title: git-relay policy input
+  version: 1.0.0
+  description: |
+    What the owner's Rego policy reads as `input`. It is not an HTTP API, so there are no paths: `RepoInput` goes to
+    `repos/`, and `RefInput` to `branches/`, `tags/` and `dolt/`.
+
+    - Every field is always present. An empty string or list means none; nothing is null.
+    - `type` is what a thing is, `action` what happens to it, `id` a machine's name for it and `name` a person's.
+    - Compare objects field by field. `input.target == {...}` stops matching once an object gains a field.
+    - A release may add fields. Removing or renaming one, changing what it means, or adding a value to an enum is
+      breaking.
+    - Loading a policy finds misspelled fields, though not inside `every`. It does not find misspelled values, such as
+      `input.action == "rewrit"`: test each rule with a push that it must refuse.
+components:
+  schemas:
+
+    RepoInput:
+      description: One fetch or push, before anything is shown or downloaded.
+      type: object
+      additionalProperties: false
+      required: [actor, action, repo, remote, on_server]
+      properties:
+        actor: { $ref: "#/components/schemas/Actor" }
+        action: { type: string, enum: [fetch, push] }
+        repo: { $ref: "#/components/schemas/Repo" }
+        remote:
+          description: Where the repository is read from or, when it is not on the server, would be added from.
+          $ref: "#/components/schemas/Remote"
+        on_server:
+          description: Whether this server has the repository. When false, accepting the request adds it.
+          type: boolean
+
+    RefInput:
+      description: |
+        One pushed ref and one destination. With several destinations the policy is asked once for each, before
+        anything is published, and all of them must accept. Everything but `actor`, `repo` and `ref` is worked out for
+        that destination: a push can update a branch on one and rewrite it on another.
+      type: object
+      additionalProperties: false
+      required:
+        [actor, action, repo, remote, ref, target, default_branch, before, after, annotations, commits, files, checks]
+      properties:
+        actor: { $ref: "#/components/schemas/Actor" }
+        action:
+          description: What happens to `target`. A rewrite is an update that drops commits.
+          type: string
+          enum: [create, update, rewrite, delete]
+        repo: { $ref: "#/components/schemas/Repo" }
+        remote:
+          description: The destination.
+          $ref: "#/components/schemas/Remote"
+        ref:
+          description: The ref as the client names it.
+          $ref: "#/components/schemas/Ref"
+        target:
+          description: The ref written at the destination. The same as `ref` when the push stays on this server.
+          $ref: "#/components/schemas/Ref"
+        default_branch:
+          description: |
+            The destination's default branch, under the name it has there, even when it has no commit yet. Compare its
+            name with that of `target`, not `ref`.
+          $ref: "#/components/schemas/Ref"
+        before:
+          description: What `target` holds before the push. Its ids are empty when `action` is `create`.
+          $ref: "#/components/schemas/Tip"
+        after:
+          description: What `target` holds after the push. Its ids are empty when `action` is `delete`.
+          $ref: "#/components/schemas/Tip"
+        annotations:
+          description: |
+            The tag objects between the ref and its commit, the outermost first. Empty for a branch, a Dolt ref, a
+            lightweight tag and a deletion.
+          type: array
+          items: { $ref: "#/components/schemas/Annotation" }
+        commits:
+          description: |
+            The commits of `after` that no branch of the destination holds; for a Dolt ref, nor `before`. Empty for a
+            deletion, and also when the commits are already there on another branch: a rule on what `target` may point
+            to reads `after`.
+          type: array
+          items: { $ref: "#/components/schemas/Commit" }
+        files:
+          description: |
+            What `commits` change and, for a branch, what merging it into `default_branch` would change. It is not the
+            difference between `before` and `after`. Empty for a deletion.
+          type: array
+          items: { $ref: "#/components/schemas/File" }
+        checks:
+          description: |
+            What each configured check found in `commits`, by the check's name. Every configured check is here, with no
+            findings for a deletion. A policy is loaded against the configured names, so one that reads any other does
+            not load.
+          type: object
+          propertyNames: { pattern: "^[a-z][a-z0-9_]*$" }
+          additionalProperties: { $ref: "#/components/schemas/Check" }
+
+    Actor:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          description: The name of the SSH key, from GIT_ACTOR.
+          type: string
+          examples: [worker-1]
+
+    Repo:
+      type: object
+      additionalProperties: false
+      required: [owner, name]
+      properties:
+        owner:
+          description: Everything before the last slash, so a nested group is `group/subgroup`.
+          type: string
+          examples: [acme]
+        name: { type: string, examples: [x] }
+
+    Remote:
+      description: A repository on another host. Each text is empty when the repository has none.
+      type: object
+      additionalProperties: false
+      required: [host, repo]
+      properties:
+        host:
+          description: In lower case, without a port.
+          type: string
+          examples: [github.com]
+        repo:
+          description: Its name there, which can differ from the one on this server.
+          $ref: "#/components/schemas/Repo"
+
+    Ref:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      properties:
+        type: { type: string, enum: [branch, tag, dolt] }
+        name:
+          description: Without `refs/heads/`, `refs/tags/` or `refs/dolt/`.
+          type: string
+          minLength: 1
+          examples: [agents/fix]
+
+    Tip:
+      type: object
+      additionalProperties: false
+      required: [id, commit]
+      properties:
+        id:
+          description: The object the ref holds, which for an annotated tag is the tag object.
+          $ref: "#/components/schemas/OptionalId"
+        commit:
+          description: The commit it leads to.
+          $ref: "#/components/schemas/OptionalCommitRef"
+
+    Annotation:
+      description: One tag object.
+      type: object
+      additionalProperties: false
+      required: [id, name, tagger, message]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name:
+          description: The name written in the object, which can differ from the ref's.
+          type: string
+        tagger: { $ref: "#/components/schemas/Person" }
+        message: { type: string }
+
+    Commit:
+      type: object
+      additionalProperties: false
+      required: [id, parents, author, message]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        parents:
+          description: In Git's order. Empty for a root commit. A parent need not be in `commits`.
+          type: array
+          items: { $ref: "#/components/schemas/CommitRef" }
+        author: { $ref: "#/components/schemas/Person" }
+        message: { type: string }
+
+    CommitRef:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+
+    OptionalCommitRef:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { $ref: "#/components/schemas/OptionalId" }
+
+    Person:
+      description: As written in the Git object. Anyone can write any name, so it proves nothing.
+      type: object
+      additionalProperties: false
+      required: [name, email]
+      properties:
+        name: { type: string }
+        email: { type: string }
+
+    File:
+      type: object
+      additionalProperties: false
+      required: [path, source, action, conflict, before, after, commit]
+      properties:
+        path:
+          description: From the root of the repository. Empty only when `source` is `clean_merge`.
+          type: string
+        source:
+          description: |
+            Why the file is listed.
+            - `commit`: `commit` changes it. A merge lists only what differs from a clean merge of its parents.
+            - `merge_preview`: merging the branch into `default_branch` would change it.
+            - `clean_merge`: Git joined two edits in a merge of `commits`. Only `after.id` and `after.size` are known,
+              so that a size rule sees the content.
+          type: string
+          enum: [commit, merge_preview, clean_merge]
+        action:
+          description: A rename is a delete and a create. Empty when `source` is `clean_merge`.
+          type: string
+          enum: [create, update, delete, ""]
+        conflict:
+          description: Whether the merge into `default_branch` conflicts here. Only `merge_preview` can be true.
+          type: boolean
+        before:
+          description: |
+            The file in the commit's parent or, for `merge_preview`, in `default_branch`.
+          $ref: "#/components/schemas/FileState"
+        after:
+          description: The file after the change. In a conflict, the pushed branch's version.
+          $ref: "#/components/schemas/FileState"
+        commit:
+          description: The commit that changes the file. Its id is empty when `source` is `merge_preview`.
+          $ref: "#/components/schemas/OptionalCommitRef"
+
+    FileState:
+      description: One side of a change. Where there is no file, the texts are empty and `size` is 0.
+      type: object
+      additionalProperties: false
+      required: [type, mode, id, size]
+      properties:
+        type: { type: string, enum: [file, symlink, submodule, ""] }
+        mode:
+          description: Git's file mode. An executable file has 100755.
+          type: string
+          pattern: "^([0-7]{6})?$"
+          examples: ["100644"]
+        id:
+          description: The content's id or, for a submodule, the commit it is set to.
+          $ref: "#/components/schemas/OptionalId"
+        size:
+          description: In bytes. 0 for a submodule.
+          type: integer
+          format: int64
+          minimum: 0
+
+    Check:
+      type: object
+      additionalProperties: false
+      required: [findings]
+      properties:
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/Finding" }
+
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [id, rule, message, path, commit]
+      properties:
+        id:
+          description: The check's own id for the finding. Empty when it gives none.
+          type: string
+        rule: { $ref: "#/components/schemas/Rule" }
+        message: { type: string }
+        path:
+          description: Empty when the check gives none.
+          type: string
+        commit:
+          description: Empty when the check gives none. A shortened id refuses the push.
+          $ref: "#/components/schemas/OptionalCommitRef"
+
+    Rule:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { type: string, minLength: 1, examples: [aws-access-token] }
+
+    Id:
+      description: A full Git object id, SHA-1 or SHA-256.
+      type: string
+      pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$"
+
+    OptionalId:
+      description: A full Git object id, or empty for none.
+      type: string
+      pattern: "^([0-9a-f]{40}|[0-9a-f]{64})?$"
