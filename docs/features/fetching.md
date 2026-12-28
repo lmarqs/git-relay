@@ -15,6 +15,8 @@ commits makes work that has to be redone.
 3. git-relay fetches from the upstream and brings its own refs up to date with it.
 4. Git answers from the server's copy.
 
+## Which refs are shown
+
 All tags and Dolt refs are shown, and all branches but those named here. A branch below
 [the prefix](pushing.md#names-on-github) appears without it: `agents/fix` shows as `fix`. When the upstream also has a
 branch `fix`, that one is shown, and `agents/fix` is not. A branch below the prefix is also left out when its short name

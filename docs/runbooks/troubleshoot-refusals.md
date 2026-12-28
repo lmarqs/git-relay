@@ -37,8 +37,8 @@ repository `git` may not be able to change:
 runuser -u git -- git-relay repo sync OWNER/REPO
 ```
 
-When the refresh works, it prints no more than a warning for each branch that is not shown. While it says
-`it failed less than 30s ago`, it has not tried: run it again after 30 seconds.
+When the refresh works, it prints nothing but [a warning for some branches](../interfaces/command-line.md). While it
+says `it failed less than 30s ago`, it has not tried: run it again after 30 seconds.
 
 **The publisher daemon's log** says why it did not start, and has a line for each push that it did not get to the
 upstream:

@@ -53,8 +53,8 @@ _Avoid_: publishing service, App daemon
 
 **Refresh**:
 To fetch from the upstream and make the repository show the upstream's branches, tags and Dolt refs, with
-[the exceptions the fetching page gives](features/fetching.md). Every fetch and push of a repository with an upstream
-begins with one.
+[the exceptions the fetching page gives](features/fetching.md#which-refs-are-shown). Every fetch and push of a
+repository with an upstream begins with one.
 _Avoid_: sync, except in the command `repo sync`; update
 
 **Server's owner**:

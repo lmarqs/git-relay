@@ -47,8 +47,10 @@ differs refs/heads/fix
 The time is in UTC, or the word `never`. A repository without an upstream has no ref lines. When the upstream cannot
 be reached, it warns, compares with the last fetch and exits 0.
 
-**`repo sync`** prints nothing when all is well. A repository that fails does not stop the others; the command then
-exits 1.
+**`repo sync`** prints nothing when all is well, except a warning on standard error for each branch that it leaves out
+because Git cannot store it beside one of the upstream's
+([which refs are shown](../features/fetching.md#which-refs-are-shown)). A repository that fails does not stop the
+others; the command then exits 1.
 
 ## What is stable
 
