@@ -96,6 +96,18 @@ test_other_files_are_refused if {
 	}
 }
 
+refuses_type(type) if {
+	every path in ["manifest", store, concat("/", [store, "0001"])] {
+		entry := {"files": [{"path": path, "after": {"type": type, "id": "1f", "size": 0}}]}
+		refuses(entry)
+		says(entry, sprintf("%s is a %s, and Dolt writes only regular files", [path, type]))
+	}
+}
+
+test_a_symlink_is_refused if refuses_type("symlink")
+
+test_a_submodule_is_refused if refuses_type("submodule")
+
 # Dolt removes every file that its manifest does not name.
 test_removing_another_file_is_accepted if {
 	accepts({"files": [{"path": "big.bin", "after": {"type": "", "id": "", "size": 0}}]})

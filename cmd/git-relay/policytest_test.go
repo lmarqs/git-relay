@@ -51,6 +51,10 @@ func TestPolicyTest(t *testing.T) {
 		"branches/merges.rego":          "test_a_merge_of_three_is_refused",
 		"dolt/actions.rego":             "test_an_unknown_action_is_refused",
 		"dolt/file_size.rego":           "test_a_file_over_100_mib_is_refused",
+		"dolt/file_type.rego":           "test_a_symlink_is_refused",
+		"dolt/merges.rego":              "test_a_merge_of_three_is_refused",
+		"dolt/paths.rego":               "test_other_files_are_refused",
+		"dolt/protected_files.rego":     "test_protected_files_are_refused",
 	} {
 		dir := copyOfExample(t)
 		if err := os.Remove(filepath.Join(dir, rule)); err != nil {
