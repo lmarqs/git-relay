@@ -17,6 +17,9 @@ All branches, tags and Dolt refs are shown. A branch below [the prefix](pushing.
 below the prefix is also left out when its short name cannot stand beside one of GitHub's, as `agents/foo/bar` beside
 `foo`, or `agents/a` beside `a/b`.
 
+A branch whose name without the prefix would be empty or one Git refuses keeps its full name, as `bot-.topic` with the
+prefix `bot-`.
+
 The policy decides who reads a repository, not what in it: whoever may read it sees all of it.
 
 ## When GitHub cannot be reached

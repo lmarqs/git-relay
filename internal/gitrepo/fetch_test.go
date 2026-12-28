@@ -94,7 +94,7 @@ func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
-	all := []string{"agents/fix", "bot-", "bot--y", "bots/x", "main"}
+	all := []string{"agents/fix", "bot-", "bot--y", "bot-.topic", "bots/x", "main"}
 	for _, name := range all {
 		u.push(t, main+":refs/heads/"+name)
 	}
@@ -102,7 +102,7 @@ func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
 	for prefix, agents := range map[string]map[string]string{
 		"agents/": {"fix": "agents/fix"},
 		"bots/":   {"x": "bots/x"},
-		// "bot-" itself would be left with no name.
+		// "bot-" itself would be left with no name, "bot-.topic" with one Git refuses.
 		"bot-": {"-y": "bot--y"},
 		"":     {},
 	} {
