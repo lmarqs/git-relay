@@ -48,8 +48,8 @@ As root in an unpacked release:
 
    `git -C DIRECTORY config remote.github.url`, as the `git` user, shows an address, with any password in it. It must
    have a host, an owner and a repository's name, as `https://HOST/OWNER/REPO` and `git@HOST:OWNER/REPO` do. A plain
-   path, a `?`, a `#`, or a part that is empty, `.` or `..` is refused. Correct such an address with the same command,
-   giving it the new address as a last argument.
+   path, a part that is empty, `.` or `..`, and in an address with `://` a `?` or a `#` are refused. Correct such an
+   address with the same command, giving it the new address as a last argument.
 
 7. Put the copy in place of the policy, then replace the program, and restart the publisher. Between the first two, the
    old program cannot load the policy and refuses everything. The old policy stays in `policy.old`:
