@@ -75,6 +75,8 @@ func preReceive(ctx context.Context, s settings) int {
 // spell it.
 func hookName(repo *gitrepo.Repo) string {
 	if name, served := os.LookupEnv(servedRepo); served {
+		// A check may push into another repository, whose hook would take the name.
+		os.Unsetenv(servedRepo)
 		return name
 	}
 	return fullName(repo)

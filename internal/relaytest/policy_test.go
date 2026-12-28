@@ -220,14 +220,14 @@ func TestChecksAreToldOfThePush(t *testing.T) {
 	head := c.commit("work", "work\n")
 	told := s.path("told")
 	relaytest.WriteScript(t, s.path("gitleaks"), "set -f\n"+
-		`echo "$GIT_RELAY_REPO $GIT_RELAY_ACTOR $GIT_RELAY_KIND $GIT_RELAY_NAME $GIT_RELAY_TARGET $GIT_RELAY_ACTION" >`+
+		`echo "$GIT_RELAY_REPO $GIT_RELAY_ACTOR $GIT_RELAY_KIND $GIT_RELAY_NAME $GIT_RELAY_TARGET $GIT_RELAY_ACTION ${GIT_RELAY_SERVED_REPO-unset}" >`+
 		quote(told)+"\ngit rev-list $GIT_RELAY_REVISIONS >>"+quote(told)+` || exit 1
 echo '{"findings":[]}'`)
 
 	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
 
 	got, err := os.ReadFile(told)
-	if want := "o/r worker-1 branch x agents/x create\n" + head + "\n"; err != nil || string(got) != want {
+	if want := "o/r worker-1 branch x agents/x create unset\n" + head + "\n"; err != nil || string(got) != want {
 		t.Errorf("the check was told %q, %v, want %q", got, err, want)
 	}
 }
