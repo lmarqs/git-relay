@@ -11,7 +11,7 @@ import (
 
 func testPolicy(ctx context.Context, dir string, checks []string) int {
 	if err := policy.Test(ctx, dir, checks, os.Stdout); err != nil {
-		say("git-relay test-policy: %s: %v", dir, err)
+		say("git-relay policy test: %s: %v", dir, err)
 		return 1
 	}
 	return 0
@@ -25,6 +25,6 @@ func unlessMissing(s settings, err error) (settings, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return s, err
 	}
-	say("git-relay test-policy: testing with no checks configured: %v", err)
+	say("git-relay policy test: testing with no checks configured: %v", err)
 	return defaultSettings(), nil
 }

@@ -9,8 +9,8 @@ import (
 
 const starter = "../../policy"
 
-// runTestPolicy returns the exit code and all that was written.
-func runTestPolicy(t *testing.T, operands ...string) (int, string) {
+// runPolicyTest returns the exit code and all that was written.
+func runPolicyTest(t *testing.T, operands ...string) (int, string) {
 	t.Helper()
 	written, err := os.Create(filepath.Join(t.TempDir(), "written"))
 	if err != nil {
@@ -21,7 +21,7 @@ func runTestPolicy(t *testing.T, operands ...string) (int, string) {
 	os.Stdout, os.Stderr = written, written
 	defer func() { os.Stdout, os.Stderr = stdout, stderr }()
 
-	code := run(append([]string{"git-relay", "test-policy"}, operands...))
+	code := run(append([]string{"git-relay", "policy", "test"}, operands...))
 	text, err := os.ReadFile(written.Name())
 	if err != nil {
 		t.Fatal(err)
@@ -38,9 +38,9 @@ func copyOfStarter(t *testing.T) string {
 	return dir
 }
 
-func TestTestPolicy(t *testing.T) {
+func TestPolicyTest(t *testing.T) {
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troot = /r\n"))
-	if code, out := runTestPolicy(t, starter); code != 0 || !strings.Contains(out, "PASS: ") {
+	if code, out := runPolicyTest(t, starter); code != 0 || !strings.Contains(out, "PASS: ") {
 		t.Errorf("exit %d, wrote %q; want the starter to pass", code, out)
 	}
 	for rule, failing := range map[string]string{
@@ -56,43 +56,43 @@ func TestTestPolicy(t *testing.T) {
 		if err := os.Remove(filepath.Join(dir, rule)); err != nil {
 			t.Fatal(err)
 		}
-		if code, out := runTestPolicy(t, dir); code != 1 || !strings.Contains(out, failing+": FAIL") {
+		if code, out := runPolicyTest(t, dir); code != 1 || !strings.Contains(out, failing+": FAIL") {
 			t.Errorf("without %s: exit %d, wrote %q; want exit 1 naming %s", rule, code, out, failing)
 		}
 	}
 }
 
-func TestTestPolicyTestsTheInstalledOne(t *testing.T) {
+func TestPolicyTestTestsTheInstalledOne(t *testing.T) {
 	dir := copyOfStarter(t)
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\tpolicy = "+dir+"\n"))
-	if code, out := runTestPolicy(t); code != 0 || !strings.Contains(out, "PASS: ") {
+	if code, out := runPolicyTest(t); code != 0 || !strings.Contains(out, "PASS: ") {
 		t.Errorf("exit %d, wrote %q; want a pass", code, out)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "tags", "more.rego"), []byte("package relay.tags\n\ndeny contains \"x\" if input.knd\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := runTestPolicy(t); code != 1 || !strings.Contains(out, "tags/more.rego:3") {
+	if code, out := runPolicyTest(t); code != 1 || !strings.Contains(out, "tags/more.rego:3") {
 		t.Errorf("exit %d, wrote %q; want exit 1 naming the line", code, out)
 	}
 }
 
-func TestTestPolicyNeedsNoConfigurationForADirectory(t *testing.T) {
+func TestPolicyTestNeedsNoConfigurationForADirectory(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config")
 	t.Setenv(configVariable, missing)
-	if code, out := runTestPolicy(t, starter); code != 0 || !strings.Contains(out, missing) {
+	if code, out := runPolicyTest(t, starter); code != 0 || !strings.Contains(out, missing) {
 		t.Errorf("exit %d, wrote %q; want a pass that names the missing configuration", code, out)
 	}
-	if code, out := runTestPolicy(t); code != 1 || !strings.Contains(out, missing) {
+	if code, out := runPolicyTest(t); code != 1 || !strings.Contains(out, missing) {
 		t.Errorf("without a directory: exit %d, wrote %q; want exit 1", code, out)
 	}
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troots = /r\n"))
-	if code, out := runTestPolicy(t, starter); code != 1 || !strings.Contains(out, "unknown setting") {
+	if code, out := runPolicyTest(t, starter); code != 1 || !strings.Contains(out, "unknown setting") {
 		t.Errorf("with a wrong configuration: exit %d, wrote %q; want exit 1", code, out)
 	}
 }
 
-func TestTestPolicyTakesOneDirectory(t *testing.T) {
-	if code, out := runTestPolicy(t, "a", "b"); code != 2 || !strings.Contains(out, "test-policy [DIR]") {
+func TestPolicyTestTakesOneDirectory(t *testing.T) {
+	if code, out := runPolicyTest(t, "a", "b"); code != 2 || !strings.Contains(out, "policy test [DIR]") {
 		t.Errorf("exit %d, wrote %q; want the usage", code, out)
 	}
 }
