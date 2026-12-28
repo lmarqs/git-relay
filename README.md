@@ -101,29 +101,42 @@ A version of `git-relay` that reads no policy directory had its rules built in. 
 secrets by itself, and refuses a configuration file that still has `hooks` or `gitleaks` in its `[relay]` section.
 Prepare everything with the new program before you replace the old one, as root in an unpacked release:
 
-1. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
+1. Save what the old program says of each repository. Its `allow` lines name the Dolt refs you opted in, and its
+   `protect` lines the paths a push may not change. The new program prints neither and has no `git-relay policy` command,
+   so this is your record of the rules to write. With another `relay.root`, put it in place of `/srv/git`:
+
+   ```sh
+   for dir in /srv/git/*/*.git; do
+     repo=${dir#/srv/git/} repo=${repo%.git}
+     echo "== $repo"
+     runuser -u git -- git-relay status "$repo"
+   done > git-relay-status.txt
+   ```
+
+2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
    something: keep `root` if nothing else is left.
 
    ```sh
    cp -p /etc/git-relay/config /etc/git-relay/config.new
    ```
 
-2. Have the new program read the copy, in every command you run from this shell:
+3. Have the new program read the copy, in every command you run from this shell:
 
    ```sh
    export GIT_RELAY_CONFIG=/etc/git-relay/config.new
    ```
 
-3. [Install a policy](#install-a-policy). What `git-relay policy` set for a repository is no longer read, so write the
-   paths it protects into your policy. The example accepts every Dolt ref, not only the ones opted in.
-4. To go on scanning for secrets, [add the check](#add-a-check), listing it in `config.new`: the old program refuses a
+4. [Install a policy](#install-a-policy). Nothing that `git-relay policy` set for a repository is read, so write the
+   rules of `git-relay-status.txt` into your policy, in Rego. The example accepts every Dolt ref, not only the ones opted
+   in.
+5. To go on scanning for secrets, [add the check](#add-a-check), listing it in `config.new`: the old program refuses a
    configuration file that lists one. Then test the policy with the new program:
 
    ```sh
    ./git-relay policy test
    ```
 
-5. Replace the program, put the copy in place of the configuration file, and restart the publisher:
+6. Replace the program, put the copy in place of the configuration file, and restart the publisher:
 
    ```sh
    unset GIT_RELAY_CONFIG
@@ -132,8 +145,9 @@ Prepare everything with the new program before you replace the old one, as root 
    systemctl restart git-relay-publisher
    ```
 
-6. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
-   `git-relay sync`. The `git-relay policy OWNER/REPO` command is gone.
+7. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
+   `git-relay sync`. Change scripts that read the `allow` and `protect` lines of `git-relay status`: `git-relay repo
+   status` has none.
 
 ## Operate
 
