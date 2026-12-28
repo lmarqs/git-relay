@@ -1100,7 +1100,7 @@ func TestSyncRefreshes(t *testing.T) {
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream, "main:refs/heads/kept")
 
 	added := s.upstreamCommit("added")
-	for _, args := range [][]string{{"sync"}, {"sync", "o/r"}} {
+	for _, args := range [][]string{{"repo", "sync"}, {"repo", "sync", "o/r"}} {
 		added = s.upstreamCommit(strings.Join(args, " "))
 		if got := s.relay(args...); got.exit != 0 || got.stdout != "" || got.stderr != "" {
 			t.Errorf("git-relay %q = %+v", args, got)
@@ -1117,14 +1117,14 @@ func TestSyncRefreshes(t *testing.T) {
 	broken := s.newRepo("a/broken")
 	relaytest.Git(t, broken, "config", "remote.github.url", "file://"+s.path("missing"))
 	added = s.upstreamCommit("after the broken repo")
-	got := s.relay("sync")
+	got := s.relay("repo", "sync")
 	if got.exit != 1 || strings.Count(got.stderr, "\n") != 1 || !strings.Contains(got.stderr, "a/broken") {
 		t.Errorf("sync with a broken repo = %+v, want one line naming a/broken and exit 1", got)
 	}
 	if main := objectAt(t, s.repo, "refs/heads/main"); main != added {
 		t.Errorf("main is %q, want %q", main, added)
 	}
-	if got := s.relay("sync", "o/none"); got.exit != 1 || !strings.Contains(got.stderr, "o/none") {
+	if got := s.relay("repo", "sync", "o/none"); got.exit != 1 || !strings.Contains(got.stderr, "o/none") {
 		t.Errorf("sync of a missing repo = %+v", got)
 	}
 }
@@ -1132,20 +1132,24 @@ func TestSyncRefreshes(t *testing.T) {
 func TestUsage(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
+	const want = `usage: git-relay policy test [DIR]
+       git-relay repo status OWNER/REPO
+       git-relay repo sync [OWNER/REPO]
+       git-relay serve
+       git-relay pre-receive
+       git-relay publisher
+`
 	for _, args := range [][]string{
-		{}, {"status"}, {"serve", "x"}, {"sync", "o/r", "o/r"}, {"publisher", "x"}, {"status", "o/r", "x"},
-		{"switch", "o/r", "on"}, {"policy"}, {"policy", "o/r"}, {"policy", "o/r", "--add"},
-		{"policy", "o/r", "refs/dolt/data"}, {"policy", "o/r", "--drop", "refs/dolt/data"},
+		{}, {"repo"}, {"policy"}, {"repo", "status"}, {"repo", "status", "o/r", "x"}, {"repo", "sync", "o/r", "o/r"},
+		{"repo", "switch", "o/r"}, {"policy", "test", "a", "b"}, {"serve", "x"}, {"pre-receive", "x"}, {"publisher", "x"},
+		{"status", "o/r"}, {"sync"}, {"policy", "o/r"}, {"policy", "o/r", "--add", "refs/dolt/data"},
 	} {
-		got := s.relay(args...)
-		want := "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|" +
-			"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]...\n"
-		if got.exit != 2 || got.stderr != want {
+		if got := s.relay(args...); got.exit != 2 || got.stdout != "" || got.stderr != want {
 			t.Errorf("git-relay %q = %+v, want exit 2 and %q", args, got, want)
 		}
 	}
 	s.settings = append(s.settings, "relay.fetchTimeout=soon")
-	if got := s.relay("sync"); got.exit != 1 || !strings.Contains(got.stderr, "relay.fetchtimeout: ") {
+	if got := s.relay("repo", "sync"); got.exit != 1 || !strings.Contains(got.stderr, "relay.fetchtimeout: ") {
 		t.Errorf("a limit that is no duration = %+v", got)
 	}
 }
@@ -1522,7 +1526,7 @@ func TestMirroredRepoShowsNoPrivateRefs(t *testing.T) {
 	s := newServer(t)
 	relaytest.Git(t, s.upstream, "update-ref", "refs/tags/v1", "main")
 	relaytest.Git(t, s.upstream, "update-ref", "refs/dolt/data", "main")
-	if got := s.relay("sync", "o/r"); got.exit != 0 {
+	if got := s.relay("repo", "sync", "o/r"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
 	main := objectAt(t, s.repo, "refs/heads/main")
@@ -1808,7 +1812,7 @@ func TestLockFiles(t *testing.T) {
 	umask := syscall.Umask(0)
 	t.Cleanup(func() { syscall.Umask(umask) })
 
-	if got := s.relay("sync"); got.exit != 0 {
+	if got := s.relay("repo", "sync"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
 
@@ -1824,8 +1828,8 @@ func TestLockFiles(t *testing.T) {
 func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{
-		"status": {"status", "o/r"},
-		"sync":   {"sync", "o/r"},
+		"status": {"repo", "status", "o/r"},
+		"sync":   {"repo", "sync", "o/r"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1857,7 +1861,7 @@ func TestCommandsStopWaitingForTheRepositoryWhenToldTo(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatalf("git-relay %q still waits 10 s after SIGTERM", args)
 			}
-			want := "git-relay " + args[0] + ": o/r: context canceled\n"
+			want := "git-relay repo " + name + ": o/r: context canceled\n"
 			if cmd.ProcessState.ExitCode() != 1 || stderr.String() != want {
 				t.Errorf("git-relay %q ended with %v, saying %q, want %q", args, cmd.ProcessState, stderr, want)
 			}
@@ -1946,7 +1950,7 @@ func TestServeGivesTheLockToGitShellAlone(t *testing.T) {
 	s := newServer(t)
 	// Makes the lock file, so that there is something to look for from the first
 	// Git on.
-	if got := s.relay("sync"); got.exit != 0 {
+	if got := s.relay("repo", "sync"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
 	git, err := exec.LookPath("git")
@@ -2056,7 +2060,7 @@ func TestPushPublishesNothingItHasNoRoomFor(t *testing.T) {
 	}
 	waitFor(t, began)
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/newfoo", "main")
-	if got := s.relay("sync", "o/r"); got.exit != 0 {
+	if got := s.relay("repo", "sync", "o/r"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
 	touch(t, release)
@@ -2212,7 +2216,7 @@ func TestOneNameOneDirectory(t *testing.T) {
 			t.Errorf("ls-remote %s = %q, want %q", address, got, want)
 		}
 		for _, command := range []string{"sync", "status"} {
-			if got := s.relay(command, repo); got.exit != 0 {
+			if got := s.relay("repo", command, repo); got.exit != 0 {
 				t.Errorf("%s %s = %+v", command, repo, got)
 			}
 		}
@@ -2240,7 +2244,7 @@ func TestStatus(t *testing.T) {
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
 	status := func(want string) served {
 		t.Helper()
-		got := s.relay("status", "O/R")
+		got := s.relay("repo", "status", "O/R")
 		if out := refreshLine.ReplaceAllString(got.stdout, "last refresh: then\n"); got.exit != 0 || out != want {
 			t.Errorf("status = %+v, want exit 0 and %q", got, want)
 		}
@@ -2252,7 +2256,7 @@ func TestStatus(t *testing.T) {
 		t.Errorf("status said %q and installed %q", got.stderr, managed)
 	}
 
-	if got := s.relay("sync"); got.exit != 0 {
+	if got := s.relay("repo", "sync"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
 	status("last refresh: then\nsame refs/heads/dev\nsame refs/heads/main\n")
@@ -2272,7 +2276,7 @@ func TestStatus(t *testing.T) {
 
 	plain := s.newRepo("o/plain")
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
-	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
+	if got := s.relay("repo", "status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
 	}
 }

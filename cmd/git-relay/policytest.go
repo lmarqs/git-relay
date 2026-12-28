@@ -9,8 +9,13 @@ import (
 	"github.com/lmarqs/git-relay/internal/policy"
 )
 
-func testPolicy(ctx context.Context, dir string, checks []string) int {
-	if err := policy.Test(ctx, dir, checks, os.Stdout); err != nil {
+// policyTest tests the policy in the directory operands name, or the installed one.
+func policyTest(ctx context.Context, s settings, operands []string) int {
+	dir := s.policy
+	if len(operands) > 0 {
+		dir = operands[0]
+	}
+	if err := policy.Test(ctx, dir, checkNames(s), os.Stdout); err != nil {
 		say("git-relay policy test: %s: %v", dir, err)
 		return 1
 	}

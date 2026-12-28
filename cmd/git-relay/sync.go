@@ -13,7 +13,7 @@ func syncRepos(ctx context.Context, s settings, names []string) int {
 	failed := 0
 	report := func(name string, err error) {
 		failed = 1
-		say("git-relay sync: %s: %s", name, oneLine(err))
+		say("git-relay repo sync: %s: %s", name, oneLine(err))
 	}
 	var repos []*gitrepo.Repo
 	if len(names) == 0 {
