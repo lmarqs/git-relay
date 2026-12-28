@@ -2,7 +2,8 @@
 
 A Git server that vets pushes from untrusted agents and writes them through to GitHub.
 
-Stack: Go 1.27.5, standard library only. It drives the system `git`, `git-shell` and `gitleaks`.
+Stack: Go 1.27.5 with one direct dependency, OPA (`github.com/open-policy-agent/opa`), which only `internal/policy` imports.
+It drives the system `git` and `git-shell`, and runs the checks the server lists; its tests need `gitleaks` and `jq`.
 
 ## Commands
 
@@ -21,26 +22,30 @@ Run the tests outside a command sandbox: `internal/publisher` and `internal/rela
 ## Terms
 
 - Upstream: the GitHub repository that a relay repository mirrors. A relay repository can have none.
-- Actor: who pushes, from `GIT_ACTOR` in the key's `authorized_keys` line. `worker-*` is an untrusted agent and
-  `user-*` a person.
+- Actor: who pushes, from `GIT_ACTOR` in the key's `authorized_keys` line. The owner's policy gives the name its
+  meaning; the example policy treats `worker-*` as an untrusted agent and `user-*` as a person.
 
 ## Boundaries
 
 Always:
 
-- Keep the rules on who may push what in `internal/relay`, free of I/O. Outside tests, only `cmd/` connects it to
-  the other packages. `internal/relay/imports_test.go` enforces both.
+- Leave who may push what to the owner's policy, never to Go. Keep what git-relay itself decides in `internal/relay`,
+  free of I/O; outside tests, only `cmd/` connects it to the other packages. `internal/relay/imports_test.go` enforces
+  both of the latter.
 - Ship a behavior change with a test, and a bug fix with a test that failed before the fix.
 - Send text for clients through `say` or `relay.WithoutRetryPhrases`: `bd sync` retries on some phrases, which only the
   refusal of a ref that moved may carry.
+- Follow [docs/interfaces/](docs/README.md#interfaces) for everything users see: commands, output, settings, policy facts,
+  check format and messages. For a new one, read
+  [docs/standards/commands-and-messages.md](docs/standards/commands-and-messages.md).
 - Start commit messages with `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `ci:` or `chore:`. On `main`, `fix:`
   and `feat:` publish a release. Give a breaking change a `BREAKING CHANGE:` footer too: a `!` alone publishes none.
 
 Ask first:
 
+- Before changing or adding anything that [docs/interfaces/](docs/README.md#interfaces) defines: it is a contract with users.
 - Before merging or pushing to `main`.
 - Before adding a Go dependency.
-- Before letting a push through that is refused today, or widening what `relay.Publishable` accepts.
 
 Never:
 

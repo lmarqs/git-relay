@@ -31,7 +31,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			f.write(scratch, nil)
 			return []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 		}, 0, "not a directory", ""},
-		"the history walk runs out of time": {func(f *fixture, _ *Server) []relay.Publication {
+		"reading the objects runs out of time": {func(f *fixture, _ *Server) []relay.Publication {
 			old := f.shared("old")
 			f.setRef(branch, old)
 			tip := f.quarantined("tip", old)
@@ -88,7 +88,7 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			if !strings.Contains(logged.String(), c.logged) {
 				t.Errorf("logged %q, want %q", logged.String(), c.logged)
 			}
-			if refs := f.refs(); refs != "" && !strings.Contains(name, "walk") {
+			if refs := f.refs(); refs != "" && !strings.Contains(name, "reading") {
 				t.Errorf("upstream has refs:\n%s", refs)
 			}
 		})

@@ -42,27 +42,15 @@ func lockWithin(l *RepoLock, wait time.Duration) error {
 	return l.Lock(context.Background())
 }
 
-func shareSettings(t *testing.T, root string) *SettingsLock {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	l, err := ShareSettings(ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	return l
-}
-
-// flocked locks path as how says, as a script would and without this package.
-func flocked(t *testing.T, path string, how int) *os.File {
+// flocked locks path alone, as a script would and without this package.
+func flocked(t *testing.T, path string) *os.File {
 	t.Helper()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.Close() })
-	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatalf("flock %s: %v", path, err)
 	}
 	return f
@@ -94,22 +82,19 @@ func closedOnExec(t *testing.T, descriptor int) bool {
 
 // Not parallel: the umask, which would hide a mode wider than 0644, is the whole
 // process's.
-func TestLockFiles(t *testing.T) {
+func TestLockFile(t *testing.T) {
 	r := newRepo(t)
-	root := t.TempDir()
 	umask := syscall.Umask(0)
 	t.Cleanup(func() { syscall.Umask(umask) })
 
 	takeLock(t, r)
-	shareSettings(t, root)
 
-	for _, file := range []string{filepath.Join(r.Path(), "git-sync.lock"), filepath.Join(root, ".relay-settings.lock")} {
-		info, err := os.Stat(file)
-		if err != nil {
-			t.Error(err)
-		} else if info.Mode().Perm() != 0o644 {
-			t.Errorf("%s mode = %o, want 644", file, info.Mode().Perm())
-		}
+	info, err := os.Stat(filepath.Join(r.Path(), "git-sync.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %o, want 644", info.Mode().Perm())
 	}
 }
 
@@ -160,7 +145,7 @@ func TestLockDoesNotTakeALockThatComesFreeAfterTheLimit(t *testing.T) {
 
 	// A poll that would pass the limit, with room for a slow machine around the
 	// release.
-	err := flock(context.Background(), waiter.file, syscall.LOCK_EX, 100*time.Millisecond, 2*time.Second)
+	err := flock(context.Background(), waiter.file, 100*time.Millisecond, 2*time.Second)
 
 	if !errors.Is(err, ErrLocked) {
 		t.Errorf("flock = %v, want ErrLocked", err)
@@ -191,94 +176,20 @@ func TestLockIsNotTakenOnceItsContextHasEnded(t *testing.T) {
 	}
 }
 
-func TestSettingsLock(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	first, second := shareSettings(t, root), shareSettings(t, root)
-	if _, err := ChangeSettings(context.Background(), root, 10*time.Millisecond); !errors.Is(err, ErrLocked) {
-		t.Errorf("a change while two share = %v, want ErrLocked", err)
-	}
-	first.Close()
-	second.Close()
-
-	change, err := ChangeSettings(context.Background(), root, time.Second)
-	if err != nil {
-		t.Fatalf("a change once nobody shares: %v", err)
-	}
-	brief, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if _, err := ShareSettings(brief, root); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("sharing during a change = %v, want it to wait", err)
-	}
-	change.Close()
-	shareSettings(t, root)
-}
-
 // On synctest's clock, which the waits' polling alone moves on.
-func TestLockWaits(t *testing.T) {
+func TestLockGivesUpAfter150Seconds(t *testing.T) {
 	t.Parallel()
 	// Made out here, as it runs git.
 	r := newRepo(t)
-	// A root of its own for each: a file an earlier one closed stays locked while
-	// a child that another test is forking holds a duplicate.
-	newRoot := func(t *testing.T) (root, file string) {
-		root = t.TempDir()
-		return root, filepath.Join(root, ".relay-settings.lock")
-	}
-	gaveUpAfter := func(t *testing.T, want time.Duration, wait func() error) {
-		t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		flocked(t, filepath.Join(r.Path(), "git-sync.lock"))
 		start := time.Now()
-		err := wait()
-		if waited := time.Since(start); !errors.Is(err, ErrLocked) || waited != want {
-			t.Errorf("waiting = %v after %v, want ErrLocked after %v", err, waited, want)
+
+		_, err := r.Lock(context.Background())
+
+		if waited := time.Since(start); !errors.Is(err, ErrLocked) || waited != 150*time.Second {
+			t.Errorf("waiting = %v after %v, want ErrLocked after 150s", err, waited)
 		}
-	}
-
-	t.Run("a repository", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			flocked(t, filepath.Join(r.Path(), "git-sync.lock"), syscall.LOCK_EX)
-			gaveUpAfter(t, 150*time.Second, func() error {
-				_, err := r.Lock(context.Background())
-				return err
-			})
-		})
-	})
-	t.Run("a change of settings", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			root, file := newRoot(t)
-			flocked(t, file, syscall.LOCK_SH)
-			gaveUpAfter(t, 5*time.Minute, func() error {
-				_, err := ChangeSettings(context.Background(), root, SettingsWait)
-				return err
-			})
-		})
-	})
-	t.Run("sharing the settings", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			root, file := newRoot(t)
-			changing := flocked(t, file, syscall.LOCK_EX)
-			shared := make(chan error, 1)
-			go func() {
-				l, err := ShareSettings(context.Background(), root)
-				if err == nil {
-					l.Close()
-				}
-				shared <- err
-			}()
-			time.Sleep(time.Hour)
-			synctest.Wait()
-			select {
-			case err := <-shared:
-				t.Fatalf("ShareSettings = %v within an hour of a change, want it still waiting", err)
-			default:
-			}
-
-			changing.Close()
-
-			if err := <-shared; err != nil {
-				t.Errorf("ShareSettings once the change ended = %v", err)
-			}
-		})
 	})
 }
 
@@ -295,47 +206,24 @@ func TestLimitLock(t *testing.T) {
 	}
 }
 
-func TestChangeSettingsGivesUp(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	shareSettings(t, root)
-
-	_, err := ChangeSettings(context.Background(), root, 10*time.Millisecond)
-
-	want := "requests are still under way after 10ms, so nothing changed: locked by another operation"
-	if !errors.Is(err, ErrLocked) || err.Error() != want {
-		t.Errorf("ChangeSettings = %v, want ErrLocked saying %q", err, want)
-	}
-}
-
 // Not parallel: the garbage collector, which would close a file left open, is the
 // whole process's.
 func TestWaitingForALockStopsWhenItsContextEnds(t *testing.T) {
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	r := newRepo(t)
-	root := t.TempDir()
-	repoFile := filepath.Join(r.Path(), "git-sync.lock")
-	settingsFile := filepath.Join(root, ".relay-settings.lock")
+	file := filepath.Join(r.Path(), "git-sync.lock")
 	opened := openLock(t, r)
 
 	for _, test := range []struct {
-		name, file string
-		wait       func(context.Context) error
+		name string
+		wait func(context.Context) error
 	}{
-		{"Repo.Lock", repoFile, func(ctx context.Context) error { _, err := r.Lock(ctx); return err }},
-		{"RepoLock.Lock", repoFile, opened.Lock},
-		{"ShareSettings", settingsFile, func(ctx context.Context) error {
-			_, err := ShareSettings(ctx, root)
-			return err
-		}},
-		{"ChangeSettings", settingsFile, func(ctx context.Context) error {
-			_, err := ChangeSettings(ctx, root, time.Hour)
-			return err
-		}},
+		{"Repo.Lock", func(ctx context.Context) error { _, err := r.Lock(ctx); return err }},
+		{"RepoLock.Lock", opened.Lock},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			holder := flocked(t, test.file, syscall.LOCK_EX)
-			before := len(descriptorsOn(t, test.file))
+			holder := flocked(t, file)
+			before := len(descriptorsOn(t, file))
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			time.AfterFunc(200*time.Millisecond, cancel)
@@ -351,13 +239,13 @@ func TestWaitingForALockStopsWhenItsContextEnds(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("still waits 10 s after its context ended")
 			}
-			if left := len(descriptorsOn(t, test.file)) - before; left != 0 {
+			if left := len(descriptorsOn(t, file)) - before; left != 0 {
 				t.Errorf("%d descriptors left open", left)
 			}
 			holder.Close()
 			// Longer than a waiter left behind would take to try again.
 			time.Sleep(200 * time.Millisecond)
-			flocked(t, test.file, syscall.LOCK_EX)
+			flocked(t, file)
 		})
 	}
 }
@@ -435,37 +323,5 @@ func TestInheritedLock(t *testing.T) {
 	// The open file that holds the lock already, not another one.
 	if err := lockWithin(inherited, time.Second); err != nil {
 		t.Errorf("locking the inherited file: %v", err)
-	}
-}
-
-// Not parallel: a child of another test would inherit the duplicate and keep the
-// lock.
-func TestSettingsHandOnKeepsTheLock(t *testing.T) {
-	root := t.TempDir()
-	file := filepath.Join(root, ".relay-settings.lock")
-	held := shareSettings(t, root)
-
-	if err := held.HandOn(); err != nil {
-		t.Fatal(err)
-	}
-	held.Close()
-
-	if _, err := ChangeSettings(context.Background(), root, 10*time.Millisecond); !errors.Is(err, ErrLocked) {
-		t.Errorf("a change after HandOn and Close = %v, want ErrLocked", err)
-	}
-	left := descriptorsOn(t, file)
-	if len(left) != 1 || closedOnExec(t, left[0]) {
-		t.Errorf("descriptors left = %v, want one that outlives exec", left)
-	}
-	for _, descriptor := range left {
-		syscall.Close(descriptor)
-	}
-	change, err := ChangeSettings(context.Background(), root, time.Second)
-	if err != nil {
-		t.Fatalf("a change once the duplicate is closed: %v", err)
-	}
-	change.Close()
-	if err := held.HandOn(); err == nil || !strings.HasPrefix(err.Error(), "pass on "+file+": ") {
-		t.Errorf("HandOn of a closed lock = %v", err)
 	}
 }

@@ -130,7 +130,6 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 	}
 	for targetName, link := range targets {
 		for payloadName, payload := range payloads {
-			// A fast-forward is walked first; a new branch goes straight to push.
 			for _, kind := range []string{"new branch", "fast-forward"} {
 				t.Run(targetName+", "+payloadName+", "+kind, func(t *testing.T) {
 					t.Parallel()
@@ -210,7 +209,7 @@ func TestPublishShowsNothingWhenADirectoryIsReplaced(t *testing.T) {
 		"the repository": {func(f *fixture) string { return f.relayRepo }, "."},
 	}
 	for directoryName, directory := range directories {
-		for moment, command := range map[string]string{"before the walk": " cat-file ", "before the push": " push "} {
+		for moment, command := range map[string]string{"before the objects are read": " cat-file ", "before the push": " push "} {
 			t.Run(directoryName+", "+moment, func(t *testing.T) {
 				t.Parallel()
 				f := newFixture(t)

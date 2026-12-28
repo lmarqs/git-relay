@@ -70,22 +70,16 @@ func (v vetting) orphan(t *testing.T, branch string) {
 	v.work.Git(t, "rm", "--quiet", "-r", "-f", "--ignore-unmatch", ".")
 }
 
+// touches returns the first of paths that the files of r change.
 func (v vetting) touches(t *testing.T, r relay.Range, paths ...string) string {
 	t.Helper()
-	touched, err := v.repo.Commits().Touches(context.Background(), r, paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return touched
+	return firstChanged(v.files(t, r), paths...)
 }
 
-func (v vetting) blobOver(t *testing.T, r relay.Range) string {
+// blobOver returns the path of the first file of r larger than limit.
+func (v vetting) blobOver(t *testing.T, r relay.Range, limit int64) string {
 	t.Helper()
-	path, err := v.repo.Commits().BlobOver(context.Background(), r, blobLimit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return firstOver(v.files(t, r), limit)
 }
 
 func toVet(s relay.Snapshot, ref, commit string) relay.Range {
@@ -144,7 +138,7 @@ func TestIsAncestor(t *testing.T) {
 	}
 }
 
-func TestHasOctopus(t *testing.T) {
+func TestListShowsAnOctopus(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
 	var sides []string
@@ -161,11 +155,9 @@ func TestHasOctopus(t *testing.T) {
 		return id
 	}
 	hasOctopus := func(commit string) bool {
-		found, err := v.repo.Commits().HasOctopus(context.Background(), toVet(mirrored, workerBranch, commit))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return found
+		return slices.ContainsFunc(v.list(t, toVet(mirrored, workerBranch, commit)), func(c relay.Commit) bool {
+			return c.Parents > 2
+		})
 	}
 
 	if hasOctopus(merge(sides[0])) {
@@ -280,7 +272,7 @@ func TestTouches(t *testing.T) {
 			tip := c.tip(t, v)
 
 			if got := v.touches(t, toVet(mirrored, workerBranch, tip), ".github"); (got == ".github") != c.want {
-				t.Errorf("Touches = %q, want a change: %v", got, c.want)
+				t.Errorf("Files changes = %q, want a change: %v", got, c.want)
 			}
 		})
 	}
@@ -301,7 +293,7 @@ func TestTouchesNamesTheFirstPathChanged(t *testing.T) {
 		{nil, ""},
 	} {
 		if got := v.touches(t, r, c.paths...); got != c.want {
-			t.Errorf("Touches(%q) = %q, want %q", c.paths, got, c.want)
+			t.Errorf("Files changes(%q) = %q, want %q", c.paths, got, c.want)
 		}
 	}
 }
@@ -318,11 +310,11 @@ func TestBlobOver(t *testing.T) {
 		"a space in the name":                      {"a b.bin", blobLimit + 1, "a b.bin"},
 		"a name below a directory, with an accent": {"d/é.bin", blobLimit + 1, "d/é.bin"},
 		"a name that starts as a change does":      {":100644 b", blobLimit + 1, ":100644 b"},
-		"a newline":                                {"quarter\nreport", blobLimit + 1, `"quarter\nreport"`},
-		"a leading newline":                        {"\nbig", blobLimit + 1, `"\nbig"`},
-		"a tab":                                    {"a\tb", blobLimit + 1, `"a\tb"`},
-		"a quote":                                  {`a"b`, blobLimit + 1, `"a\"b"`},
-		"a backslash":                              {`a\b`, blobLimit + 1, `"a\\b"`},
+		"a newline":                                {"quarter\nreport", blobLimit + 1, "quarter\nreport"},
+		"a leading newline":                        {"\nbig", blobLimit + 1, "\nbig"},
+		"a tab":                                    {"a\tb", blobLimit + 1, "a\tb"},
+		"a quote":                                  {`a"b`, blobLimit + 1, `a"b`},
+		"a backslash":                              {`a\b`, blobLimit + 1, `a\b`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -330,8 +322,8 @@ func TestBlobOver(t *testing.T) {
 
 			tip := v.commit(t, map[string]string{c.file: zeros(c.size)})
 
-			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != c.want {
-				t.Errorf("BlobOver = %q, want %q", got, c.want)
+			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != c.want {
+				t.Errorf("Files over the limit = %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -355,12 +347,8 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 			tip := v.commit(t, map[string]string{"manifest": "store", "part": zeros(c.size)})
 
 			r := toVet(mirrored, "refs/dolt/data", tip)
-			got, err := v.repo.Commits().BlobOver(context.Background(), r, doltLimit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != c.want {
-				t.Errorf("BlobOver = %q, want %q", got, c.want)
+			if got := v.blobOver(t, r, doltLimit); got != c.want {
+				t.Errorf("Files over the limit = %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -375,10 +363,10 @@ func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
 	v.work.Git(t, "merge", "--quiet", "--no-ff", "--no-commit", side)
 	tip := v.commit(t, map[string]string{"in\nmerge": zeros(blobLimit + 1)})
 
-	got := v.blobOver(t, toVet(mirrored, workerBranch, tip))
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit)
 
-	if want := `"in\nmerge"`; got != want {
-		t.Errorf("BlobOver = %q, want %q", got, want)
+	if want := "in\nmerge"; got != want {
+		t.Errorf("Files over the limit = %q, want %q", got, want)
 	}
 }
 
@@ -389,8 +377,8 @@ func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
 	v.orphan(t, "other")
 	tip := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
 
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
-		t.Errorf("BlobOver = %q, want big.bin", got)
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
+		t.Errorf("Files over the limit = %q, want big.bin", got)
 	}
 }
 
@@ -404,10 +392,10 @@ func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 	tag := v.work.Git(t, "rev-parse", "refs/tags/large")
 	v.publish(t, tag)
 
-	got := v.blobOver(t, toVet(mirrored, workerBranch, tag))
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tag), blobLimit)
 
 	if got != blob {
-		t.Errorf("BlobOver = %q, want the object's id %q", got, blob)
+		t.Errorf("Files over the limit = %q, want the object's id %q", got, blob)
 	}
 }
 
@@ -418,8 +406,8 @@ func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
 
 	tip := v.commit(t, map[string]string{"f": "1"})
 
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "" {
-		t.Errorf("BlobOver = %q, want none", got)
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "" {
+		t.Errorf("Files over the limit = %q, want none", got)
 	}
 }
 
@@ -449,14 +437,15 @@ func TestRanges(t *testing.T) {
 		}
 	})
 
-	t.Run("without an upstream every ref is excluded", func(t *testing.T) {
+	t.Run("without an upstream only branches are excluded", func(t *testing.T) {
 		t.Parallel()
-		for _, ref := range []string{"refs/heads/x", "refs/tags/v1", doltData} {
+		for ref, vetted := range map[string]bool{"refs/heads/x": false, "refs/tags/v1": true, doltData: true} {
 			v := newVetting(t)
 			v.ref(t, ref, v.commit(t, workflow))
 
-			if v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean)), ".github") != "" {
-				t.Errorf("the commit on %s is vetted", ref)
+			got := v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean)), ".github")
+			if (got != "") != vetted {
+				t.Errorf("after a commit on %s, vetted = %q, want %v", ref, got, vetted)
 			}
 		}
 	})
@@ -471,15 +460,15 @@ func TestRanges(t *testing.T) {
 		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": stored}}
 
 		for ref, want := range map[string]string{doltData: "", "refs/dolt/other": "table", workerBranch: "table"} {
-			if got := v.blobOver(t, toVet(s, ref, update)); got != want {
-				t.Errorf("a push to %s: BlobOver = %q, want %q", ref, got, want)
+			if got := v.blobOver(t, toVet(s, ref, update), blobLimit); got != want {
+				t.Errorf("a push to %s: over the limit = %q, want %q", ref, got, want)
 			}
 		}
 
 		v.orphan(t, "compacted")
 		root := v.commit(t, map[string]string{"manifest": "three", "part": zeros(blobLimit + 2)})
-		if got := v.blobOver(t, toVet(s, doltData, root)); got != "part" {
-			t.Errorf("an unrelated root: BlobOver = %q, want part", got)
+		if got := v.blobOver(t, toVet(s, doltData, root), blobLimit); got != "part" {
+			t.Errorf("an unrelated root: over the limit = %q, want part", got)
 		}
 	})
 }
@@ -500,8 +489,8 @@ func TestCommitsSeeQuarantinedObjects(t *testing.T) {
 	if err != nil || kind != relay.DoltStore {
 		t.Errorf("Kind = %v, %v; want DoltStore", kind, err)
 	}
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
-		t.Errorf("BlobOver = %q, want big.bin", got)
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
+		t.Errorf("Files over the limit = %q, want big.bin", got)
 	}
 }
 
@@ -513,36 +502,24 @@ func TestCommitsReportGitFailure(t *testing.T) {
 
 	calls := map[string]func() error{
 		"Kind":                  func() error { _, err := commits.Kind(ctx, absentObject); return err },
+		"Kind of a tag":         func() error { _, err := commits.Kind(ctx, absentObject+"^{}"); return err },
 		"IsAncestor of missing": func() error { _, err := commits.IsAncestor(ctx, absentObject, v.base); return err },
 		"IsAncestor to missing": func() error { _, err := commits.IsAncestor(ctx, v.base, absentObject); return err },
-		"HasOctopus":            func() error { _, err := commits.HasOctopus(ctx, absentRange); return err },
-		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, []string{".github"}); return err },
-		"MergeTouches": func() error {
-			_, err := commits.MergeTouches(ctx, relay.Merge{New: absentObject, Into: v.base}, []string{".github"})
+		"List":                  func() error { _, err := commits.List(ctx, absentRange); return err },
+		"Files":                 func() error { _, err := commits.Files(ctx, absentRange); return err },
+		"MergeFiles": func() error {
+			_, err := commits.MergeFiles(ctx, relay.Merge{New: absentObject, Into: v.base})
 			return err
 		},
-		"BlobOver": func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-
-	big := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
-	fakeGit(t, v.repo, on("log", "exit 1"))
-	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, big), blobLimit); err == nil {
-		t.Error("BlobOver: no error when log fails")
-	}
-
-	tip := v.commit(t, map[string]string{"f": "1"})
-	fakeGit(t, v.repo, on("cat-file", "exit 1"))
-	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, tip), blobLimit); err == nil {
-		t.Error("BlobOver: no error when cat-file fails")
-	}
 }
 
-func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
+func TestFilesSeeASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
 	relaytest.Git(t, v.repo.Path(), "config", "diff.ignoreSubmodules", "all")
@@ -552,11 +529,11 @@ func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 	v.publish(t, tip)
 
 	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor"); got != "vendor" {
-		t.Errorf("Touches = %q, want vendor", got)
+		t.Errorf("Files changes = %q, want vendor", got)
 	}
 	// What is below a submodule changes with it.
 	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor/sdk/config.yml"); got != "vendor/sdk/config.yml" {
-		t.Errorf("Touches = %q, want vendor/sdk/config.yml", got)
+		t.Errorf("Files changes = %q, want vendor/sdk/config.yml", got)
 	}
 }
 
@@ -570,25 +547,23 @@ func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
 	relaytest.Git(t, v.repo.Path(), "config", "gpg.program", gpg)
 	unsigned := v.commit(t, map[string]string{".github/x.yml": zeros(blobLimit + 1)})
 	head, message, _ := strings.Cut(v.work.Git(t, "cat-file", "commit", unsigned), "\n\n")
-	file := filepath.Join(t.TempDir(), "signed")
 	signature := "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"
-	if err := os.WriteFile(file, []byte(head+signature+message+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	signed := v.work.Git(t, "hash-object", "-t", "commit", "-w", file)
-	v.publish(t, signed)
+	signed := v.rawCommit(t, head+signature+message+"\n")
 	r := toVet(mirrored, workerBranch, signed)
 
 	if got := v.touches(t, r, ".github"); got != ".github" {
-		t.Errorf("Touches = %q, want .github", got)
+		t.Errorf("Files changes = %q, want .github", got)
 	}
-	if got := v.blobOver(t, r); got != ".github/x.yml" {
-		t.Errorf("BlobOver = %q, want .github/x.yml", got)
+	if got := v.blobOver(t, r, blobLimit); got != ".github/x.yml" {
+		t.Errorf("Files over the limit = %q, want .github/x.yml", got)
+	}
+	if got := v.list(t, r); len(got) != 1 || got[0].ID != signed || got[0].Message != message {
+		t.Errorf("List = %+v, want %s alone", got, signed)
 	}
 }
 
 // Each case returns the pushed commit, having set the upstream's branches.
-func TestMergeTouches(t *testing.T) {
+func TestMergeFiles(t *testing.T) {
 	t.Parallel()
 	const workflow = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n      - run: make test\n"
 	const main, develop = "refs/relay/heads/main", "refs/relay/heads/develop"
@@ -759,10 +734,114 @@ func TestMergeTouches(t *testing.T) {
 				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
 			}
 
-			got, err := v.repo.Commits().MergeTouches(context.Background(), merge, []string{".github"})
+			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
 
-			if err != nil || (got == ".github") != c.want {
-				t.Errorf("MergeTouches = %q, %v; want a change: %v", got, err, c.want)
+			if got := firstChanged(files, ".github"); err != nil || (got == ".github") != c.want {
+				t.Errorf("MergeFiles = %+v, %v; want a change: %v", files, err, c.want)
+			}
+		})
+	}
+}
+
+// main and develop, both the upstream's, conflict, and the pushed branch builds on
+// develop.
+func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
+	t.Parallel()
+	const main, develop, release = "refs/relay/heads/main", "refs/relay/heads/develop", "refs/relay/heads/release"
+	const job = "a\nb\nc\nd\ne\nf\n"
+	// conflicting has main and develop change readme, each its own way, and
+	// leaves develop checked out.
+	conflicting := func(t *testing.T, v vetting) {
+		t.Helper()
+		v.ref(t, main, v.commit(t, map[string]string{"readme": "main's"}))
+		v.checkout(t, v.base)
+		v.ref(t, develop, v.commit(t, map[string]string{"readme": "develop's"}))
+	}
+	// movedApart is the same for tools/x, which main has also moved to .github/x.
+	movedApart := func(t *testing.T, v vetting) {
+		t.Helper()
+		before := v.commit(t, map[string]string{"tools/x": job})
+		if err := os.Mkdir(filepath.Join(v.work.Dir, ".github"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.work.Git(t, "mv", "tools/x", ".github/x")
+		v.ref(t, main, v.commit(t, map[string]string{".github/x": "main's\n" + job}))
+		v.checkout(t, before)
+		v.ref(t, develop, v.commit(t, map[string]string{"tools/x": "develop's\n" + job}))
+	}
+	// picked merges develop and release, which changed path too, and takes
+	// develop's side.
+	picked := func(t *testing.T, v vetting, path, content string) string {
+		t.Helper()
+		ours := v.work.Git(t, "rev-parse", "HEAD")
+		v.checkout(t, ours+"~")
+		theirs := v.commit(t, map[string]string{path: content})
+		v.ref(t, release, theirs)
+		v.checkout(t, ours)
+		v.work.Git(t, "merge", "--quiet", "--no-ff", "-X", "ours", "-m", "merge", theirs)
+		return v.head(t)
+	}
+	cases := map[string]struct {
+		tip  func(*testing.T, vetting) string
+		want []relay.File
+	}{
+		"an edit of another file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, []relay.File{{Path: "f", Size: 1}}},
+		"an edit of the file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return v.commit(t, map[string]string{"readme": "the topic's own"})
+		}, []relay.File{{Path: "readme", Size: 15}}},
+		// Git keeps main's file, so its size is the one listed.
+		"a deletion of the file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			v.work.Git(t, "rm", "--quiet", "readme")
+			return v.commit(t, nil)
+		}, []relay.File{{Path: "readme", Size: 6}}},
+		"a change of its mode alone": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			v.work.Git(t, "update-index", "--chmod=+x", "readme")
+			v.work.Git(t, "commit", "--quiet", "-m", "mode")
+			return v.head(t)
+		}, []relay.File{{Path: "readme", Size: 9}}},
+		"an edit of a file that main moved": {func(t *testing.T, v vetting) string {
+			movedApart(t, v)
+			return v.commit(t, map[string]string{"tools/x": "the topic's\n" + job})
+		}, []relay.File{{Path: ".github/x", Size: 24}}},
+		"a merge of two upstream branches that conflict": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return picked(t, v, "readme", "release's")
+		}, nil},
+		"a merge of two upstream branches that conflict in a file main moved": {func(t *testing.T, v vetting) string {
+			movedApart(t, v)
+			return picked(t, v, "tools/x", "release's\n"+job)
+		}, nil},
+		"an edit on top of such a merge": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			picked(t, v, "readme", "release's")
+			return v.commit(t, map[string]string{"readme": "the topic's own"})
+		}, []relay.File{{Path: "readme", Size: 15}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVetting(t)
+			relaytest.Git(t, v.repo.Path(), "config", "remote.github.url", mirrored.Upstream)
+			tip := c.tip(t, v)
+			s, err := v.repo.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			merge, ok := relay.MergeOf(s, relay.Update{Ref: workerBranch, New: tip})
+			if !ok {
+				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
+			}
+
+			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
+
+			if err != nil || !slices.Equal(files, c.want) {
+				t.Errorf("MergeFiles = %+v, %v; want %+v", files, err, c.want)
 			}
 		})
 	}
@@ -790,4 +869,113 @@ func TestUpstreamBasesLeavesOutWhatTheDefaultBranchHas(t *testing.T) {
 			t.Errorf("upstreamBases of %s = %q, %v; want %q", c.pushed, got, err, c.want)
 		}
 	}
+}
+
+func (v vetting) resolve(t *testing.T, r relay.Range) relay.Range {
+	t.Helper()
+	resolved, err := v.repo.Commits().Resolve(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func (v vetting) listed(t *testing.T, r relay.Range) []string {
+	t.Helper()
+	list, err := v.repo.Commits().List(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, commit := range list {
+		ids = append(ids, commit.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// checkResolved expects r to select want through object ids alone, also once
+// what it selects is on a branch.
+func (v vetting) checkResolved(t *testing.T, r relay.Range, except []string, want ...string) {
+	t.Helper()
+	got := v.resolve(t, r)
+	slices.Sort(got.Except)
+	slices.Sort(except)
+	slices.Sort(want)
+	if got.New != r.New || !slices.Equal(got.Except, except) {
+		t.Errorf("Resolve = %+v, want %q without %q", got, r.New, except)
+	}
+	v.ref(t, "refs/relay/heads/published-meanwhile", r.New)
+	if listed := v.listed(t, got); !slices.Equal(listed, want) {
+		t.Errorf("List = %q, want %q", listed, want)
+	}
+	relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/relay/heads/published-meanwhile")
+}
+
+func TestResolve(t *testing.T) {
+	t.Parallel()
+	t.Run("new commits", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		first := v.commit(t, map[string]string{"f": "1"})
+		second := v.commit(t, map[string]string{"f": "2"})
+		v.checkResolved(t, toVet(mirrored, workerBranch, second), []string{v.base}, first, second)
+	})
+	t.Run("nothing new", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.checkResolved(t, toVet(mirrored, workerBranch, v.base), []string{v.base})
+	})
+	t.Run("everything new", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.orphan(t, "other")
+		root := v.commit(t, map[string]string{"g": "1"})
+		v.checkResolved(t, toVet(mirrored, workerBranch, root), nil, root)
+	})
+	t.Run("a merge with several boundaries", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		var published []string
+		for _, name := range []string{"a", "b"} {
+			v.checkout(t, v.base)
+			commit := v.commit(t, map[string]string{name: "1"})
+			v.ref(t, "refs/relay/heads/"+name, commit)
+			published = append(published, commit)
+		}
+		v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", published[0])
+		merge := v.work.Git(t, "rev-parse", "HEAD")
+		v.publish(t, merge)
+		v.checkResolved(t, toVet(mirrored, workerBranch, merge), published, merge)
+	})
+	t.Run("an annotated tag", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		commit := v.commit(t, map[string]string{"f": "1"})
+		for name, c := range map[string]struct {
+			of     string
+			except func(tag string) []string
+			want   []string
+		}{
+			"v1": {commit, func(string) []string { return []string{v.base} }, []string{commit}},
+			"v0": {v.base, func(tag string) []string { return []string{tag} }, nil},
+		} {
+			v.work.Git(t, "tag", "-a", "-m", "release", name, c.of)
+			tag := v.work.Git(t, "rev-parse", "refs/tags/"+name)
+			v.publish(t, tag)
+			v.checkResolved(t, toVet(mirrored, "refs/tags/"+name, tag), c.except(tag), c.want...)
+		}
+	})
+	t.Run("a Dolt update", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.orphan(t, "store")
+		old := v.commit(t, map[string]string{"manifest": "1"})
+		grown := v.commit(t, map[string]string{"manifest": "2"})
+		v.ref(t, "refs/relay/dolt/data", old)
+		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": old}}
+		v.checkResolved(t, toVet(s, doltData, grown), []string{old}, grown)
+		local := relay.ToVet(relay.Snapshot{}, relay.Update{Ref: doltData, Old: old, New: grown})
+		v.checkResolved(t, local, []string{old}, grown)
+	})
 }

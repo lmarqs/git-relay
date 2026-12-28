@@ -2,14 +2,11 @@
 #MISE description="Create .data/, with its configuration from config.example"
 set -euo pipefail
 
-# The hook is a link to what `mise run build` writes.
-mkdir -p .data/git .data/hooks .data/state
-touch .data/git/.relay-settings.lock
-ln -sf "$PWD/dist/git-relay" .data/hooks/pre-receive
+mkdir -p .data/git .data/state
 
 [ ! -e .data/config ] || exit 0
 cp config.example .data/config.new
-for key in relay.root relay.hooks publisher.state; do
+for key in relay.root publisher.state; do
   path=$(git config --file config.example "$key")
   git config --file .data/config.new "$key" "$PWD/$path"
 done

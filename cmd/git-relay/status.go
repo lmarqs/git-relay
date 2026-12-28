@@ -13,36 +13,25 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// status prints a repo's policy, when it was last refreshed and how its refs compare with what the upstream has.
-func status(ctx context.Context, s settings, name string) int {
-	held, err := gitrepo.ShareSettings(ctx, s.root)
-	if err != nil {
-		say("git-relay status: %s: %s", name, oneLine(err))
-		return 1
-	}
-	defer held.Close()
-
+// repoStatus prints when a repo was last refreshed and how its refs compare with what the upstream has.
+func repoStatus(ctx context.Context, s settings, operands []string) int {
+	name := operands[0]
 	repo, err := gitrepo.Find(s.root, name)
 	if err == nil {
 		err = printStatus(ctx, s, repo)
 	}
 	if err != nil {
-		say("git-relay status: %s: %s", name, oneLine(err))
+		say("git-relay repo status: %s: %s", name, oneLine(err))
 		return 1
 	}
 	return 0
 }
 
 func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
+	repo.SetBranchPrefix(s.branchPrefix)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err
-	}
-	for _, pattern := range snapshot.DoltPolicy {
-		fmt.Println("allow", pattern)
-	}
-	for _, path := range snapshot.ProtectedPaths {
-		fmt.Println("protect", path)
 	}
 	last := "never"
 	if at, ok := repo.RefreshedAt(); ok {
@@ -62,7 +51,7 @@ func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
 	client := publisher.Client{Socket: s.socket}
 	snapshot, err = repo.Mirror(client.ReadLogin).Fetch(ctx)
 	if errors.Is(err, relay.ErrUnreachable) {
-		say("git-relay status: %s: comparing with the last fetch: %s", fullName(repo), oneLine(err))
+		say("git-relay repo status: %s: comparing with the last fetch: %s", fullName(repo), oneLine(err))
 		snapshot, err = repo.Snapshot(ctx)
 	}
 	if err != nil {

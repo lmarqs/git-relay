@@ -3,7 +3,6 @@ package gitrepo
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -42,122 +41,158 @@ func (c commits) IsAncestor(ctx context.Context, old, new string) (bool, error) 
 	return err == nil, err
 }
 
-func (c commits) HasOctopus(ctx context.Context, r relay.Range) (bool, error) {
-	out, err := c.repo.git(ctx, append([]string{"rev-list", "--min-parents=3", "--max-count=1"}, r.Revisions()...)...)
-	return err == nil && out != "", err
-}
-
-func (c commits) Touches(ctx context.Context, r relay.Range, paths []string) (string, error) {
-	// remerge shows a merge only where it differs from a clean one; -z keeps
-	// names Git would otherwise quote.
-	args := []string{
-		"-c", "log.showRoot=true",
-		// It would print a signature's check before the commit's first name.
-		"-c", "log.showSignature=false",
-		// A security rule: with rename detection the clean merge carries an edit
-		// or a new file of an old path into a directory the upstream moved it to,
-		// so a worker could change paths with no commit or resolution that names it.
-		"-c", "merge.renames=false",
-		"log", "-z", "--format=", "--name-only", "--no-renames", "--diff-merges=remerge",
-		// The server's own config could otherwise hide a changed submodule.
-		"--ignore-submodules=none",
-	}
-	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
+// Resolve excludes the boundary of r: the commits it leaves out that are parents
+// of one it selects.
+func (c commits) Resolve(ctx context.Context, r relay.Range) (relay.Range, error) {
+	boundary, selected, err := c.boundary(ctx, "", r.Revisions()...)
 	if err != nil {
-		return "", err
+		return relay.Range{}, err
 	}
-	return firstTouched(paths, strings.Split(out, "\x00")), nil
+	// Git prints no boundary both when it selects nothing and when it leaves out
+	// nothing.
+	if !selected {
+		boundary = []string{r.New}
+	}
+	return relay.Range{New: r.New, Except: boundary}, nil
 }
 
-// firstTouched returns the first of paths that a change of names changes.
-func firstTouched(paths, names []string) string {
-	for _, path := range paths {
-		if slices.ContainsFunc(names, func(name string) bool {
-			// A submodule or a link above path decides what is at path.
-			return name == path || strings.HasPrefix(name, path+"/") || strings.HasPrefix(path, name+"/")
-		}) {
-			return path
+// boundary walks revisions, given as arguments or on stdin, and returns the
+// commits left out that are parents of those selected, and whether any is.
+func (c commits) boundary(ctx context.Context, stdin string, revisions ...string) ([]string, bool, error) {
+	list := c.repo.command(ctx, append([]string{"rev-list", "--boundary"}, revisions...)...)
+	list.cmd.Stdin = strings.NewReader(stdin)
+	out, err := list.run()
+	if err != nil {
+		return nil, false, err
+	}
+	var boundary []string
+	for _, line := range strings.Fields(out) {
+		if id, left := strings.CutPrefix(line, "-"); left {
+			boundary = append(boundary, id)
 		}
 	}
-	return ""
+	return boundary, out != "", nil
 }
 
-func (c commits) MergeTouches(ctx context.Context, m relay.Merge, paths []string) (string, error) {
+// mergeChanges returns what m changes in m.Into, except what comes from the
+// upstream's own commits. A conflict comes from them when the side merged in is
+// that of one of their merges.
+func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, error) {
 	merged, ok, err := c.merge(ctx, m.Into, m.New)
 	if err != nil || !ok {
-		return "", err
+		return nil, err
 	}
-	changed, err := c.changed(ctx, m.Into, merged.tree)
+	changes, err := c.changed(ctx, m.Into, merged.tree)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	names := append(changed, merged.conflicts...)
-	if firstTouched(paths, names) == "" {
-		return "", nil
+	changes = withConflicts(changes, merged.conflicts)
+	if len(changes) == 0 {
+		return nil, nil
 	}
-	upstream, err := c.mergeUpstream(ctx, m)
+	upstream, inherited, err := c.mergeUpstream(ctx, m)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	differ, err := c.changed(ctx, upstream.tree, merged.tree)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	names = slices.DeleteFunc(names, func(name string) bool {
+	differs := map[string]bool{}
+	for _, change := range differ {
+		differs[change.path] = true
+	}
+	return slices.DeleteFunc(changes, func(change change) bool {
 		// The markers of a conflict may name the commit, so its two files differ.
-		if conflict := withoutCommit(name, m.New); slices.Contains(merged.conflicts, conflict) {
-			return slices.Contains(upstream.conflicts, conflict)
+		conflict := withoutCommit(change.path, m.New)
+		if side, ok := merged.conflicted[conflict]; ok {
+			return slices.ContainsFunc(inherited, func(theirs merge) bool {
+				their, ok := theirs.conflicted[conflict]
+				return ok && their == side
+			})
 		}
-		return !slices.Contains(differ, name)
-	})
-	return firstTouched(paths, names), nil
+		return !differs[change.path]
+	}), nil
+}
+
+// withConflicts adds to changes the conflicts at other paths. Where the side merged
+// in has a file in conflict, that file counts, not one with conflict markers.
+func withConflicts(changes, conflicts []change) []change {
+	changed := map[string]int{}
+	for i, change := range changes {
+		changed[change.path] = i
+	}
+	for _, conflict := range conflicts {
+		if i, ok := changed[conflict.path]; !ok {
+			changes = append(changes, conflict)
+		} else if conflict.mergedIn != "" {
+			changes[i].blob = conflict.blob
+		}
+	}
+	return changes
 }
 
 // mergeUpstream merges into m.Into only the upstream's commits that m.New builds
 // on. As in m.New, they come together first: one alone may change a file so much
 // that Git no longer sees where the next one's edit of it belongs.
-func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (merge, error) {
+//
+// inherited adds to that merge one of each commit alone: where two of them
+// conflict, what they come to together has markers, which no pushed side has.
+func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (upstream merge, inherited []merge, err error) {
 	bases, err := c.upstreamBases(ctx, m)
 	if err != nil {
-		return merge{}, err
+		return merge{}, nil, err
 	}
+	unchanged := merge{tree: m.Into + "^{tree}"}
 	if len(bases) == 0 {
-		return merge{tree: m.Into + "^{tree}"}, nil
+		return unchanged, nil, nil
 	}
 	together := bases[0]
-	var conflicts []string
 	for _, base := range bases[1:] {
 		both, ok, err := c.merge(ctx, together, base)
 		if err != nil {
-			return merge{}, err
+			return merge{}, nil, err
 		}
 		if !ok {
 			continue
 		}
-		conflicts = append(conflicts, both.conflicts...)
 		commit, err := c.repo.git(ctx, "-c", "user.name=git-relay", "-c", "user.email=git-relay@localhost",
 			"commit-tree", "-p", together, "-p", base, "-m", "merge", both.tree)
 		if err != nil {
-			return merge{}, err
+			return merge{}, nil, err
 		}
 		together = strings.TrimSpace(commit)
 	}
 	upstream, ok, err := c.merge(ctx, m.Into, together)
 	if err != nil {
-		return merge{}, err
+		return merge{}, nil, err
 	}
 	if !ok {
-		return merge{tree: m.Into + "^{tree}"}, nil
+		return unchanged, nil, nil
 	}
-	upstream.conflicts = append(upstream.conflicts, conflicts...)
-	return upstream, nil
+	inherited = []merge{upstream}
+	if len(bases) > 1 {
+		for _, base := range bases {
+			alone, ok, err := c.merge(ctx, m.Into, base)
+			if err != nil {
+				return merge{}, nil, err
+			}
+			if ok {
+				inherited = append(inherited, alone)
+			}
+		}
+	}
+	return upstream, inherited, nil
 }
 
 // merge is what Git makes of merging one commit into another. tree holds the files
-// in conflict too, with or without conflict markers. conflicts is withoutCommit.
+// in conflict too, with or without conflict markers.
 type merge struct {
 	tree      string
-	conflicts []string
+	conflicts []change
+	// conflicted holds, for the path of each conflict, withoutCommit, what the
+	// side merged in has there.
+	conflicted map[string]string
 }
 
 // merge is not ok when the two commits share no history.
@@ -171,45 +206,68 @@ func (c commits) merge(ctx context.Context, into, commit string) (merged merge, 
 	out, err := c.repo.git(ctx,
 		// What the server's config says must not hide a move.
 		"-c", "merge.renames=true", "-c", "merge.directoryRenames=true", "-c", "merge.renameLimit=0",
-		"merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", into, commit)
+		"merge-tree", "--write-tree", "-z", "--no-messages", into, commit)
 	// 1 means conflicts.
 	if err != nil && !saidNo(err) {
 		return merge{}, false, err
 	}
 	fields := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
-	merged = merge{tree: fields[0]}
-	for _, name := range fields[1:] {
-		merged.conflicts = append(merged.conflicts, withoutCommit(name, commit))
+	merged = merge{tree: fields[0], conflicts: parseConflicts(fields[1:]), conflicted: map[string]string{}}
+	for _, conflict := range merged.conflicts {
+		merged.conflicted[withoutCommit(conflict.path, commit)] = conflict.mergedIn
 	}
 	return merged, true, nil
+}
+
+// parseConflicts reads the "<mode> <object> <stage>\t<path>" of each side that has
+// the path of a conflict. The last one counts: the side merged in, if it has it.
+func parseConflicts(sides []string) []change {
+	const baseStage, mergedInStage = "1", "3"
+	var conflicts []change
+	for _, side := range sides {
+		entry, path, _ := strings.Cut(side, "\t")
+		fields := strings.Fields(entry)
+		conflict := change{path: path}
+		if fields[2] != baseStage {
+			conflict.blob = blobOf(fields[0], fields[1])
+		}
+		if fields[2] == mergedInStage {
+			conflict.mergedIn = fields[0] + " " + fields[1]
+		}
+		if last := len(conflicts) - 1; last >= 0 && conflicts[last].path == path {
+			conflicts[last] = conflict
+		} else {
+			conflicts = append(conflicts, conflict)
+		}
+	}
+	return conflicts
 }
 
 // withoutCommit makes the names of one conflict equal in two merges. Where one
 // side has a directory, Git moves the other's file aside, to <name>~<commit>.
 func withoutCommit(name, commit string) string { return strings.Replace(name, "~"+commit, "~", 1) }
 
-// changed names the files that differ between two trees.
-func (c commits) changed(ctx context.Context, from, to string) ([]string, error) {
-	out, err := c.repo.git(ctx, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", from, to)
-	return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
+// changed returns the files that differ between two trees.
+func (c commits) changed(ctx context.Context, from, to string) ([]change, error) {
+	out, err := c.repo.git(ctx, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=none", from, to)
+	if err != nil {
+		return nil, err
+	}
+	return parseChanges(out)
 }
 
 // upstreamBases returns the upstream's commits that m.New builds on, without those
 // that m.Into has already.
 func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, error) {
-	list := c.repo.command(ctx, "rev-list", "--boundary", "--stdin")
-	list.cmd.Stdin = strings.NewReader(m.New + "\n^" + strings.Join(m.Upstream, "\n^") + "\n")
-	out, err := list.run()
+	bases, selected, err := c.boundary(ctx, m.New+"\n^"+strings.Join(m.Upstream, "\n^")+"\n", "--stdin")
 	if err != nil {
 		return nil, err
 	}
-	bases := []string{m.New}
-	if out != "" {
-		bases = slices.DeleteFunc(strings.Fields(out), func(line string) bool { return line[0] != '-' })
+	if !selected {
+		bases = []string{m.New}
 	}
 	var missing []string
 	for _, base := range bases {
-		base = strings.TrimPrefix(base, "-")
 		has, err := c.IsAncestor(ctx, base, m.Into)
 		if err != nil {
 			return nil, err
@@ -219,73 +277,4 @@ func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, er
 		}
 	}
 	return missing, nil
-}
-
-func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {
-	objects, err := c.repo.git(ctx, append([]string{"rev-list", "--objects", "--no-object-names"}, r.Revisions()...)...)
-	if err != nil {
-		return "", err
-	}
-	describe := c.repo.command(ctx, "cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)")
-	describe.cmd.Stdin = strings.NewReader(objects)
-	sizes, err := describe.run()
-	if err != nil {
-		return "", err
-	}
-	blob, err := firstBlobOver(sizes, bytes)
-	if err != nil || blob == "" {
-		return "", err
-	}
-	return c.nameOf(ctx, r, blob)
-}
-
-// firstBlobOver reads "<type> <size> <object>" lines and returns the object of
-// the first blob larger than bytes.
-func firstBlobOver(sizes string, bytes int64) (string, error) {
-	for _, line := range strings.Split(sizes, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != "blob" {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			return "", err
-		}
-		if size > bytes {
-			return fields[2], nil
-		}
-	}
-	return "", nil
-}
-
-// nameOf names blob by its path in a commit of r, and by its object when no
-// commit shows one, so that a blob found is never "".
-func (c commits) nameOf(ctx context.Context, r relay.Range, blob string) (string, error) {
-	// -z keeps a name whole, which rev-list cuts at a newline. A blob that only a
-	// merge resolution adds is in no diff without --diff-merges.
-	args := []string{
-		"-c", "log.showRoot=true", "-c", "log.showSignature=false",
-		"log", "-z", "--format=", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=separate",
-	}
-	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
-	if err != nil {
-		return "", err
-	}
-	// Each change is ":<mode> <mode> <object> <object> <status>", then its path.
-	fields := strings.Split(out, "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		if strings.Fields(fields[i])[3] == blob {
-			return quotedIfUnusual(fields[i+1]), nil
-		}
-	}
-	return blob, nil
-}
-
-// quotedIfUnusual returns path in Go's quoted form when it holds what that form
-// escapes: a character that does not print, a quote or a backslash.
-func quotedIfUnusual(path string) string {
-	if quoted := strconv.Quote(path); quoted != `"`+path+`"` {
-		return quoted
-	}
-	return path
 }

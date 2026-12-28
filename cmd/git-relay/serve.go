@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,9 +17,12 @@ import (
 	"github.com/lmarqs/git-relay/internal/sshcmd"
 )
 
-// serve is the forced command of every authorized key. It passes Git's fetch and
-// push to git-shell, after making a repo that has an upstream show what the
-// upstream has now.
+// servedRepo names, for the hook, the repository that serve let the push into.
+const servedRepo = "GIT_RELAY_SERVED_REPO"
+
+// serve is the forced command of every authorized key. It passes to git-shell the
+// fetch and push that the policy admits, after making a repo that has an upstream
+// show what the upstream has now.
 func serve(ctx context.Context, s settings) int {
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
 	if command == "" {
@@ -28,12 +32,6 @@ func serve(ctx context.Context, s settings) int {
 	service, path, err := sshcmd.Parse(command)
 	if err != nil {
 		say("git-serve: %v: %s", err, command)
-		return 1
-	}
-	// Before the first setting is read, and until the request ends.
-	held, err := gitrepo.ShareSettings(ctx, s.root)
-	if err != nil {
-		say("git-serve: %v", err)
 		return 1
 	}
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
@@ -49,27 +47,38 @@ func serve(ctx context.Context, s settings) int {
 		say("git-serve: %s: git archive is refused", found)
 		return 1
 	}
+	operation := "fetch"
 	if strings.HasSuffix(service, "receive-pack") {
-		if err := checkHook(s.hooks); err != nil {
+		operation = "push"
+	}
+	// Before anything is shown or downloaded.
+	if refusal := relay.Admit(ctx, askPolicy(s), found, os.Getenv("GIT_ACTOR"), operation); refusal != "" {
+		// Admit has filtered it, and say would do no more.
+		fmt.Fprintln(os.Stderr, refusal)
+		return 1
+	}
+	lock, err := refresh(ctx, s, repo)
+	if err != nil {
+		say("%s refused: %s: %s", operation, found, refreshFailure(err))
+		return 1
+	}
+	// After the refresh, so that nothing slow stands between the check and git-shell.
+	if operation == "push" {
+		if err := linkHook(hooksDir(repo)); err != nil {
+			say("push refused: %s: cannot link the pre-receive hook: %v", found, err)
+			return 1
+		}
+		if err := checkHook(hooksDir(repo)); err != nil {
 			say("push refused: %s: the server's pre-receive hook is not git-relay's: %v", found, err)
 			return 1
 		}
 	}
-	lock, err := refresh(ctx, s, repo)
-	if err != nil {
-		verb := "fetch refused"
-		if strings.HasSuffix(service, "receive-pack") {
-			verb = "push refused"
-		}
-		say("%s: %s: %s", verb, found, refreshFailure(err))
-		return 1
-	}
-	config, err := readRequestConfig(ctx, s, service, repo)
+	config, err := readRequestConfig(ctx, service, repo)
 	if err != nil {
 		say("git-serve: %v", err)
 		return 1
 	}
-	return handOver(ctx, held, func() error {
+	return handOver(ctx, func() error {
 		for name, value := range config {
 			if err := os.Setenv(name, value); err != nil {
 				return err
@@ -81,6 +90,10 @@ func serve(ctx context.Context, s settings) int {
 		}
 		// The directory that was checked, not the client's spelling of it, which
 		// Git could read as another.
+		// The hook resolves symbolic links, and would give the policy another name.
+		if err := os.Setenv(servedRepo, found); err != nil {
+			return err
+		}
 		env, err := lock.HandOn(os.Environ())
 		if err != nil {
 			return err
@@ -90,15 +103,9 @@ func serve(ctx context.Context, s settings) int {
 }
 
 // handOver replaces this process with git-shell, as replace does, unless it was
-// told to stop. The program it becomes keeps the settings lock of held.
-func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() error) int {
+// told to stop.
+func handOver(ctx context.Context, replace func() error) int {
 	if err := ctx.Err(); err != nil {
-		say("git-serve: %v", err)
-		return 1
-	}
-	// Last before exec: whatever serve starts after this, such as the refresh's
-	// auto gc, detached, would keep the lock.
-	if err := held.HandOn(); err != nil {
 		say("git-serve: %v", err)
 		return 1
 	}
@@ -106,12 +113,55 @@ func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() er
 	return 1
 }
 
+// hooksDir is where Git looks for the hooks of a request on repo.
+func hooksDir(repo *gitrepo.Repo) string {
+	return filepath.Join(repo.Path(), "relay-hooks")
+}
+
+// thisProgram is the file this process runs. macOS names the link it was started
+// by, git-serve, where Linux names the file.
+func thisProgram() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
+// linkHook makes the pre-receive hook in hooks a link to this program. A new link
+// is renamed into place, so that another push never finds the hook missing.
+func linkHook(hooks string) error {
+	path := filepath.Join(hooks, "pre-receive")
+	self, err := thisProgram()
+	if err != nil {
+		return err
+	}
+	if target, err := os.Readlink(path); err == nil && target == self {
+		return nil
+	}
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		return err
+	}
+	beside := path + "." + strconv.Itoa(os.Getpid())
+	// An earlier process of the same number may have stopped before its rename.
+	if err := os.Remove(beside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Symlink(self, beside); err != nil {
+		return err
+	}
+	if err := os.Rename(beside, path); err != nil {
+		return errors.Join(err, os.Remove(beside))
+	}
+	return nil
+}
+
 // checkHook fails unless the pre-receive hook in hooks is this program, and one
 // this user can run: Git runs no hook where it finds none, and then takes every
 // push.
 func checkHook(hooks string) error {
 	path := filepath.Join(hooks, "pre-receive")
-	self, err := os.Executable()
+	self, err := thisProgram()
 	if err != nil {
 		return err
 	}
@@ -134,12 +184,12 @@ func checkHook(hooks string) error {
 }
 
 // readRequestConfig is requestConfig for a request on repo.
-func readRequestConfig(ctx context.Context, s settings, service string, repo *gitrepo.Repo) (map[string]string, error) {
+func readRequestConfig(ctx context.Context, service string, repo *gitrepo.Repo) (map[string]string, error) {
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return requestConfig(service, s.hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
+	return requestConfig(service, hooksDir(repo), snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
 }
 
 // requestConfig is the environment that gives Git, after the count settings the
@@ -147,7 +197,8 @@ func readRequestConfig(ctx context.Context, s settings, service string, repo *gi
 // stores: git-relay's hook. A repository with an upstream also
 // shows no ref but branches, tags and Dolt refs, and its receive-pack starts no
 // auto gc, which, detached, would inherit the lock's descriptor and keep the lock
-// after the push. The fetch of each refresh still runs it.
+// after the push. The fetch of each refresh still runs it. Nor does its
+// receive-pack refuse a rewrite or a deletion.
 func requestConfig(service, hooks, upstream, count string) (map[string]string, error) {
 	var next uint64
 	if count != "" {
@@ -165,7 +216,11 @@ func requestConfig(service, hooks, upstream, count string) (map[string]string, e
 			[2]string{"transfer.hideRefs", "!refs/tags/"},
 			[2]string{"transfer.hideRefs", "!refs/dolt/"})
 		if strings.HasSuffix(service, "receive-pack") {
-			settings = append(settings, [2]string{"receive.autogc", "false"})
+			settings = append(settings, [2]string{"receive.autogc", "false"},
+				// The upstream decides: what it has taken must not be refused here.
+				[2]string{"receive.denyNonFastForwards", "false"},
+				[2]string{"receive.denyDeletes", "false"},
+				[2]string{"receive.denyDeleteCurrent", "ignore"})
 		}
 	}
 	variables := map[string]string{}
@@ -187,6 +242,7 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.Repo
 		return nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
+	repo.SetBranchPrefix(s.branchPrefix)
 	client := publisher.Client{Socket: s.socket}
 	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadLogin))
 	if err := errors.Join(err, lock.Unlock()); err != nil {

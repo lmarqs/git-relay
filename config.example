@@ -2,11 +2,13 @@
 # absolute path and a socket of the checkout's own.
 [relay]
 	root = .data/git
-	hooks = .data/hooks
-	gitleaks = gitleaks
 [publisher]
 	# Outside the checkout: the path of a Unix socket may hold little more than 100 bytes.
 	socket = /tmp/git-relay-dev.sock
 	state = .data/state
 	# Lets a local repository, as file:///path/to/repo.git, stand in for GitHub.
 	protocols = https:file
+# A check looks at the commits of each push. This one needs gitleaks and jq, and the absolute path of the checkout.
+# [check "gitleaks"]
+#	command = /path/to/git-relay/examples/checks/gitleaks
+#	timeout = 5m

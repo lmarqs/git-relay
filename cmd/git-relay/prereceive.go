@@ -8,10 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/lmarqs/git-relay/internal/gitleaks"
+	"github.com/lmarqs/git-relay/internal/checks"
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -31,18 +32,22 @@ func preReceive(ctx context.Context, s settings) int {
 		say("push refused: %v", err)
 		return 1
 	}
+	repo.SetBranchPrefix(s.branchPrefix)
+	name := hookName(repo)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
-		say("push refused: %s: %v", fullName(repo), err)
+		say("push refused: %s: %v", name, err)
 		return 1
 	}
 	if snapshot.Upstream != "" && lock == nil {
-		say("push refused: %s takes pushes only through git-serve", fullName(repo))
+		say("push refused: %s takes pushes only through git-serve", name)
 		return 1
 	}
-	refusal := relay.AcceptPush(ctx, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
-		Commits: repo.Commits(),
-		Scan:    gitleaks.Scanner(s.gitleaks, repo.Path()),
+	refusal := relay.AcceptPush(ctx, name, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
+		Commits:    repo.Commits(),
+		Ask:        askPolicy(s),
+		RunChecks:  runChecks(s, repo.Path()),
+		CheckNames: checkNames(s),
 		// git-receive-pack holds lock's open file too, so the lock outlasts this
 		// hook, as relay.PushDeps.Lock requires: neither unlock nor close it.
 		Lock: func(ctx context.Context) (map[string]string, error) {
@@ -51,10 +56,10 @@ func preReceive(ctx context.Context, s settings) int {
 			}
 			return repo.Installed(ctx)
 		},
-		Publish: publish(s, repo, snapshot.Upstream),
+		Publish: publish(s, repo, name, snapshot.Upstream),
 		MarkOutage: func() {
 			if err := repo.MarkOutage(time.Now()); err != nil {
-				say("warning: %s: %v", fullName(repo), err)
+				say("warning: %s: %v", name, err)
 			}
 		},
 	})
@@ -64,6 +69,46 @@ func preReceive(ctx context.Context, s settings) int {
 		return 1
 	}
 	return 0
+}
+
+// hookName is the name serve found repo by. Without serve, repo's directories
+// spell it.
+func hookName(repo *gitrepo.Repo) string {
+	if name, served := os.LookupEnv(servedRepo); served {
+		// A check may push into another repository, whose hook would take the name.
+		os.Unsetenv(servedRepo)
+		return name
+	}
+	return fullName(repo)
+}
+
+// runChecks runs every configured check in the repository at repoPath, in the
+// order of the settings. One that fails ends them.
+func runChecks(s settings, repoPath string) relay.RunChecks {
+	return func(ctx context.Context, r relay.Request) (map[string][]relay.Finding, error) {
+		found := map[string][]relay.Finding{}
+		for _, check := range s.checks {
+			findings, err := checks.Run(ctx, check, repoPath, checkEnvironment(r))
+			if err != nil {
+				return nil, err
+			}
+			found[check.Name] = findings
+		}
+		return found, nil
+	}
+}
+
+// checkEnvironment is what a check is told of the ref it looks at.
+func checkEnvironment(r relay.Request) []string {
+	return []string{
+		"GIT_RELAY_REPO=" + r.Repo,
+		"GIT_RELAY_ACTOR=" + r.Actor,
+		"GIT_RELAY_KIND=" + r.Kind,
+		"GIT_RELAY_NAME=" + r.Name,
+		"GIT_RELAY_TARGET=" + r.Target,
+		"GIT_RELAY_ACTION=" + r.Action,
+		"GIT_RELAY_REVISIONS=" + r.Revisions,
+	}
 }
 
 // readUpdates reads "old new ref" lines. An all-zero ID stands for no object.
@@ -93,19 +138,30 @@ func objectOrNone(id string) string {
 
 // publish lets the daemon read the objects of the push, then asks it to send
 // them to the upstream.
-func publish(s settings, repo *gitrepo.Repo, upstream string) relay.Publish {
+func publish(s settings, repo *gitrepo.Repo, name, upstream string) relay.Publish {
 	return func(ctx context.Context, publications []relay.Publication) (relay.Outcome, error) {
-		quarantine, err := shareWithGroup(os.Getenv("GIT_QUARANTINE_PATH"))
+		quarantine, err := lentObjects(repo.Path(), os.Getenv("GIT_QUARANTINE_PATH"), publications)
 		if err != nil {
 			return relay.Outcome{}, fmt.Errorf("%w: %w", relay.ErrNotSent, err)
 		}
 		session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
 		outcome, err := publisher.Client{Socket: s.socket}.Publish(session)(ctx, publications)
 		if err != nil {
-			say("push refused: %s: %v", fullName(repo), err)
+			say("push refused: %s: %v", name, err)
 		}
 		return outcome, err
 	}
+}
+
+// lentObjects returns the directory whose objects the daemon is lent beside the
+// repository's own: the quarantine of the push, shared with its group. Git makes
+// none for a push that only deletes, which brings no object.
+func lentObjects(repoPath, quarantine string, publications []relay.Publication) (string, error) {
+	brings := func(p relay.Publication) bool { return p.New != "" }
+	if quarantine == "" && !slices.ContainsFunc(publications, brings) {
+		return filepath.Join(repoPath, "objects"), nil
+	}
+	return shareWithGroup(quarantine)
 }
 
 // shareWithGroup lets the daemon, which is in the git group, read the objects in

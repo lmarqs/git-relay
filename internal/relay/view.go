@@ -6,17 +6,19 @@ import (
 )
 
 const (
-	branchPrefix      = "refs/heads/"
-	agentBranchPrefix = "refs/heads/agents/"
-	tagPrefix         = "refs/tags/"
-	doltPrefix        = "refs/dolt/"
+	branchPrefix = "refs/heads/"
+	tagPrefix    = "refs/tags/"
+	doltPrefix   = "refs/dolt/"
 )
 
 // ViewOf maps the upstream's refs to the ones clients see.
 func ViewOf(s Snapshot) View {
-	v := View{Refs: map[string]string{}, Head: s.Head}
+	v := View{Refs: map[string]string{}}
 	for name, object := range s.Heads {
 		v.Refs[branchPrefix+name] = object
+		if name == s.Head {
+			v.Head = name
+		}
 	}
 	for name, object := range s.Agents {
 		if _, shadowed := s.Heads[name]; shadowed {
@@ -27,29 +29,24 @@ func ViewOf(s Snapshot) View {
 			continue
 		}
 		v.Refs[branchPrefix+name] = object
+		if s.BranchPrefix+name == s.Head {
+			v.Head = name
+		}
 	}
 	slices.Sort(v.Skipped)
 	for name, object := range s.Tags {
 		v.Refs[tagPrefix+name] = object
 	}
 	for name, object := range s.Dolt {
-		if ref := doltPrefix + name; optedIn(ref, s.DoltPolicy) {
-			v.Refs[ref] = object
-		}
+		v.Refs[doltPrefix+name] = object
 	}
 	return v
 }
 
-// Managed reports whether a refresh may change or delete ref. The policy does not
-// narrow it: a Dolt ref kept outside the view could block the name of an allowed one.
+// Managed reports whether a refresh may change or delete ref.
 func Managed(ref string) bool {
-	return strings.HasPrefix(ref, branchPrefix) || strings.HasPrefix(ref, tagPrefix) || strings.HasPrefix(ref, doltPrefix)
-}
-
-func optedIn(ref string, doltPolicy []string) bool {
-	return strings.HasPrefix(ref, doltPrefix) && slices.ContainsFunc(doltPolicy, func(pattern string) bool {
-		return ref == pattern || strings.HasSuffix(pattern, "/") && strings.HasPrefix(ref, pattern)
-	})
+	_, known := namespaceOf(ref)
+	return known
 }
 
 // cannotCoexist reports whether Git cannot store both branches, one being a directory of the other.

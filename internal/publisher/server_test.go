@@ -45,11 +45,11 @@ func TestClientPublishes(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		d := start(t, f.server(), shortSocket(t))
-		pubs := []relay.Publication{{Ref: "refs/heads/main", New: f.quarantined("tip")}}
+		pubs := []relay.Publication{{Ref: "refs/notes/x", New: f.quarantined("tip")}}
 
 		got, err := d.client.Publish(f.session())(context.Background(), pubs)
 
-		want := relay.Outcome{Result: relay.Refused, Detail: `"refs/heads/main" cannot be published`}
+		want := relay.Outcome{Result: relay.Refused, Detail: `"refs/notes/x" cannot be published`}
 		if err != nil || got != want {
 			t.Errorf("outcome = %+v, %v, want %+v", got, err, want)
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -73,7 +74,8 @@ func TestRequestConfig(t *testing.T) {
 	mirrored := append(slices.Clip(local),
 		"transfer.hideRefs=refs/", "transfer.hideRefs=!refs/heads/", "transfer.hideRefs=!refs/tags/",
 		"transfer.hideRefs=!refs/dolt/")
-	pushed := append(slices.Clip(mirrored), "receive.autogc=false")
+	pushed := append(slices.Clip(mirrored), "receive.autogc=false",
+		"receive.denyNonFastForwards=false", "receive.denyDeletes=false", "receive.denyDeleteCurrent=ignore")
 	// What GIT_CONFIG_COUNT and its variables hold after after settings of the environment's.
 	environment := func(after int, settings []string) map[string]string {
 		want := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(after + len(settings))}
@@ -104,5 +106,116 @@ func TestRequestConfig(t *testing.T) {
 		if got, err := requestConfig("git-receive-pack", hooks, upstream, count); err == nil {
 			t.Errorf("with GIT_CONFIG_COUNT=%q, requestConfig = %v, want an error", count, got)
 		}
+	}
+}
+
+func TestLinkHookKeepsALinkToThisProgram(t *testing.T) {
+	hooks := filepath.Join(t.TempDir(), "relay-hooks")
+	link := func() os.FileInfo {
+		t.Helper()
+		if err := linkHook(hooks); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(filepath.Join(hooks, "pre-receive"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	if first, second := link(), link(); !os.SameFile(first, second) {
+		t.Error("a link to this program was replaced")
+	}
+}
+
+// Git runs no hook where it finds none, and then takes every push.
+func TestCheckHook(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(mode os.FileMode) func(string) error {
+		return func(hook string) error { return os.WriteFile(hook, []byte("#!/bin/sh\n"), mode) }
+	}
+	ours := func(hook string) error { return os.Symlink(self, hook) }
+	for _, test := range []struct {
+		name    string
+		make    func(hook string) error
+		refused bool
+	}{
+		{"a link to this program", ours, false},
+		{"missing", func(string) error { return nil }, true},
+		{"a directory", func(hook string) error { return os.Mkdir(hook, 0o755) }, true},
+		{"another program", write(0o755), true},
+		{"a file that does not run", write(0o644), true},
+		{"this program, which does not run", func(hook string) error {
+			info, err := os.Stat(self)
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(self, info.Mode()); err != nil {
+					t.Error(err)
+				}
+			})
+			return errors.Join(os.Chmod(self, 0o644), ours(hook))
+		}, true},
+	} {
+		hooks := t.TempDir()
+		if err := test.make(filepath.Join(hooks, "pre-receive")); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkHook(hooks); (err != nil) != test.refused {
+			t.Errorf("%s: checkHook = %v, want refused %v", test.name, err, test.refused)
+		}
+	}
+}
+
+// The program can stop being one this user runs while it serves, as when an
+// upgrade installs it with other permissions. Git would then take the push
+// without asking anyone.
+func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(self, info.Mode()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(self, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	relaytest.NewBare(t, filepath.Join(root, "o", "r.git"))
+	policy, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.Create(filepath.Join(t.TempDir(), "written"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer written.Close()
+	stderr := os.Stderr
+	os.Stderr = written
+	defer func() { os.Stderr = stderr }()
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+
+	// No git-shell is there: a push let through would replace the test.
+	code := serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
+
+	got, err := os.ReadFile(written.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "push refused: o/r: the server's pre-receive hook is not git-relay's: "
+	if code != 1 || !strings.HasPrefix(string(got), want) {
+		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
 	}
 }

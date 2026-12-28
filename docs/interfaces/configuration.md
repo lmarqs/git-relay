@@ -1,0 +1,47 @@
+---
+description: Lists every setting of /etc/git-relay/config, its default and its meaning.
+audience: Whoever installs or configures git-relay, or adds a setting
+---
+# Configuration
+
+Every command reads `/etc/git-relay/config`, or the file whose absolute path is in `GIT_RELAY_CONFIG`. It has the format
+of Git's own config:
+
+```ini
+[relay]
+    root = /srv/git
+[publisher "credentials.github"]
+    appId = 123456
+[check "gitleaks"]
+    command = /etc/git-relay/checks/gitleaks
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `relay.root` | `/srv/git` | Where the repositories are |
+| `relay.policy` | `/etc/git-relay/policy` | Where the [policy](policy.md) is |
+| `relay.branchPrefix` | `agents/` | Put before a branch's name on GitHub, when GitHub does not have the branch itself. Empty leaves names as they are |
+| `relay.gitShell` | `git-shell` | What a request is handed to: a path, or a name on `PATH` |
+| `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch |
+| `check.NAME.command` | none | The command line of a [check](checks.md), run by `sh`. Required for each check |
+| `check.NAME.timeout` | `5m` | Time limit of that check |
+| `publisher.socket` | `/run/git-relay/publisher.sock` | The publisher's socket |
+| `publisher.state` | `/var/lib/git-relay` | The publisher's own directory |
+| `publisher.credentials.github.appId` | empty | The GitHub App's ID. Empty, with an empty key, means no App |
+| `publisher.pushTimeout` | `120s` | Time limit of a push to GitHub, waiting included |
+| `publisher.protocols` | empty | `https:file` also allows `file://` addresses, for tests |
+
+A check's NAME has lower-case letters, digits and `_`, and starts with a letter, so that a policy can read
+`input.checks.NAME`. Paths are absolute, except where the table allows a name.
+
+A missing file, a file that sets nothing, an unknown setting and a value that does not parse each stop every command. A
+misspelled setting that was ignored would leave a server running on a default its owner believes changed.
+
+Only root may write the file, because it names programs that run. The users `git` and `git-relay` read it. It holds no
+secret: the App's key [reaches the publisher another way](../decisions/only-the-publisher-daemon-holds-the-app-key.md).
+
+## What is stable
+
+Setting names, their meaning and their defaults. A default that changes breaks servers that rely on it: when the hook
+directory moved in v0.6.0, every push to such a server was refused until its owner moved a link. Changing or removing
+one is a breaking release.

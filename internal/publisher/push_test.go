@@ -2,9 +2,6 @@ package publisher
 
 import (
 	"context"
-	"crypto/sha1"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -235,10 +232,10 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 	}
 
 	cases := map[string]func(*fixture, *attempt){
-		"main":                ref("refs/heads/main"),
-		"a tag":               ref("refs/tags/v1"),
-		"a ref climbing out":  ref("refs/heads/agents/../main"),
-		"a deletion":          newID(""),
+		"a note":              ref("refs/notes/x"),
+		"HEAD":                ref("HEAD"),
+		"a ref climbing out":  ref("refs/heads/../notes/x"),
+		"neither Old nor New": newID(""),
 		"a zero New":          newID(zeros),
 		"a short New":         newID("abc123"),
 		"a New that is a ref": newID(strings.Repeat("g", 40)),
@@ -314,117 +311,6 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 	}
 }
 
-func TestPublishRefusesNonFastForwardBranch(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	base := f.shared("base")
-	f.setRef(branch, base)
-
-	got := f.publish(relay.Publication{Ref: branch, Old: base, New: f.quarantined("unrelated")})
-
-	wantResult(t, got, relay.Refused)
-	if want := branch + " would rewrite history"; got.Detail != want {
-		t.Errorf("detail = %q, want %q", got.Detail, want)
-	}
-	if at := f.ref(branch); at != base {
-		t.Errorf("upstream has %q, want %q", at, base)
-	}
-}
-
-func TestPublishRefusesHistoryItCannotCheck(t *testing.T) {
-	t.Parallel()
-	cases := map[string]func(*fixture) (tip string){
-		"a missing New": func(*fixture) string { return strings.Repeat("2", 40) },
-		"a New that is a blob": func(f *fixture) string {
-			return f.quarantinedObject("blob", "not a commit")
-		},
-		"a missing parent": func(f *fixture) string {
-			parent := f.quarantined("gone")
-			tip := f.quarantined("tip", parent)
-			if err := os.Remove(filepath.Join(f.quarantine, parent[:2], parent[2:])); err != nil {
-				f.t.Fatal(err)
-			}
-			return tip
-		},
-		"a commit over 16 MiB": func(f *fixture) string {
-			return f.quarantinedObject("commit", commitHead+commitSigners+"\n"+strings.Repeat("x", maxCommit))
-		},
-	}
-	for name, newTip := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			old := f.shared("old")
-			f.setRef(branch, old)
-
-			got := f.publish(relay.Publication{Ref: branch, Old: old, New: newTip(f)})
-
-			wantResult(t, got, relay.Refused)
-			if want := "cannot check " + branch; got.Detail != want {
-				t.Errorf("detail = %q, want %q", got.Detail, want)
-			}
-			if at := f.ref(branch); at != old {
-				t.Errorf("upstream has %q, want %q", at, old)
-			}
-		})
-	}
-}
-
-// The git user writes the objects the daemon borrows, so one could hold anything
-// under any name.
-func TestPublishIgnoresAForgedObject(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	old := f.shared("old", f.shared("base"))
-	side := f.shared("side")
-	elsewhere := f.shared("elsewhere", side)
-	f.setRef(branch, old)
-	f.forge(side, old)
-
-	got := f.publish(relay.Publication{Ref: branch, Old: old, New: elsewhere})
-
-	wantResult(t, got, relay.Refused)
-	if want := "cannot check " + branch; got.Detail != want {
-		t.Errorf("detail = %q, want %q", got.Detail, want)
-	}
-	if at := f.ref(branch); at != old {
-		t.Errorf("upstream has %q, want %q", at, old)
-	}
-}
-
-const (
-	commitHead    = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"
-	commitSigners = "author Test <test@example.test> 1 +0000\ncommitter Test <test@example.test> 1 +0000\n"
-)
-
-// Git, here and upstream, reads parents only right after the tree line.
-func TestPublishFollowsOnlyTheParentsGitHonours(t *testing.T) {
-	t.Parallel()
-	cases := map[string]func(old string) string{
-		"one after the committer": func(old string) string { return commitSigners + "parent " + old + "\n\nmessage\n" },
-		"one in the message":      func(old string) string { return commitSigners + "\nparent " + old + "\n" },
-	}
-	for name, rest := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			old := f.shared("old")
-			f.setRef(branch, old)
-			tip := f.quarantinedObject("commit", commitHead+rest(old))
-
-			got := f.publish(relay.Publication{Ref: branch, Old: old, New: tip})
-
-			wantResult(t, got, relay.Refused)
-			if want := branch + " would rewrite history"; got.Detail != want {
-				t.Errorf("detail = %q, want %q", got.Detail, want)
-			}
-			if at := f.ref(branch); at != old {
-				t.Errorf("upstream has %q, want %q", at, old)
-			}
-		})
-	}
-}
-
 // hang makes the git subcommand never answer, and returns the file that shows
 // it was run.
 func hang(f *fixture, subcommand string) (ran string) {
@@ -434,7 +320,7 @@ func hang(f *fixture, subcommand string) (ran string) {
 	return ran
 }
 
-func TestPublishTimesOutInTheWalk(t *testing.T) {
+func TestPublishTimesOutReadingTheObjects(t *testing.T) {
 	t.Parallel()
 	const limit = time.Second
 	f := newFixture(t)
@@ -622,76 +508,6 @@ func TestPublishBoundsWhatItKeepsOfGit(t *testing.T) {
 	}
 	if !strings.Contains(got.Detail, "[remote rejected] (pre-receive hook declined)") {
 		t.Error("detail lost the per-ref line")
-	}
-}
-
-// The git user writes the commit-graph the daemon borrows, so it could claim
-// any ancestry.
-func TestPublishIgnoresAForgedCommitGraph(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	old := f.shared("old")
-	mid := f.shared("mid")
-	tip := f.shared("tip", mid)
-	f.setRef(branch, old)
-	f.run(nil, old+"\n"+mid+"\n"+tip+"\n", "--git-dir="+f.relayRepo, "commit-graph", "write", "--stdin-commits")
-	forgeParent(t, filepath.Join(f.relayRepo, "objects", "info", "commit-graph"), mid, old)
-
-	got := f.publish(relay.Publication{Ref: branch, Old: old, New: tip})
-
-	wantResult(t, got, relay.Refused)
-	if at := f.ref(branch); at != old {
-		t.Errorf("upstream has %q, want %q", at, old)
-	}
-}
-
-// forgeParent rewrites a SHA-1 commit-graph to claim that the parentless commit
-// has parent.
-func forgeParent(t *testing.T, path, commit, parent string) {
-	t.Helper()
-	graph, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks := map[string]int{}
-	for i := range int(graph[6]) {
-		entry := graph[8+12*i:]
-		chunks[string(entry[:4])] = int(binary.BigEndian.Uint64(entry[4:12]))
-	}
-	position := func(id string) int {
-		for i := range int(binary.BigEndian.Uint32(graph[chunks["OIDF"]+255*4:])) {
-			if hex.EncodeToString(graph[chunks["OIDL"]+20*i:][:20]) == id {
-				return i
-			}
-		}
-		t.Fatalf("%s is not in the commit-graph", id)
-		return 0
-	}
-	record := graph[chunks["CDAT"]+36*position(commit):]
-	binary.BigEndian.PutUint32(record[20:], uint32(position(parent)))
-	// A topological level above the parent's, so that the walk does not stop short.
-	binary.BigEndian.PutUint32(record[28:], 2<<2|binary.BigEndian.Uint32(record[28:])&3)
-	sum := sha1.Sum(graph[:len(graph)-sha1.Size])
-	copy(graph[len(graph)-sha1.Size:], sum[:])
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, graph, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPublishReplacesARewrittenDoltRef(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	base := f.shared("base")
-	f.setRef("refs/dolt/data", base)
-	tip := f.quarantined("unrelated")
-
-	wantResult(t, f.publish(relay.Publication{Ref: "refs/dolt/data", Old: base, New: tip}), relay.Accepted)
-
-	if got := f.ref("refs/dolt/data"); got != tip {
-		t.Errorf("upstream has %q, want %q", got, tip)
 	}
 }
 
@@ -976,9 +792,24 @@ func TestClassifyLostReply(t *testing.T) {
 		"!\t" + tip + ":" + branch + "\t[remote failure] (remote failed to report status)\n" +
 		"Done\n"
 
-	got, settled := classify(report, []relay.Publication{{Ref: branch, New: tip}})
+	got, settled := upload{pubs: []relay.Publication{{Ref: branch, New: tip}}}.classify(report, "")
 
 	if !settled || got != relay.Unreachable {
 		t.Errorf("classify = %d, %t, want %d, true", got, settled, relay.Unreachable)
 	}
+}
+
+// Without the listing nothing tells a deletion that was refused from one whose
+// ref is gone or moved.
+func TestARefusedDeletionThatCannotBeListedIsUnconfirmed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	old := f.shared("old")
+	f.setRef(branch, old)
+	f.hook(f.upstream, "pre-receive", "exit 1")
+	shadowGit(f, `case "$*" in *" ls-remote "*) exit 128 ;; esac`)
+
+	got := f.publish(relay.Publication{Ref: branch, Old: old})
+
+	wantResult(t, got, relay.Unreachable)
 }
