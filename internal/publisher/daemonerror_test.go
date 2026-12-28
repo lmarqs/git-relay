@@ -31,6 +31,12 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			f.write(scratch, nil)
 			return []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}
 		}, 0, "not a directory", ""},
+		"a directory outside the root": {func(f *fixture, _ *Server) []relay.Publication {
+			tip := f.quarantined("tip")
+			f.quarantine = filepath.Join(f.base, "elsewhere")
+			f.mkdir(f.quarantine)
+			return []relay.Publication{{Ref: branch, New: tip}}
+		}, 0, "/elsewhere", ""},
 		"reading the objects runs out of time": {func(f *fixture, _ *Server) []relay.Publication {
 			old := f.shared("old")
 			f.setRef(branch, old)
@@ -76,6 +82,9 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 
 			if got != (relay.Outcome{}) || err == nil || !strings.Contains(err.Error(), "could not start the push") {
 				t.Errorf("Publish = %+v, %v, want no outcome and an error", got, err)
+			}
+			if err != nil && strings.Contains(err.Error(), f.base) {
+				t.Errorf("the answer names a path of the server: %v", err)
 			}
 			if hung != "" {
 				if late := relaytest.Since(t, hung) - s.PublishTimeout; late >= pipeWait {

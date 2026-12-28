@@ -231,7 +231,7 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 		return dir
 	}
 
-	cases := map[string]func(*fixture, *attempt){
+	refusals := map[string]func(*fixture, *attempt){
 		"a note":              ref("refs/notes/x"),
 		"HEAD":                ref("HEAD"),
 		"a ref climbing out":  ref("refs/heads/../notes/x"),
@@ -249,6 +249,16 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 			}
 		},
 		"no publications": func(_ *fixture, a *attempt) { a.pubs = nil },
+		"a note, from a repo outside the root": func(f *fixture, a *attempt) {
+			a.pubs[0].Ref, a.session.Repo = "refs/notes/x", outsideRepo(f)
+		},
+		"an ssh URL":                     url("ssh://git@github.com/o/r.git", ""),
+		"an scp-like URL":                url("git@github.com:o/r.git", ""),
+		"a URL with a password":          url("https://x-access-token:s3cret@github.com/o/r.git", ""),
+		"a file URL where only https is": url("file:///srv/upstream.git", ""),
+	}
+	// Faults of the server: the upstream refused nothing.
+	faults := map[string]func(*fixture, *attempt){
 		"a repo outside the root": func(f *fixture, a *attempt) {
 			a.session.Repo = outsideRepo(f)
 		},
@@ -278,34 +288,43 @@ func TestPublishRefusesBeforeContact(t *testing.T) {
 		"a quarantine with a newline": func(f *fixture, a *attempt) {
 			a.session.Quarantine = filepath.Join(insideRepo(f, "a\nb.git"), "objects")
 		},
-		"an ssh URL":                     url("ssh://git@github.com/o/r.git", ""),
-		"an scp-like URL":                url("git@github.com:o/r.git", ""),
-		"a URL with a password":          url("https://x-access-token:s3cret@github.com/o/r.git", ""),
-		"a file URL where only https is": url("file:///srv/upstream.git", ""),
 	}
-	for name, change := range cases {
+	try := func(t *testing.T, change func(*fixture, *attempt)) (relay.Outcome, error) {
+		t.Helper()
+		f := newFixture(t)
+		a := attempt{f.pusher(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}}
+		minted := false
+		a.pusher.logIn = func(context.Context, string) (relay.Login, error) {
+			minted = true
+			return relay.Login{}, nil
+		}
+		change(f, &a)
+
+		got, err := a.pusher.publish(context.Background(), a.session, a.pubs)
+
+		if minted {
+			t.Error("a token was asked for")
+		}
+		if refs := f.refs(); refs != "" {
+			t.Errorf("upstream has refs:\n%s", refs)
+		}
+		return got, err
+	}
+	for name, change := range refusals {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
-			a := attempt{f.pusher(), f.session(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}}}
-			minted := false
-			a.pusher.logIn = func(context.Context, string) (relay.Login, error) {
-				minted = true
-				return relay.Login{}, nil
-			}
-			change(f, &a)
-
-			got := outcomeOf(t)(a.pusher.publish(context.Background(), a.session, a.pubs))
-
+			got := outcomeOf(t)(try(t, change))
 			wantResult(t, got, relay.Refused)
-			if minted {
-				t.Error("a token was asked for")
-			}
-			if refs := f.refs(); refs != "" {
-				t.Errorf("upstream has refs:\n%s", refs)
-			}
 			if strings.Contains(got.Detail, "s3cret") {
 				t.Errorf("detail echoes the password: %s", got.Detail)
+			}
+		})
+	}
+	for name, change := range faults {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got, err := try(t, change); got != (relay.Outcome{}) || err == nil {
+				t.Errorf("publish = %+v, %v, want no outcome and an error", got, err)
 			}
 		})
 	}

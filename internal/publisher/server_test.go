@@ -564,20 +564,20 @@ func TestDaemonLogIsBounded(t *testing.T) {
 	f := newFixture(t)
 	d := start(t, f.server(), shortSocket(t))
 	session := f.session()
-	// The refusal quotes the path, so both logged fields are as long as it.
+	// The error quotes the path, so both logged fields are as long as it.
 	session.Repo = "https://example.test/why " + strings.Repeat("r", 100<<10)
 
 	got, err := d.client.Publish(session)(context.Background(), []relay.Publication{{Ref: branch, New: f.quarantined("tip")}})
 
-	if err != nil || got.Result != relay.Refused {
-		t.Fatalf("result = %d, %v", got.Result, err)
+	if got != (relay.Outcome{}) || err == nil {
+		t.Fatalf("Publish = %+v, %v, want no outcome and an error", got, err)
 	}
 	said := logged.String()
 	if len(said) > 10<<10 {
 		t.Errorf("the log line is %d bytes", len(said))
 	}
 	if strings.Contains(said, "://") || strings.Count(said, "<url>") != 2 {
-		t.Errorf("want a redacted URL in the path and in the detail: %.300s", said)
+		t.Errorf("want a redacted URL in the path and in the error: %.300s", said)
 	}
 }
 

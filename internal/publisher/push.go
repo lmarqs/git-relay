@@ -63,8 +63,14 @@ type pusher struct {
 // error, with a zero Outcome, means that the daemon failed before it asked the
 // upstream anything.
 func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication) (relay.Outcome, error) {
-	quarantine, objects, err := p.vet(s, pubs)
+	if err := vetRefs(pubs); err != nil {
+		return refused(err.Error()), nil
+	}
+	quarantine, objects, err := p.lent(s)
 	if err != nil {
+		return relay.Outcome{}, err
+	}
+	if err := p.checkURL(s.URL); err != nil {
 		return refused(err.Error()), nil
 	}
 	repo, err := stage(p.scratch, pubs)
@@ -115,29 +121,34 @@ func deletions(pubs []relay.Publication) []relay.Publication {
 	return slices.DeleteFunc(slices.Clone(pubs), func(p relay.Publication) bool { return p.New != "" })
 }
 
-// vet refuses what must not reach the upstream, and returns the two object
-// directories the session lends. It trusts nothing of s and pubs.
-func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects string, err error) {
+// vetRefs refuses what must not reach the upstream. It trusts nothing of pubs.
+func vetRefs(pubs []relay.Publication) error {
 	if err := checkCount(pubs); err != nil {
-		return "", "", err
+		return err
 	}
 	listed := map[string]bool{}
 	for _, pub := range pubs {
 		switch {
 		case !relay.Publishable(pub.Ref):
-			return "", "", fmt.Errorf("%q cannot be published", pub.Ref)
+			return fmt.Errorf("%q cannot be published", pub.Ref)
 		case listed[pub.Ref]:
-			return "", "", fmt.Errorf("%s is listed twice", pub.Ref)
+			return fmt.Errorf("%s is listed twice", pub.Ref)
 		case pub.New == "" && pub.Old == "":
-			return "", "", fmt.Errorf("%s has neither an old nor a new object", pub.Ref)
+			return fmt.Errorf("%s has neither an old nor a new object", pub.Ref)
 		case pub.New != "" && !isObjectID(pub.New) || pub.Old != "" && !isObjectID(pub.Old):
-			return "", "", fmt.Errorf("%s: malformed object ID", pub.Ref)
+			return fmt.Errorf("%s: malformed object ID", pub.Ref)
 		}
 		listed[pub.Ref] = true
 	}
 	if why := confusion(pubs, func(ref string) bool { return listed[ref] }); why != "" {
-		return "", "", errors.New(why)
+		return errors.New(why)
 	}
+	return nil
+}
+
+// lent returns the two object directories the session lends, which must lie
+// inside the git root.
+func (p pusher) lent(s Session) (quarantine, objects string, err error) {
 	repo, err := p.confine(s.Repo)
 	if err != nil {
 		return "", "", err
@@ -147,13 +158,7 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 		return "", "", err
 	}
 	quarantine, err = p.confine(s.Quarantine)
-	if err != nil {
-		return "", "", err
-	}
-	if err := p.checkURL(s.URL); err != nil {
-		return "", "", err
-	}
-	return quarantine, objects, nil
+	return quarantine, objects, err
 }
 
 func checkCount(pubs []relay.Publication) error {
