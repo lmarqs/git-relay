@@ -21,7 +21,7 @@ of Git's own config:
 | `relay.root` | `/srv/git` | Where the repositories are |
 | `relay.policy` | `/etc/git-relay/policy` | Where the [policy](policy.md) is |
 | `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Where the `pre-receive` link to git-relay is |
-| `relay.branchPrefix` | `agents/` | Put before a branch's name on GitHub, when GitHub does not have the branch itself. Empty leaves names as they are |
+| `relay.branchPrefix` | `agents/` | Put before a branch's name on the [upstream](../glossary.md), when the upstream does not have the branch itself. Empty leaves names as they are |
 | `relay.gitShell` | `git-shell` | What a request is handed to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch. One that fails may take up to 5 s more, to put back the refs it dropped |
 | `check.NAME.command` | none | The command line of a [check](checks.md), run by `sh`. Required for each check |
@@ -29,7 +29,7 @@ of Git's own config:
 | `publisher.socket` | `/run/git-relay/publisher.sock` | The publisher's socket |
 | `publisher.state` | `/var/lib/git-relay` | The publisher's own directory |
 | `publisher.credentials.github.appId` | empty | The GitHub App's ID. Empty, with an empty key, means no App |
-| `publisher.pushTimeout` | `120s` | Time limit of a push to GitHub, waiting included |
+| `publisher.pushTimeout` | `120s` | Time limit of a push to the upstream, waiting included |
 | `publisher.protocols` | empty | `https:file` also allows `file://` addresses, for tests |
 
 A check's NAME has lower-case letters, digits and `_`, and starts with a letter, so that a policy can read

@@ -14,8 +14,9 @@ MUST, SHOULD and MAY are used as in [BCP 14](https://www.rfc-editor.org/info/bcp
 - A new or changed command, setting, fact, check field or message format MUST be written on its
   [interface page](../README.md#interfaces), a fact in [`openapi.yaml`](../../internal/policy/openapi.yaml), and agreed
   with the owner before it is built.
-- The page and the code MUST change in the same pull request. Tests compare the tables with the code, so neither can
-  move alone.
+- The page and the code MUST change in the same pull request. Tests compare three tables with the code: the commands,
+  the settings with their defaults, and the variables of a check. Nothing but review compares the rest, such as messages
+  and output.
 - Changing something a page calls stable MUST be a breaking release, whose note says what to do before upgrading.
 
 ## Commands
@@ -32,7 +33,8 @@ MUST, SHOULD and MAY are used as in [BCP 14](https://www.rfc-editor.org/info/bcp
 - A message MUST begin with what was refused or which command failed, then which repository or ref, then the reason. An
   agent reads the line without its context.
 - It SHOULD say what to do next when that is not plain from the reason.
-- It MUST use the user's words: "GitHub cannot be reached", not the name of a function or a package.
+- It MUST use the user's words: "cannot reach the upstream", not the name of a function or a package. "Upstream" is the
+  term for the repository on GitHub; the [glossary](../glossary.md) has the others.
 - It MUST NOT hold a credential or the text of a secret.
 - A refusal comes from `internal/relay`, through `relay.Refusal` when `cmd/` has the reason. Any other message goes
   through `say` or `relay.WithoutRetryPhrases`, for [the reason the Git page gives](../interfaces/git.md#messages).
