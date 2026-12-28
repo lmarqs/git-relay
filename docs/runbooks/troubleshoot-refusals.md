@@ -13,8 +13,9 @@ about a refusal that passes by itself is in [Git over SSH](../interfaces/git.md#
 
 Run the commands as root. They use the default paths: put your own [`relay.root`](../interfaces/configuration.md) in
 place of `/srv/git`. After you change `/etc/git-relay/config` or the App's key, restart the publisher daemon with
-`systemctl restart git-relay-publisher`, which cuts off the pushes under way; their clients have to push again.
-Everything else reads its files anew for each request.
+`systemctl restart git-relay-publisher`, which cuts off the pushes under way; their clients do as
+[Git over SSH](../interfaces/git.md#messages) says for the reason they get. Everything else reads its files anew for
+each request.
 
 ## Where to look
 
@@ -71,29 +72,14 @@ them. The changes below that link here begin with these steps:
    find /srv/git/OWNER/REPO.git -exec fuser -v {} +
    ```
 
-3. Copy the repository, under a name without `.git`, which git-relay never serves. Only a copy that is reported as whole
-   is one:
+3. Make the change. A repository that has to be replaced is not deleted but renamed, to a name without `.git`, which
+   git-relay never serves. Keep it until you know that the new one has everything:
 
    ```sh
-   ! find /srv/git/OWNER/REPO.git/objects '(' -type l -o -name alternates ')' | grep . &&
-     mkdir -p -m 755 /var/backups && kept=$(mktemp -d /var/backups/REPO.XXXXXX) && chown git "$kept" &&
-     cp -a /srv/git/OWNER/REPO.git "$kept/copy" &&
-     diff -r --no-dereference /srv/git/OWNER/REPO.git "$kept/copy" && echo "whole copy in $kept" &&
-     runuser -u git -- git -C "$kept/copy" fsck
+   mv -T /srv/git/OWNER/REPO.git /srv/git/OWNER/REPO.kept
    ```
 
-   If it prints a path under `objects` and stops, the repository borrows objects from the store that this link or file
-   names. Keep that store as well, and then copy without the first line.
-
-   What `fsck` finds broken is broken in the repository too, unless that one borrows objects by a relative path. A
-   damaged repository is moved instead, and a store that it borrows from is kept as well:
-
-   ```sh
-   mkdir -p -m 755 /var/backups && kept=$(mktemp -d /var/backups/REPO.XXXXXX) &&
-     mv /srv/git/OWNER/REPO.git "$kept/copy" && echo "moved to $kept"
-   ```
-
-4. Make the change, start again what you stopped, and keep the copy until you know that the repository has everything.
+4. Start again what you stopped:
 
    ```sh
    systemctl start git-relay-publisher
@@ -147,7 +133,7 @@ The upstream may be down. Faults on the server give the same message, and then i
 | `401 Unauthorized` | GitHub does not accept the App's ID with this key, or the server's clock is wrong | Correct the clock, `publisher.credentials.github.appId` or the key, and restart the daemon |
 | `the publisher is busy` | Too many requests asked the daemon for a login at once | Try again. If it stays so, see its log and the network |
 | `it is older than this git-relay; restart it` | The program was replaced under a running daemon | Restart the daemon |
-| `could not read Username for 'https://github.com'` | The App is not installed on the repository, which is private or does not exist | Install the App on it. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `could not read Username for 'https://github.com'` | The App is not installed on the repository, which is private or does not exist | Install the App on it. If the address is wrong, [replace the repository](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
 | `publisher daemon:` and `context deadline exceeded` | GitHub's API, or the daemon, did not give a login in time | Look at the network and at GitHub's status |
 | `context deadline exceeded` alone | The fetch took longer than `relay.fetchTimeout` | Raise it when the repository is large; otherwise look at the network |
 | `Could not resolve host`, or another failure to connect | The network or GitHub | Restore the connection, or wait |
@@ -179,8 +165,8 @@ The rest of the line is the answer. The daemon's log has it too, unless git-rela
 | --- | --- |
 | `the GitHub App is not installed on OWNER/REPO` | Install the App on it. Without the App, a public repository can be fetched but not pushed |
 | `no GitHub App on this server` | Give the server an App: its ID in the configuration and its key in `/etc/git-relay/key.pem` |
-| `git-relay has no login for the address in remote.github.url` | git-relay publishes only to github.com. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
-| `unsupported GitHub address: use https://github.com/<owner>/<repo>` or `the upstream URL must be an https URL without credentials` | Write the address of the same repository as `https://github.com/OWNER/REPO`, [with the same care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `git-relay has no login for the address in remote.github.url` | git-relay publishes only to github.com. If the address is wrong, [replace the repository](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `unsupported GitHub address: use https://github.com/<owner>/<repo>` or `the upstream URL must be an https URL without credentials` | [Replace the repository](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) by one with the address `https://github.com/OWNER/REPO` |
 | `401 Unauthorized` | As for [the same error of `repo sync`](#cannot-reach-the-upstream-try-again-later) |
 | `422 Unprocessable Entity` | GitHub gave the App no login that writes. See that the App has **Contents: Read and write**, and that this is accepted where it is installed |
 | `remote: ` and a text of GitHub's | GitHub's own rules refuse the push, such as branch protection. The pusher has to follow them |
@@ -216,18 +202,23 @@ Syslog gets nothing. Show the address:
 runuser -u git -- git -C /srv/git/OWNER/REPO.git config --get-all remote.github.url
 ```
 
-It lacks a part, as `https://github.com/REPO` does, or is a path or holds a query. Establish which repository it should
-name: [the first refresh deletes](../features/fetching.md#the-first-fetch-replaces-what-is-there) every branch, tag and
-Dolt ref that this one lacks. [Stop the writers and copy the repository](#before-you-change-a-repository-by-hand), then
-set the address:
+It lacks a part, as `https://github.com/REPO` does, or is a path or holds a query. Leave it as it is: a refresh from
+another address [replaces what is there](../features/fetching.md#the-first-fetch-replaces-what-is-there). Establish
+which repository it should name, [stop the writers and rename this one](#before-you-change-a-repository-by-hand), and
+[create it anew](add-a-repository.md) as `git`, with the right address, before you start them again. After a
+`repo sync`, see what the old one holds that the new one lacks, or has otherwise:
 
 ```sh
-runuser -u git -- git -C /srv/git/OWNER/REPO.git config --replace-all remote.github.url https://github.com/OWNER/REPO
-runuser -u git -- git -C /srv/git/OWNER/REPO.git config --show-origin --get remote.github.url
+refs() { runuser -u git -- git -C "/srv/git/OWNER/$1" for-each-ref refs/heads refs/tags refs/dolt; }
+diff <(refs REPO.kept) <(refs REPO.git) | grep '^<'
 ```
 
-The second command has to print `file:config` and the new address. If it names another file, change nothing there, for
-other repositories may read it: take the include out of `REPO.git/config`, and run both commands again.
+Put what you want to keep of it, such as a branch `fix`, into a file. In a clone, `git fetch REPO.bundle fix:fix` brings
+it back, to be pushed like any other work:
+
+```sh
+runuser -u git -- git -C /srv/git/OWNER/REPO.kept bundle create - refs/heads/fix > REPO.bundle
+```
 
 ### `cannot open the repository; ask the server's owner`
 
@@ -248,10 +239,10 @@ git-relay cannot change its own copy, even of a repository without an upstream. 
   root ran there. When no such command runs any more, give all of it back: `chown -hR git:git /srv/git/OWNER/REPO.git`.
   For a repository that was just being added, `git` has to own `/srv/git` and the `OWNER` directory in it.
 - `Unable to create '....lock': File exists`: a Git process holds that file, or was killed and left it.
-  [Stop the writers and copy the repository](#before-you-change-a-repository-by-hand). If the file that syslog names is
-  still there, remove that one.
+  [Stop the writers](#before-you-change-a-repository-by-hand). If the file that syslog names is still there, remove that
+  one.
 - `not a git repository`: the directory is empty or damaged.
-  [Move it out of the Git root](#before-you-change-a-repository-by-hand) and restore a backup, or
+  [Stop the writers and rename it](#before-you-change-a-repository-by-hand). Then restore a backup, or
   [add the repository](add-a-repository.md) again, which brings back only what GitHub has.
 - `No space left on device`: make room, without deleting anything in a repository.
 
@@ -259,8 +250,9 @@ git-relay cannot change its own copy, even of a repository without an upstream. 
 
 Syslog has the reason. For `Permission denied`, give the repository back to `git`, as
 [above](#cannot-refresh-from-the-upstream-ask-the-servers-owner). For a `bad config line`,
-[stop the writers and copy the repository](#before-you-change-a-repository-by-hand), then correct that line of
-`REPO.git/config`. Keep the address in it: without one, the repository has no upstream, and pushes stay on the server.
+[stop the writers](#before-you-change-a-repository-by-hand), keep a copy of the file that the error names beside it, and
+correct that line. If the file is a link, or not the repository's own `config`, other repositories may read it too.
+Leave the address as it is: without one, the repository has no upstream, and pushes stay on the server.
 
 ### `the repository is locked by another operation; try again later`, `locked by another operation`
 

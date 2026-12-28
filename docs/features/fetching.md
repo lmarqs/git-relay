@@ -66,5 +66,5 @@ A repository without an upstream asks nobody.
 ## The first fetch replaces what is there
 
 Giving a repository an upstream, in `remote.github.url`, makes the upstream its source: the next fetch or push deletes
-every branch, tag and Dolt ref that the upstream does not have, and resets those that differ. Push what you want to keep
-there first.
+every branch, tag and Dolt ref that is not among [the refs shown](#which-refs-are-shown) of the upstream, where
+`agents/fix` counts as `fix`, and resets those that differ. Push what you want to keep there first.
