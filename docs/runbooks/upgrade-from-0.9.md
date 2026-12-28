@@ -9,8 +9,8 @@ only when `OWNER` and `OWNER/REPO.git` there are both real directories. It refus
 with `cannot open the repository; ask the server's owner`, and `git-relay repo sync` without a name leaves it out.
 `relay.root` itself may still be a link.
 
-Version 0.9 serves a moved repository as well, so move them before you replace the program. As root in an unpacked
-release, with another `relay.root` in place of `/srv/git`:
+Version 0.9 serves a moved repository as well, so move them before you replace the program, while nobody fetches or
+pushes. Run the steps as root in an unpacked release, with another `relay.root` in place of `/srv/git`.
 
 1. List the links. The `/` after the root matters when the root is a link itself:
 
@@ -18,50 +18,73 @@ release, with another `relay.root` in place of `/srv/git`:
    find /srv/git/ -mindepth 1 -maxdepth 2 -type l
    ```
 
-   Leave `git-shell-commands/git-serve` as it is: the server needs that link. Only links named `OWNER` or
-   `OWNER/REPO.git` matter below. Without any, go on with step 6.
+   The server needs `git-shell-commands` and `git-serve` in it. If no other link is an `OWNER` or an `OWNER/REPO.git`,
+   go on with step 6.
 
-2. Before you move or delete anything, save where each link leads. A linked owner can hold links too, which step 1 does
-   not show, and a relative one such as `../app.git` leads elsewhere once its owner is moved. This lists them all:
-
-   ```sh
-   find /srv/git/ /srv/git/*/ -mindepth 1 -maxdepth 1 -type l -exec sh -c \
-     'printf "%s -> %s\n" "$1" "$(readlink -e "$1")"' sh {} \; | tee git-relay-links.txt
-   ```
-
-3. Delete with `rm` the links that are not to be moved. Give clients the address with the name that stays, and look for
-   the other in your [policy](../interfaces/policy.md). These are:
-
-   - a second name: a link to a repository or an owner that has a real directory in the root, or that is in the
-     directory of a linked owner;
-   - all but one of the links that lead to the same place;
-   - a link that leads nowhere, which has nothing after the arrow.
-
-4. Move what each of the other links leads to into the place of the link, while nobody fetches or pushes. Move every
-   linked repository first, those inside a linked owner included, and the linked owners last. For an owner, set `link`
-   to `/srv/git/OWNER`: all its repositories move together. Set `target` to what `git-relay-links.txt` has after the
-   arrow. Do not look it up again: a link that led there through one you have deleted now leads nowhere. `git` has to
-   own what is moved, and its group, which the publisher daemon is in, has to be able to read it:
+2. Save every name that 0.9 serves, those behind links included:
 
    ```sh
-   link=/srv/git/OWNER/REPO.git
-   target=/path/from/git-relay-links.txt
-   if test -d "$target"; then
-     mv -T "$target" /srv/git/.moving &&
-       chown -hR git:git /srv/git/.moving &&
-       chmod -R u+rwX,g+rX /srv/git/.moving &&
-       rm "$link" &&
-       mv -T /srv/git/.moving "$link"
-   else
-     echo "nothing moved: $target is not a directory"
-   fi
+   (cd -P /srv/git && find -L . -mindepth 2 -maxdepth 2 -type d -name '*.git' -path './[!.]*' -printf '%P\n') |
+     sort > /root/served.txt
    ```
 
-   git-relay serves nothing in `.moving`, so no client sees half a copy when the target is on another disk. To keep the
-   repositories on that disk, move the whole root there instead, and make `relay.root` the link.
+   One repository can have several names. The one that is a real directory stays or, when all are links, the first in
+   the file. To keep another, move its line to the top.
 
-5. Repeat the command of step 1, which now lists none but the server's own link. Then check each repository that you
-   moved, those of a moved owner included. This names what differs from GitHub, and fails when `git` cannot read the
+3. Move what is behind the links into the root. `git` has to own it, and its group, which the publisher daemon is in,
+   has to be able to read it. The old place gets a link to the new one, so that other links there still lead to it:
+
+   ```sh
+   (
+     set -eu
+     cd -P /srv/git
+     names=$(cut -d/ -f1 /root/served.txt | awk '!seen[$0]++' && cat /root/served.txt)
+     # A relative link would lead elsewhere once its owner is moved.
+     for name in $names; do
+       [ ! -L "$name" ] || ln -sfn "$(readlink -e "$name")" "$name"
+     done
+     for name in $names; do
+       [ -L "$name" ] || continue
+       from=$(readlink -e "$name")
+       # A second name of what is in its place already.
+       if echo "$names" | grep -qxF "${from#"$PWD"/}"; then continue; fi
+       if [ ! -d "$from" ] || [ -e .moving ]; then
+         echo "stopped at $name: $from is no directory, or $PWD/.moving exists"
+         exit 1
+       fi
+       echo "moving $from to $name"
+       mv -T "$from" .moving
+       chown -hR git:git .moving
+       chmod -R u+rwX,g+rX .moving
+       rm "$name"
+       mv -T .moving "$name"
+       ln -s "$PWD/$name" "$from"
+     done
+   )
+   ```
+
+   If a command fails, correct the cause and do the rest of the loop by hand for the last name it printed, from that
+   command on. An `mv` to another disk that fails can leave half a copy: delete `.moving` when the old place still has
+   everything. Then run the whole block again. To keep the repositories on another disk, move the whole root there
+   instead, and make `relay.root` the link.
+
+4. Account for every name. Only a name that is alone on its line or `is now` another is right; do not go on while one is
+   `NOT SERVED`:
+
+   ```sh
+   (cd -P /srv/git && while read -r name; do
+     real=$(readlink -e "$name") real=${real#"$PWD"/}
+     if [ "$real" = "$name" ]; then echo "$name"
+     elif grep -qxF "$real" /root/served.txt; then echo "$name is now $real"
+     else echo "NOT SERVED: $name"; fi
+   done < /root/served.txt)
+   ```
+
+   Give clients the new name of each that `is now` another, and look for the old one in your
+   [policy](../interfaces/policy.md).
+
+5. Repeat step 1 and delete with `rm` the links it lists, except the two of step 1 and any that are not git-relay's.
+   Then check each repository that you moved. This names what differs from GitHub, and fails when `git` cannot read the
    repository:
 
    ```sh
