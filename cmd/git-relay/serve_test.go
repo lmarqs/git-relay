@@ -252,11 +252,22 @@ func TestServeLogsHowToRepairTheHook(t *testing.T) {
 				t.Skip("the command is for a server, which has GNU's ln")
 			}
 			repair := strings.TrimPrefix(logged[0], begins)
-			if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil {
+			if out, err := exec.Command("sh", "-c", "umask 077; "+repair).CombinedOutput(); err != nil {
 				t.Fatalf("%s: %v: %s", repair, err, out)
 			}
 			if err := checkHook(hooks); err != nil {
 				t.Errorf("after %s: %v", repair, err)
+			}
+			info, err := os.Stat(hooks)
+			if err != nil || info.Mode().Perm() != 0o755 {
+				t.Errorf("after %s: %s is %v, %v, want mode 755", repair, hooks, info.Mode(), err)
+			}
+			if test.target != "" {
+				return
+			}
+			info, err = os.Stat(filepath.Dir(hooks))
+			if err != nil || info.Mode().Perm() != 0o755 {
+				t.Errorf("after %s: the parent is %v, %v, want mode 755", repair, info.Mode(), err)
 			}
 		})
 	}

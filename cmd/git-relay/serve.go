@@ -174,7 +174,9 @@ func checkHook(hooks string) error {
 		err = fmt.Errorf("%s is not %s", path, self)
 	}
 	if err != nil {
-		return fmt.Errorf("%w; as root, run: install -d -m 755 '%s' && ln -sfT '%s' '%s'", err, hooks, self, path)
+		// Not install -d, which can leave the parents closed to this user.
+		return fmt.Errorf("%w; as root, run: (umask 022; mkdir -p '%s' && chmod 755 '%[2]s' && ln -sfT '%s' '%s')",
+			err, hooks, self, path)
 	}
 	const executable = 1 // access(2)'s X_OK, which syscall does not name
 	if err := syscall.Access(path, executable); err != nil {

@@ -5,7 +5,7 @@ audience: Whoever runs git-relay 0.6 or older and wants a newer version
 # Upgrade from 0.6 or older
 
 Up to 0.6, git-relay had its rules built in. From 0.7 it has none and refuses everything without a policy, does not scan
-for secrets by itself, and refuses a configuration file that still has `hooks` or `gitleaks` in its `[relay]` section.
+for secrets by itself, and refuses a configuration file that still has `gitleaks` in its `[relay]` section.
 
 In a repository without a GitHub address, where a `user-*` key could push anything Git allows, some pushes are now
 [refused whatever the policy says](../features/pushing.md#refused-whatever-the-policy-says). Push in parts, and keep
@@ -15,6 +15,9 @@ other refs elsewhere. A tag or Dolt ref there cannot be moved to something that 
 If `relay.root` holds symbolic links to repositories or owners, first do
 [steps 1 to 5 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them. The command of step 5 is
 `git-relay status` in the old program.
+
+The new program refuses every push without a link that only root can make. Make it with
+[step 6 for 0.9](upgrade-from-0.9.md) before you replace the program.
 
 Prepare everything with the new program before you replace the old one, as root in an unpacked release:
 
@@ -40,8 +43,8 @@ Prepare everything with the new program before you replace the old one, as root 
    git ls-remote https://github.com/OWNER/REPO 'refs/dolt/*'
    ```
 
-2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
-   something: keep `root` if nothing else is left.
+2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. Without `hooks`, git-relay
+   looks where step 6 for 0.9 puts the link. A file must set something: keep `root` if nothing else is left.
 
    ```sh
    cp -p /etc/git-relay/config /etc/git-relay/config.new
@@ -64,12 +67,14 @@ Prepare everything with the new program before you replace the old one, as root 
    ./git-relay policy test
    ```
 
-6. Replace the program, put the copy in place of the configuration file, and restart the publisher:
+6. Replace the program and the unit, put the copy in place of the configuration file, and restart the publisher:
 
    ```sh
    unset GIT_RELAY_CONFIG
    install -m 755 git-relay /usr/local/bin/git-relay
    mv /etc/git-relay/config.new /etc/git-relay/config
+   install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/
+   systemctl daemon-reload
    systemctl restart git-relay-publisher
    ```
 
