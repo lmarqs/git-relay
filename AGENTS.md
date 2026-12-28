@@ -8,7 +8,8 @@ It drives the system `git` and `git-shell`, and runs the checks the server lists
 ## Commands
 
 - Build: `mise run build` writes `dist/git-relay`; `mise run pack` packs the release archives into `dist/`.
-- Test one package: `go test ./internal/<package>`
+- Test one package: `go test -count=1 ./internal/<package>`. Without `-count=1`, `internal/relaytest` can pass from the
+  cache after a change in `cmd/`: it builds the program itself, which the cache does not see.
 - Before each commit: `mise run check`
 - After a change that can affect Beads syncing: `mise run test:beads`. It needs `bd` 1.4.0 from mise.
 <!-- cook:begin io.github.lmarqs.cookbook:git#worktrees/worktrees -->
