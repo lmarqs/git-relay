@@ -22,7 +22,9 @@ func stage(parent string, pubs []relay.Publication) (string, error) {
 	}
 	var refs strings.Builder
 	for _, pub := range pubs {
-		fmt.Fprintf(&refs, "%s %s\n", pub.New, pub.Ref)
+		if pub.New != "" {
+			fmt.Fprintf(&refs, "%s %s\n", pub.New, pub.Ref)
+		}
 	}
 	err = errors.Join(
 		os.Mkdir(filepath.Join(dir, "refs"), 0o700),
