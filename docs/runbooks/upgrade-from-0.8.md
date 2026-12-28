@@ -63,7 +63,8 @@ As root in an unpacked release:
    ```sh
    mv /etc/git-relay/policy /etc/git-relay/policy.old &&
      mv /etc/git-relay/policy.new /etc/git-relay/policy &&
-     install -m 755 git-relay /usr/local/bin/git-relay &&
+     install -m 755 git-relay /usr/local/bin/git-relay.new &&
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
      install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
      systemctl daemon-reload &&
      systemctl restart git-relay-publisher

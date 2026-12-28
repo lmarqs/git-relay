@@ -71,7 +71,8 @@ Prepare everything with the new program before you replace the old one, as root 
 
    ```sh
    unset GIT_RELAY_CONFIG
-   install -m 755 git-relay /usr/local/bin/git-relay
+   install -m 755 git-relay /usr/local/bin/git-relay.new &&
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay
    mv /etc/git-relay/config.new /etc/git-relay/config
    install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/
    systemctl daemon-reload

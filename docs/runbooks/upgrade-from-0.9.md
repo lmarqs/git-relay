@@ -104,12 +104,14 @@ program. Move repositories while nobody fetches or pushes. Run the steps as root
      runuser -u git -- test /usr/local/lib/git-relay/hooks/pre-receive -ef /usr/local/bin/git-relay && echo linked
    ```
 
-7. Replace the program and the unit, and restart the publisher. The new unit makes the link again whenever it is missing
+7. Replace the program and the unit, and restart the publisher. The new program is renamed into place because the hook
+   is a link to its path, and Git accepts a push without the policy when nothing is there. The new unit makes the link again whenever it is missing
    or wrong as the daemon starts. This overwrites edits to the unit's file: move them to `systemctl edit
    git-relay-publisher` first:
 
    ```sh
-   install -m 755 git-relay /usr/local/bin/git-relay &&
+   install -m 755 git-relay /usr/local/bin/git-relay.new &&
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
      install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
      systemctl daemon-reload &&
      systemctl restart git-relay-publisher
