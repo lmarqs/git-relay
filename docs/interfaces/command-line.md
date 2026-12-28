@@ -32,8 +32,8 @@ Standard output holds the answer and nothing else. Errors and warnings go to sta
 `git-relay repo sync: OWNER/REPO: what went wrong`. No command asks a question.
 
 **`policy test`** exits 1 when the policy does not load or a test fails, and names the file and line, or the test. Given
-a DIR, it also runs where git-relay is not configured, and warns that it then knows no checks. Its text is for people
-and may change.
+a DIR, it also runs where git-relay is not configured, and warns that it then knows no checks. `lib/` is compiled even
+when no other folder uses it. Its text is for people and may change.
 
 **`repo status`** prints one line for each fact, which scripts may read:
 

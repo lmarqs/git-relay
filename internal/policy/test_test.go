@@ -90,3 +90,16 @@ func TestTestShowsWhatAFailingTestPrints(t *testing.T) {
 		t.Errorf("wrote %q, want what the test printed", out)
 	}
 }
+
+// No folder compiles lib along with itself when lib is all there is.
+func TestTestCompilesLibThatNoFolderUses(t *testing.T) {
+	for name, c := range map[string]struct{ helper, want string }{
+		"an unsafe variable": {"double(n) := m * 2", "lib/a.rego:3"},
+		"an unknown name":    {"double(n) := data.relay.lib.nope + n", "data.relay.lib.nope"},
+	} {
+		_, err := runTests(t, files{"lib/a.rego": "package relay.lib\n\n" + c.helper + "\n"})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: Test = %v, want an error holding %q", name, err, c.want)
+		}
+	}
+}
