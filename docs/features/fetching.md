@@ -37,10 +37,10 @@ This also holds for a repository that GitHub does not have:
 fetch refused: OWNER/REPO: not on this server, and the GitHub App cannot reach it; ask the server's owner to add it
 ```
 
+A push says `push refused:`. After the repository is added, the request goes on as any other.
+
 git-relay remembers for up to 30 minutes that the App reaches a repository, so for that long one can still be added
 after the App was removed from it.
-
-A push says `push refused:`. After the repository is added, the request goes on as any other.
 
 The repository gets its name in lower case, as GitHub ignores case. It appears only once its first download is whole. A
 download that fails or is stopped leaves nothing on the server, and the next request starts again at once, without the
