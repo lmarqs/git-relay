@@ -54,30 +54,13 @@ func Load(dir string, checks []string) (*Policy, error) {
 		}
 		p.folders[folder] = question{facts: facts, deny: deny}
 	}
-	// Otherwise lib is compiled with each folder that uses it.
-	if len(p.folders) == 0 {
-		if _, err := compile(newCompiler, nil, folders[libFolder]); err != nil {
-			return nil, err
-		}
-	}
 	return p, nil
 }
 
-func compile(newOne func(schema) *ast.Compiler, facts schema, files modules) (*ast.Compiler, error) {
-	compiler := newOne(facts)
-	if compiler.Compile(files); compiler.Failed() {
-		return nil, compiler.Errors
-	}
-	if err := checkEvery(newOne(facts), files); err != nil {
-		return nil, err
-	}
-	return compiler, checkReferences(compiler)
-}
-
 func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery, error) {
-	compiler, err := compile(newCompiler, facts, files)
-	if err != nil {
-		return rego.PreparedEvalQuery{}, err
+	compiler := newCompiler(facts)
+	if compiler.Compile(files); compiler.Failed() {
+		return rego.PreparedEvalQuery{}, compiler.Errors
 	}
 	return rego.New(
 		rego.Query("data.relay."+folder+".deny"),

@@ -84,11 +84,10 @@ through. A path that is not UTF-8 has U+FFFD in place of each wrong byte.
 Tests are in files named `*_test.rego`, in the package `relay.<folder>_test`. They run with
 [`git-relay policy test`](command-line.md) and are not part of the policy.
 
-Loading fails, naming the file and line, on a fact, a check or a helper that does not exist. A misspelled value, such as
-`"rewrit"`, loads: only a test finds it. A test that reads what no file defines does not run either, since a misspelled
-rule would make it pass. A rule read through a variable, as `rules["x"]` after `rules := data.relay.branches`, is not
-checked, so name it directly. A policy depends on its facts alone, so Rego's functions for the network, the clock and
-random numbers are left out.
+Loading fails, naming the file and line, on what OPA finds wrong, a misspelled fact among it. OPA does not look
+everywhere, not inside `every` for one. Whether the rules say what their owner means is for the owner's tests to show: a
+misspelled value, such as `"rewrit"`, loads. A policy depends on its facts alone, so Rego's functions for the network,
+the clock and random numbers are left out.
 
 An edit applies from the next request.
 

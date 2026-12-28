@@ -23,11 +23,13 @@ policy, only [an example](../../examples/policy), and refuses everything on a se
 - **A policy server that git-relay asks over the network.** One place for many servers' rules. It adds a service to run,
   and every fetch and push would fail with it.
 - **Rego files, evaluated in the process** (chosen). A policy is a function of the facts it is given, with tests in the
-  same language, and no service. OPA checks it against the facts when it loads, so a fact that does not exist fails
+  same language, and no service. OPA checks it against the facts when it loads, and can find a misspelled fact
   there.
 
 ## Consequences
 
+- The policy belongs to whoever writes it: git-relay asks it with true facts and obeys the answer. Finding typos in a
+  policy or its tests is not this repository's responsibility.
 - A new server refuses everything until its owner writes or copies a policy, and upgrading from built-in rules needs one
   first.
 - The facts are [a contract](../interfaces/policy.md#what-is-stable): changing or removing one is a breaking release.
