@@ -37,8 +37,9 @@ only a tag or another Dolt ref holds is still new; what a Dolt ref itself held a
 _Avoid_: unseen commit, added commit
 
 **OWNER**:
-The first part of a repository's name `OWNER/REPO`: the user or organization it belongs to on GitHub. It says nothing
-about who runs the server.
+The first part of the name `OWNER/REPO` that a repository has on the server. For one that git-relay added from GitHub,
+it is the owner there. One added by hand can have any, and an upstream of another owner: the policy sees the first as
+`input.repo.owner` and the second in `input.remote`. It says nothing about who runs the server.
 _Avoid_: owner alone, where the server's owner could be meant
 
 **Policy**:
