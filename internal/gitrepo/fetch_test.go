@@ -762,3 +762,43 @@ func TestSnapshotWithoutAnUpstreamHoldsTheDefaultBranch(t *testing.T) {
 		t.Errorf("LocalHead = %q, want %q", got, main)
 	}
 }
+
+// Not parallel: it sets variables.
+func TestARefreshRunsNoHook(t *testing.T) {
+	inOwnHooks := func(r *Repo) string { return filepath.Join(r.Path(), "hooks") }
+	elsewhere := func(r *Repo) string { return filepath.Join(r.Path(), "elsewhere") }
+	for name, test := range map[string]struct {
+		hooks func(*Repo) string
+		name  func(t *testing.T, r *Repo, hooks string)
+	}{
+		"in the repository's hooks": {inOwnHooks, func(*testing.T, *Repo, string) {}},
+		"where the repository's config points": {elsewhere, func(t *testing.T, r *Repo, hooks string) {
+			relaytest.Git(t, r.Path(), "config", "core.hooksPath", hooks)
+		}},
+		"where the environment points": {elsewhere, func(t *testing.T, _ *Repo, hooks string) {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+			t.Setenv("GIT_CONFIG_VALUE_0", hooks)
+		}},
+		"where a calling Git's -c points": {elsewhere, func(t *testing.T, _ *Repo, hooks string) {
+			t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='"+hooks+"'")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			u := newUpstream(t, r)
+			u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
+			ran := filepath.Join(t.TempDir(), "ran")
+			for _, hook := range []string{"reference-transaction", "pre-auto-gc"} {
+				relaytest.WriteScript(t, filepath.Join(test.hooks(r), hook), "echo "+hook+" >> '"+ran+"'")
+			}
+			test.name(t, r, test.hooks(r))
+
+			fetch(t, r)
+
+			if hooks, err := os.ReadFile(ran); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the refresh ran %q, %v, want no hook", hooks, err)
+			}
+		})
+	}
+}

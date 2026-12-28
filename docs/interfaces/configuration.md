@@ -20,6 +20,7 @@ of Git's own config:
 | --- | --- | --- |
 | `relay.root` | `/srv/git` | Where the repositories are |
 | `relay.policy` | `/etc/git-relay/policy` | Where the [policy](policy.md) is |
+| `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Where the `pre-receive` link to git-relay is |
 | `relay.branchPrefix` | `agents/` | Put before a branch's name on GitHub, when GitHub does not have the branch itself. Empty leaves names as they are |
 | `relay.gitShell` | `git-shell` | What a request is handed to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch. One that fails may take up to 5 s more, to put back the refs it dropped |
@@ -33,6 +34,15 @@ of Git's own config:
 
 A check's NAME has lower-case letters, digits and `_`, and starts with a letter, so that a policy can read
 `input.checks.NAME`. Paths are absolute, except where the table allows a name.
+
+A production server keeps the default of each setting that names a path of git-relay's own: `relay.policy`,
+`relay.hooks`, `publisher.socket` and `publisher.state`. The defaults follow the
+[Filesystem Hierarchy Standard](https://refspecs.linuxfoundation.org/fhs.shtml), and the systemd unit relies on the last
+three. Other values are for development and tests. `relay.root` is the exception: it is where you keep the repositories.
+
+The policy depends on `relay.hooks` in particular. Only root can write to the default directory. In one that `git` can
+write to, whatever runs as `git` can replace the link after `git-serve` has checked it and before Git runs it, and
+the push is then accepted without the policy. git-relay does not check who can write there.
 
 Every process must read the same file. To use another one, set `GIT_RELAY_CONFIG` for `sshd` (`SetEnv`), for the
 publisher's unit (`Environment=`) and in the shell you run the commands from.

@@ -16,6 +16,9 @@ have you rewrite the copy with [the tables for 0.8](upgrade-from-0.8.md#the-fact
 If `relay.root` holds symbolic links to repositories or owners, first do
 [steps 1 to 5 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them.
 
+The new program refuses every push without a link that only root can make. Make it with
+[step 6 for 0.9](upgrade-from-0.9.md) before you replace the program, and when all is done here, do steps 8 and 9 there.
+
 As root in an unpacked release:
 
 1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of
@@ -47,14 +50,17 @@ As root in an unpacked release:
    ./git-relay policy test /etc/git-relay/policy.new
    ```
 
-5. Put the copy in place of the policy, then replace the program, and restart the publisher. Between the first two, the
-   old program cannot load the policy and refuses everything, so nothing is added that the rule would refuse. The old
-   policy stays in `policy.old`:
+5. Put the copy in place of the policy, then replace the program and the unit, and restart the publisher. Between the
+   first two, the old program cannot load the policy and refuses everything, so nothing is added that the rule would
+   refuse. The old policy stays in `policy.old`:
 
    ```sh
    mv /etc/git-relay/policy /etc/git-relay/policy.old &&
      mv /etc/git-relay/policy.new /etc/git-relay/policy &&
-     install -m 755 git-relay /usr/local/bin/git-relay &&
+     install -m 755 git-relay /usr/local/bin/git-relay.new &&
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
+     install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
+     systemctl daemon-reload &&
      systemctl restart git-relay-publisher
    ```
 6. If you use [the example gitleaks check](../../examples/checks/gitleaks), install it again with the first step of

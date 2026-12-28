@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -92,14 +91,11 @@ func serve(ctx context.Context, s settings) int {
 	}
 	// After the refresh, so that nothing slow stands between the check and git-shell.
 	if operation == "push" {
-		if err := linkHook(hooksDir(repo)); err != nil {
-			return refuse("push", found, fault(ctx, found, "cannot link the pre-receive hook", err))
-		}
-		if err := checkHook(hooksDir(repo)); err != nil {
+		if err := checkHook(s.hooks); err != nil {
 			return refuse("push", found, fault(ctx, found, "the server's pre-receive hook is not git-relay's", err))
 		}
 	}
-	config, err := readRequestConfig(ctx, service, repo)
+	config, err := readRequestConfig(ctx, service, s.hooks, repo)
 	if err != nil {
 		return refuse(operation, found, fault(ctx, found, "cannot read the repository", err))
 	}
@@ -150,11 +146,6 @@ func handOver(ctx context.Context, operation, repo string, replace func() error)
 	return refuse(operation, repo, fault(ctx, repo, "cannot start git-shell", err))
 }
 
-// hooksDir is where Git looks for the hooks of a request on repo.
-func hooksDir(repo *gitrepo.Repo) string {
-	return filepath.Join(repo.Path(), "relay-hooks")
-}
-
 // thisProgram is the file this process runs. macOS names the link it was started
 // by, git-serve, where Linux names the file.
 func thisProgram() (string, error) {
@@ -165,37 +156,9 @@ func thisProgram() (string, error) {
 	return filepath.EvalSymlinks(path)
 }
 
-// linkHook makes the pre-receive hook in hooks a link to this program. A new link
-// is renamed into place, so that another push never finds the hook missing.
-func linkHook(hooks string) error {
-	path := filepath.Join(hooks, "pre-receive")
-	self, err := thisProgram()
-	if err != nil {
-		return err
-	}
-	if target, err := os.Readlink(path); err == nil && target == self {
-		return nil
-	}
-	if err := os.MkdirAll(hooks, 0o755); err != nil {
-		return err
-	}
-	beside := path + "." + strconv.Itoa(os.Getpid())
-	// An earlier process of the same number may have stopped before its rename.
-	if err := os.Remove(beside); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Symlink(self, beside); err != nil {
-		return err
-	}
-	if err := os.Rename(beside, path); err != nil {
-		return errors.Join(err, os.Remove(beside))
-	}
-	return nil
-}
-
 // checkHook fails unless the pre-receive hook in hooks is this program, and one
 // this user can run: Git runs no hook where it finds none, and then takes every
-// push.
+// push. Its error ends with the command that repairs it.
 func checkHook(hooks string) error {
 	path := filepath.Join(hooks, "pre-receive")
 	self, err := thisProgram()
@@ -207,26 +170,28 @@ func checkHook(hooks string) error {
 		return err
 	}
 	hook, err := os.Stat(path)
-	if err != nil {
-		return err
+	if err == nil && !os.SameFile(hook, running) {
+		err = fmt.Errorf("%s is not %s", path, self)
 	}
-	if !os.SameFile(hook, running) {
-		return fmt.Errorf("%s is not %s", path, self)
+	if err != nil {
+		// Not install -d, which can leave the parents closed to this user.
+		return fmt.Errorf("%w; as root, run: (umask 022; mkdir -p '%s' && chmod 755 '%[2]s' && ln -sfT '%s' '%s')",
+			err, hooks, self, path)
 	}
 	const executable = 1 // access(2)'s X_OK, which syscall does not name
 	if err := syscall.Access(path, executable); err != nil {
-		return fmt.Errorf("run %s: %w", path, err)
+		return fmt.Errorf("run %s: %w; as root, run: chmod 755 '%s'", path, err, self)
 	}
 	return nil
 }
 
 // readRequestConfig is requestConfig for a request on repo.
-func readRequestConfig(ctx context.Context, service string, repo *gitrepo.Repo) (map[string]string, error) {
+func readRequestConfig(ctx context.Context, service, hooks string, repo *gitrepo.Repo) (map[string]string, error) {
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return requestConfig(service, hooksDir(repo), snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
+	return requestConfig(service, hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
 }
 
 // requestConfig is the environment that gives Git, after the count settings the

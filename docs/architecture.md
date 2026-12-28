@@ -104,10 +104,20 @@ A refresh makes the branches, tags and Dolt refs equal the upstream's, with an u
 `relay.branchPrefix` shown without it, unless the upstream has a branch that the shorter name would collide with. A
 repository with an upstream shows clients no other ref.
 
-For each push, `git-serve` makes `relay-hooks/pre-receive` in the repository a symbolic link to its own program,
-replacing whatever else is there, and refuses the push when it cannot, or when the link does not lead to a program it
-can run. It gives Git that directory for each request through the environment (`core.hooksPath`), and adds no setting
-to the repository's `config`.
+Git finds the `pre-receive` hook in `/usr/local/lib/git-relay/hooks`, one directory for all repositories, which
+[root owns](interfaces/configuration.md). `pre-receive` there is a link to git-relay. For each request, `git-serve`
+gives Git that directory through the environment (`core.hooksPath`), which goes before the repository's `config`. Git
+takes every push where it finds no hook, so `git-serve` first checks that the link leads to its own program and that it
+can run it. Otherwise it refuses the push, and syslog gets the command that repairs the link.
+
+A hook file in a repository, or in a directory that its `config` names, does not run: neither for a push nor for the
+Git commands that git-relay runs itself, such as the fetch of a refresh.
+
+From version 2.54, Git also runs hooks that a repository's `config` defines as commands (`hook.NAME.command` and
+`hook.NAME.event`). git-relay does not stop them, because no one setting of Git's does. They run as `git`, on pushes and
+refreshes, beside the `pre-receive` hook: they cannot replace it or lift its refusal. Clients cannot write to a `config`,
+but a repository that you copy onto the server brings its own. `git -C REPO.git config --get-regexp '^hook\.'` lists
+what it defines.
 
 ## The policy is asked about each request and each ref
 
@@ -136,6 +146,17 @@ The daemon judges none of this: it
 [checks the shape of a request](decisions/only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against),
 not who pushes what.
 
+## What runs as `git` is not held back
+
+The policy, the checks and the hook stand between clients and the repositories. They do not hold back code that already
+runs as `git`, whatever let it in: `git` owns the repositories, so such code can change any ref on the server without a
+push, and no hook runs. Clients then fetch what nobody vetted. With an upstream, the next refresh resets the branches,
+tags and Dolt refs to the upstream's. Without one, the change stays.
+
+Such code can also ask the daemon to push to GitHub:
+[what the daemon does not protect against](decisions/only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against)
+says how far that goes.
+
 ## Programs, settings and keys
 
 The binary is linked under the names `git-serve` and `pre-receive`, which stand for `serve` and `pre-receive`.
@@ -157,12 +178,11 @@ In each repository:
 | Ref or file | What it is |
 |---|---|
 | `refs/relay/*` | The upstream's refs as last fetched |
-| `relay-hooks/pre-receive` | The link to the hook, made by each push |
 | `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
 | `git-sync.lock` | The repository lock |
 
-Outside them: the configuration file, the policy directory, the check programs, and the daemon's state directory, where
-each push is staged.
+Outside them: the configuration file, the policy directory, the check programs, the directory with the link to the
+hook, and the daemon's state directory, where each push is staged.
 
 ## One lock keeps the changes of a repository apart
 
@@ -183,15 +203,16 @@ upstream's change and the server's.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
   `restrict,environment="GIT_ACTOR=user-NAME" ssh-ed25519 ...`. The forced command is what has the policy asked.
   `sshd` must accept neither `GIT_ACTOR` nor `GIT_RELAY_CONFIG` from clients (`AcceptEnv`).
-- A link to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `relay.root`.
+- The binary at `/usr/local/bin/git-relay`, and two links to it: `git-shell-commands/git-serve` in `relay.root`, and
+  `/usr/local/lib/git-relay/hooks/pre-receive`, without which every push is refused. The unit below makes the second
+  one, as root, before the daemon starts, and the daemon does not start when it cannot.
 - A [policy](interfaces/policy.md), which `git` can read. Who writes it decides what is pushed, so let only root.
 - A syslog daemon, to learn that the policy is missing, or why a refusal says to ask the server's owner: clients are not
   told where the policy should be, nor that error of Git's or the file system's.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
   only, and the App's ID as `publisher.credentials.github.appId`. Without an App, `key.pem` must exist and be empty, and
-  the ID is left out. The unit creates the default `publisher.state` and lets the daemon write only there: for another
-  directory under `/var/lib`, change `StateDirectory=` too; elsewhere, create it, owned by `git-relay`, and add
-  `ReadWritePaths=`.
+  the ID is left out. The unit creates `/var/lib/git-relay`, the default `publisher.state`, and lets the daemon write
+  only there.
 - A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
   nothing else but Metadata: Read, so give the App no other permission.
 - A `relay.root` that `git` can write to, for the repositories that git-relay adds.

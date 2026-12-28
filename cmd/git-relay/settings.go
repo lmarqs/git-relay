@@ -34,7 +34,7 @@ var (
 )
 
 type settings struct {
-	root, policy, gitShell          string
+	root, policy, hooks, gitShell   string
 	socket, state, appID, protocols string
 	branchPrefix                    relay.BranchPrefix
 	// A push holds its repository's lock: one that holds it longer than a request
@@ -47,6 +47,7 @@ func defaultSettings() settings {
 	return settings{
 		root:         "/srv/git",
 		policy:       "/etc/git-relay/policy",
+		hooks:        "/usr/local/lib/git-relay/hooks",
 		branchPrefix: relay.DefaultBranchPrefix,
 		gitShell:     "git-shell",
 		socket:       publisher.DefaultSocket,
@@ -95,6 +96,7 @@ var settable = []struct {
 }{
 	{"relay.root", func(s *settings, v string) error { return setPath(&s.root, v) }},
 	{"relay.policy", func(s *settings, v string) error { return setPath(&s.policy, v) }},
+	{"relay.hooks", func(s *settings, v string) error { return setPath(&s.hooks, v) }},
 	{"relay.branchPrefix", func(s *settings, v string) error { return setBranchPrefix(&s.branchPrefix, v) }},
 	{"relay.gitShell", func(s *settings, v string) error { return setProgram(&s.gitShell, v) }},
 	{"relay.fetchTimeout", func(s *settings, v string) error { return setLimit(&s.fetchTimeout, v) }},

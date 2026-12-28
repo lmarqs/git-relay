@@ -2,11 +2,15 @@
 #MISE description="Create .data/, with its configuration from config.example"
 set -euo pipefail
 
-mkdir -p .data/git .data/state
+mkdir -p .data/git .data/state .data/hooks
+ln -sfn "$PWD/dist/git-relay" .data/hooks/pre-receive
 
-[ ! -e .data/config ] || exit 0
+if [ -e .data/config ]; then
+  git config --file .data/config relay.hooks > /dev/null || git config --file .data/config relay.hooks "$PWD/.data/hooks"
+  exit 0
+fi
 cp config.example .data/config.new
-for key in relay.root publisher.state; do
+for key in relay.root relay.hooks publisher.state; do
   path=$(git config --file config.example "$key")
   git config --file .data/config.new "$key" "$PWD/$path"
 done

@@ -39,8 +39,12 @@ func (r *Repo) command(ctx context.Context, args ...string) *gitCommand {
 	return newGitCommand(ctx, cmp.Or(r.gitPath, "git"), args[0], full...)
 }
 
+// newGitCommand prepares a Git call that runs no hook file, whatever the
+// repository's configuration and the environment say: Git reads -c last. It does
+// not stop a hook that the configuration defines as a command, hook.NAME.command,
+// which Git has from 2.54 on.
 func newGitCommand(ctx context.Context, git, subcommand string, args ...string) *gitCommand {
-	cmd := exec.CommandContext(ctx, git, args...)
+	cmd := exec.CommandContext(ctx, git, append([]string{"-c", "core.hooksPath=/dev/null"}, args...)...)
 	cmd.Env = gitEnvironment()
 	// Git starts helpers of its own: stopping only Git would leave them running.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

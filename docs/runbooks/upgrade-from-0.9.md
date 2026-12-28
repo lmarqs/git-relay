@@ -1,5 +1,5 @@
 ---
-description: Upgrades a server from 0.9, moving repositories that it serves through symbolic links to their place.
+description: Upgrades a server from 0.9, moving linked repositories and the link to the hook.
 audience: Whoever runs git-relay 0.9 and wants a newer version
 ---
 # Upgrade from 0.9
@@ -9,8 +9,12 @@ only when `OWNER` and `OWNER/REPO.git` there are both real directories. It refus
 with `cannot open the repository; ask the server's owner`, and `git-relay repo sync` without a name leaves it out.
 `relay.root` itself may still be a link.
 
-Version 0.9 serves a moved repository as well, so move them before you replace the program, while nobody fetches or
-pushes. Run the steps as root in an unpacked release, with another `relay.root` in place of `/srv/git`.
+It also refuses every push, with `the server's pre-receive hook is not git-relay's; ask the server's owner`, until
+`/usr/local/lib/git-relay/hooks/pre-receive` is a link to it. Version 0.9 makes a link in the repository at each push.
+
+Version 0.9 serves a moved repository as well, and does not look at the new link, so do both before you replace the
+program. Move repositories while nobody fetches or pushes. Run the steps as root in an unpacked release, with another
+`relay.root` in place of `/srv/git`.
 
 1. List the links. The `/` after the root matters when the root is a link itself:
 
@@ -92,9 +96,39 @@ pushes. Run the steps as root in an unpacked release, with another `relay.root` 
    runuser -u git -- git-relay repo status OWNER/REPO
    ```
 
-6. Replace the program, and restart the publisher:
+6. Make the link to the hook, and check that `git` can reach it. The last command prints nothing when it cannot:
 
    ```sh
-   install -m 755 git-relay /usr/local/bin/git-relay &&
+   install -d -m 755 /usr/local/lib/git-relay /usr/local/lib/git-relay/hooks &&
+     ln -sfT /usr/local/bin/git-relay /usr/local/lib/git-relay/hooks/pre-receive &&
+     runuser -u git -- test /usr/local/lib/git-relay/hooks/pre-receive -ef /usr/local/bin/git-relay && echo linked
+   ```
+
+7. Replace the program and the unit, and restart the publisher. The new program is renamed into place because the hook
+   is a link to its path, and Git accepts a push without the policy when nothing is there. The new unit makes the link
+   again whenever it is missing or wrong as the daemon starts. This overwrites edits to the unit's file: move them to
+   `systemctl edit git-relay-publisher` first:
+
+   ```sh
+   install -m 755 git-relay /usr/local/bin/git-relay.new &&
+     mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
+     install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
+     systemctl daemon-reload &&
      systemctl restart git-relay-publisher
+   ```
+
+8. List what the repositories' own `relay-hooks` directories hold besides the link:
+
+   ```sh
+   find /srv/git/ -mindepth 4 -maxdepth 4 -path '*.git/relay-hooks/*' ! -name pre-receive
+   ```
+
+   Version 0.9 ran an `update`, `post-receive`, `post-update` or `reference-transaction` that it found there. The new
+   program runs none, so give what such a hook did another place. A `pre-receive.NUMBER` is what a push that was cut
+   short left behind.
+
+9. Once the pushes that began before step 7 have ended, delete these directories, with all that step 8 listed:
+
+   ```sh
+   find /srv/git/ -mindepth 3 -maxdepth 3 -path '*.git/relay-hooks' -exec rm -r {} +
    ```

@@ -10,6 +10,16 @@ Group=git
 # the daemon may not read the App key's: systemd opens it, and the daemon reads
 # it from standard input. The file is there without an App too, empty.
 StandardInput=file:/etc/git-relay/key.pem
+# serve refuses every push unless this link leads to the program. "+" runs the line
+# as root and lets it write in spite of ProtectSystem=. The new link is renamed into
+# place, so that no push finds none.
+ExecStartPre=+/bin/sh -ec ' \
+    ! [ /usr/local/lib/git-relay/hooks/pre-receive -ef /usr/local/bin/git-relay ] || exit 0; \
+    umask 022; \
+    mkdir -p /usr/local/lib/git-relay/hooks; \
+    cd /usr/local/lib/git-relay/hooks; \
+    ln -sfn /usr/local/bin/git-relay pre-receive.new; \
+    mv -fT pre-receive.new pre-receive'
 ExecStart=/usr/local/bin/git-relay publisher
 RuntimeDirectory=git-relay
 RuntimeDirectoryMode=0750

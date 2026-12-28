@@ -2,6 +2,8 @@
 # absolute path and a socket of the checkout's own.
 [relay]
 	root = .data/git
+	# Holds pre-receive, a link to dist/git-relay.
+	hooks = .data/hooks
 [publisher]
 	# Outside the checkout: the path of a Unix socket may hold little more than 100 bytes.
 	socket = /tmp/git-relay-dev.sock
