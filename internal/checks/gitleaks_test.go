@@ -151,7 +151,7 @@ func TestGitleaksExample(t *testing.T) {
 }
 
 func TestGitleaksExampleRefuses(t *testing.T) {
-	needed := []string{"git", "gitleaks", "jq", "tee"}
+	needed := []string{"git", "gitleaks", "jq", "tee", "wc"}
 	for _, missing := range []string{"gitleaks", "jq"} {
 		t.Run(missing+" is missing", func(t *testing.T) {
 			s := newScanned(t)
@@ -173,6 +173,18 @@ func TestGitleaksExampleRefuses(t *testing.T) {
 		findings, err := s.scan(t, s.base, "PATH="+path+":"+os.Getenv("PATH"))
 		wantRefusal(t, findings, err, "[git] fatal: unable to read blob\n")
 	})
+	for name, fake := range map[string]struct{ script, want string }{
+		"gitleaks writes only a newline to standard error": {"echo '[]'; echo >&2", "exit status 1"},
+		"gitleaks fails and says nothing":                  {"echo '[]'; exit 3", "exit status 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScanned(t)
+			path := t.TempDir()
+			relaytest.WriteScript(t, filepath.Join(path, "gitleaks"), fake.script)
+			findings, err := s.scan(t, s.base, "PATH="+path+":"+os.Getenv("PATH"))
+			wantRefusal(t, findings, err, fake.want)
+		})
+	}
 	t.Run("gitleaks never ends", func(t *testing.T) {
 		s := newScanned(t)
 		path, temporary := t.TempDir(), t.TempDir()
