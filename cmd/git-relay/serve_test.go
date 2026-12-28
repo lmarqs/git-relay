@@ -196,6 +196,24 @@ func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	replaceLog(t, func(string) {})
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+
+	// No git-shell is there: a push let through would replace the test.
+	code, got := said(t, func() int {
+		return serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
+	})
+
+	const want = "push refused: o/r: the server's pre-receive hook is not git-relay's; ask the server's owner\n"
+	if code != 1 || got != want {
+		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+}
+
+// said runs start, and returns its exit code and what it wrote to standard error.
+func said(t *testing.T, start func() int) (code int, text string) {
+	t.Helper()
 	written, err := os.Create(filepath.Join(t.TempDir(), "written"))
 	if err != nil {
 		t.Fatal(err)
@@ -204,18 +222,57 @@ func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
 	stderr := os.Stderr
 	os.Stderr = written
 	defer func() { os.Stderr = stderr }()
-	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
-	t.Setenv("GIT_ACTOR", "user-1")
-
-	// No git-shell is there: a push let through would replace the test.
-	code := serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
-
-	got, err := os.ReadFile(written.Name())
+	code = start()
+	content, err := os.ReadFile(written.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "push refused: o/r: the server's pre-receive hook is not git-relay's: "
-	if code != 1 || !strings.HasPrefix(string(got), want) {
+	return code, string(content)
+}
+
+func TestServeLogsWhatOnlyTheOwnerMayRead(t *testing.T) {
+	root := t.TempDir()
+	repo, upstream := filepath.Join(root, "o", "r.git"), filepath.Join(t.TempDir(), "o", "r.git")
+	relaytest.NewBare(t, repo)
+	relaytest.NewBare(t, upstream)
+	work := relaytest.NewWork(t)
+	work.Git(t, "push", "-q", upstream, work.Commit(t, "one", nil)+":refs/heads/stuck")
+	relaytest.Git(t, repo, "config", "remote.github.url", "file://"+upstream)
+	// What a Git that was killed leaves behind.
+	lock := filepath.Join(repo, "refs", "heads", "stuck.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-upload-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+	s := settings{root: root, policy: policy, branchPrefix: "agents/", gitShell: filepath.Join(root, "no-shell")}
+
+	code, got := said(t, func() int { return serve(context.Background(), s) })
+
+	const want = "fetch refused: o/r: cannot refresh from the upstream; ask the server's owner\n"
+	if code != 1 || got != want {
 		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "o/r") || !strings.Contains(logged[0], lock) {
+		t.Errorf("logged %q, want one message that names o/r and %s", logged, lock)
+	}
+}
+
+func TestACancelledRequestIsNoFault(t *testing.T) {
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got := fault(canceled, "o/r", "cannot read the repository", errors.New("git config: signal: terminated"))
+
+	if want := cancelledRequest; got != want || len(logged) != 0 {
+		t.Errorf("fault = %q and logged %q, want %q and nothing", got, logged, want)
 	}
 }

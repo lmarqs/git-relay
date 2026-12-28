@@ -169,6 +169,23 @@ func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
 	}
 }
 
+func TestAPolicyThatACancelledRequestAskedIsNotBroken(t *testing.T) {
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	dir := copyOfExample(t)
+	write(t, filepath.Join(dir, "repos", "failing.rego"),
+		"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor.name) > 0\n")
+	ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	got, err := ask(canceled, "repos", fetchBy("worker-1"))
+
+	if got != nil || err == nil || err.Error() != cancelledRequest || len(logged) != 0 {
+		t.Errorf("answered %q, %v and logged %q; want the error %q and nothing logged", got, err, logged, cancelledRequest)
+	}
+}
+
 func remove(t *testing.T, path string) {
 	t.Helper()
 	if err := os.RemoveAll(path); err != nil {

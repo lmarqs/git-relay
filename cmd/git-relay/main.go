@@ -106,9 +106,16 @@ func invocation(args []string) []string {
 	return args[1:]
 }
 
-// say writes a line for whoever runs git-relay, often someone pushing or
-// fetching. bd sync retries on some phrases, which only the refusal of a ref
-// that moved may carry.
+// refuse tells whoever fetches or pushes why they may not, and returns the exit
+// code.
+func refuse(operation, subject, why string) int {
+	fmt.Fprintln(os.Stderr, relay.Refusal(operation, subject, why))
+	return 1
+}
+
+// say writes a line that is no refusal for whoever runs git-relay, often someone
+// pushing or fetching. bd sync retries on some phrases, which only the refusal of a
+// ref that moved may carry.
 func say(format string, args ...any) {
 	fmt.Fprintln(os.Stderr, relay.WithoutRetryPhrases(fmt.Sprintf(format, args...)))
 }

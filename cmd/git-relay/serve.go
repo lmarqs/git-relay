@@ -61,8 +61,7 @@ func serve(ctx context.Context, s settings) int {
 	}
 	remote, err := remoteOf(ctx, repo, found)
 	if err != nil {
-		say("%s refused: %s: %v", operation, found, err)
-		return 1
+		return refuse(operation, found, err.Error())
 	}
 	// Before anything is shown or downloaded.
 	if refusal := relay.Admit(ctx, askPolicy(s), relay.RepoInput{
@@ -75,30 +74,22 @@ func serve(ctx context.Context, s settings) int {
 	}
 	if !onServer {
 		repo, err = add(ctx, s, found)
-		if errors.Is(err, errBeyondTheApp) {
-			say("%s refused: %s: %v", operation, found, err)
-			return 1
-		}
 		if err != nil {
-			say("%s refused: %s: %s", operation, found, refreshFailure(err))
-			return 1
+			return refuse(operation, found, refreshFailure(ctx, found, err))
 		}
 		found = fullName(repo)
 	}
 	lock, err := refresh(ctx, s, repo)
 	if err != nil {
-		say("%s refused: %s: %s", operation, found, refreshFailure(err))
-		return 1
+		return refuse(operation, found, refreshFailure(ctx, found, err))
 	}
 	// After the refresh, so that nothing slow stands between the check and git-shell.
 	if operation == "push" {
 		if err := linkHook(hooksDir(repo)); err != nil {
-			say("push refused: %s: cannot link the pre-receive hook: %v", found, err)
-			return 1
+			return refuse("push", found, fault(ctx, found, "cannot link the pre-receive hook", err))
 		}
 		if err := checkHook(hooksDir(repo)); err != nil {
-			say("push refused: %s: the server's pre-receive hook is not git-relay's: %v", found, err)
-			return 1
+			return refuse("push", found, fault(ctx, found, "the server's pre-receive hook is not git-relay's", err))
 		}
 	}
 	config, err := readRequestConfig(ctx, service, repo)
@@ -131,16 +122,14 @@ func serve(ctx context.Context, s settings) int {
 }
 
 // remoteOf is where repo is read from or, when it is nil, where name would be added
-// from. Its error is for a client that the policy has not admitted yet, so what
-// Git says of the server's files goes to the log.
+// from. Its error is worded for the client.
 func remoteOf(ctx context.Context, repo *gitrepo.Repo, name string) (relay.Remote, error) {
 	if repo == nil {
 		return gitrepo.RemoteOf(githubapp.Address(name))
 	}
 	remote, err := repo.Remote(ctx)
 	if err != nil && !errors.Is(err, gitrepo.ErrUnknownRemote) {
-		logBriefly("refusing, for the address of " + name + " cannot be read: " + err.Error())
-		return relay.Remote{}, errors.New("cannot read remote.github.url")
+		return relay.Remote{}, errors.New(fault(ctx, name, "cannot read remote.github.url", err))
 	}
 	return remote, err
 }
@@ -340,14 +329,17 @@ func mirror(ctx context.Context, s settings, repo *gitrepo.Repo, logIn gitrepo.L
 	return lock, skipped, nil
 }
 
-func refreshFailure(err error) string {
+// refreshFailure is what a client is told when name cannot be added or refreshed.
+func refreshFailure(ctx context.Context, name string, err error) string {
 	switch {
 	case errors.Is(err, relay.ErrUnreachable):
 		return "cannot reach the upstream; try again later"
 	case errors.Is(err, gitrepo.ErrLocked):
 		return "the repository is locked by another operation; try again later"
+	case errors.Is(err, errBeyondTheApp):
+		return errBeyondTheApp.Error()
 	}
-	return "cannot refresh from the upstream: " + err.Error()
+	return fault(ctx, name, "cannot refresh from the upstream", err)
 }
 
 // fullName is a repo's OWNER/REPO, as its directories spell it.

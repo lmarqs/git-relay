@@ -185,7 +185,8 @@ upstream's change and the server's.
   `sshd` must accept neither `GIT_ACTOR` nor `GIT_RELAY_CONFIG` from clients (`AcceptEnv`).
 - A link to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `relay.root`.
 - A [policy](interfaces/policy.md), which `git` can read. Who writes it decides what is pushed, so let only root.
-- A syslog daemon, to learn that the policy is missing: clients are not told where it should be.
+- A syslog daemon, to learn that the policy is missing, or why a refusal says to ask the server's owner: clients are not
+  told where the policy should be, nor that error of Git's or the file system's.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
   only, and the App's ID as `publisher.credentials.github.appId`. Without an App, `key.pem` must exist and be empty, and
   the ID is left out. The unit creates the default `publisher.state` and lets the daemon write only there: for another

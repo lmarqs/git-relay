@@ -33,8 +33,8 @@ Always:
   free of I/O; outside tests, only `cmd/` connects it to the other packages. `internal/relay/imports_test.go` enforces
   both of the latter.
 - Ship a behavior change with a test, and a bug fix with a test that failed before the fix.
-- Send text for clients through `say` or `relay.WithoutRetryPhrases`: `bd sync` retries on some phrases, which only the
-  refusal of a ref that moved may carry.
+- Write refusals with `relay.Refusal`, and other text for clients with `say` or `relay.WithoutRetryPhrases`: `bd sync`
+  retries on some phrases, which only the refusal of a ref that moved may carry.
 - Follow [docs/interfaces/](docs/README.md#interfaces) for everything users see: commands, output, settings, policy facts,
   check format and messages. For a new one, read
   [docs/standards/commands-and-messages.md](docs/standards/commands-and-messages.md).

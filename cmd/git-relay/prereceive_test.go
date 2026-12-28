@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -72,6 +74,28 @@ func TestLentObjects(t *testing.T) {
 		got, err := lentObjects("/srv/o/r.git", c.quarantine, c.publications)
 		if got != c.want || (err != nil) != (c.want == "") {
 			t.Errorf("%s: lentObjects = %q, %v; want %q", name, got, err, c.want)
+		}
+	}
+}
+
+func TestTheHookNamesARepositoryItCannotOpen(t *testing.T) {
+	for served, want := range map[string]string{
+		"o/r": "push refused: o/r: cannot open the repository; ask the server's owner\n",
+		"":    "push refused: cannot open the repository; ask the server's owner\n",
+	} {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		t.Setenv(servedRepo, served)
+		var logged []string
+		replaceLog(t, func(message string) { logged = append(logged, message) })
+
+		code, got := said(t, func() int { return preReceive(context.Background(), settings{}) })
+
+		if code != 1 || got != want {
+			t.Errorf("served as %q: preReceive = %d, wrote %q; want 1 and %q", served, code, got, want)
+		}
+		if len(logged) != 1 || !strings.Contains(logged[0], dir) {
+			t.Errorf("served as %q: logged %q, want one message that names %s", served, logged, dir)
 		}
 	}
 }
