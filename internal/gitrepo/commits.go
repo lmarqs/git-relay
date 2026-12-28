@@ -105,8 +105,8 @@ func (c commits) MergeTouches(ctx context.Context, m relay.Merge, paths []string
 	}
 	names = slices.DeleteFunc(names, func(name string) bool {
 		// The markers of a conflict may name the commit, so its two files differ.
-		if slices.Contains(merged.conflicts, name) {
-			return slices.Contains(upstream.conflicts, name)
+		if conflict := withoutCommit(name, m.New); slices.Contains(merged.conflicts, conflict) {
+			return slices.Contains(upstream.conflicts, conflict)
 		}
 		return !slices.Contains(differ, name)
 	})
@@ -154,7 +154,7 @@ func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (merge, error
 }
 
 // merge is what Git makes of merging one commit into another. tree holds the files
-// in conflict too, with or without conflict markers.
+// in conflict too, with or without conflict markers. conflicts is withoutCommit.
 type merge struct {
 	tree      string
 	conflicts []string
@@ -177,8 +177,16 @@ func (c commits) merge(ctx context.Context, into, commit string) (merged merge, 
 		return merge{}, false, err
 	}
 	fields := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
-	return merge{tree: fields[0], conflicts: fields[1:]}, true, nil
+	merged = merge{tree: fields[0]}
+	for _, name := range fields[1:] {
+		merged.conflicts = append(merged.conflicts, withoutCommit(name, commit))
+	}
+	return merged, true, nil
 }
+
+// withoutCommit makes the names of one conflict equal in two merges. Where one
+// side has a directory, Git moves the other's file aside, to <name>~<commit>.
+func withoutCommit(name, commit string) string { return strings.Replace(name, "~"+commit, "~", 1) }
 
 // changed names the files that differ between two trees.
 func (c commits) changed(ctx context.Context, from, to string) ([]string, error) {

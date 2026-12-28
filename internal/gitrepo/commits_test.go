@@ -693,6 +693,12 @@ func TestMergeTouches(t *testing.T) {
 			v.ref(t, develop, v.commit(t, map[string]string{".github/x.yml": "ours"}))
 			return v.commit(t, map[string]string{"f": "1"})
 		}, false},
+		"a branch of develop, which has a file where main has a directory": {func(t *testing.T, v vetting) string {
+			v.ref(t, main, v.commit(t, map[string]string{".github/actions/test/action.yml": "x"}))
+			v.checkout(t, v.base)
+			v.ref(t, develop, v.commit(t, map[string]string{".github/actions/test": "x"}))
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
 		"a merge of develop, whose edit the move takes along": {func(t *testing.T, v vetting) string {
 			before := workflowMoved(t, v)
 			dev := v.commit(t, map[string]string{"ci.yml": edited})
