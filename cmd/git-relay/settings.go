@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/lmarqs/git-relay/internal/checks"
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
 )
@@ -17,6 +20,16 @@ import (
 const (
 	configVariable = "GIT_RELAY_CONFIG"
 	defaultConfig  = "/etc/git-relay/config"
+
+	defaultCheckTimeout = 5 * time.Minute
+)
+
+var (
+	errUnknownSetting = errors.New("unknown setting")
+	errSetTwice       = errors.New("is set twice")
+
+	// The names that Rego reads as input.checks.NAME.
+	checkName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
 type settings struct {
@@ -26,6 +39,7 @@ type settings struct {
 	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
 	// makes that request fail.
 	fetchTimeout, pushTimeout time.Duration
+	checks                    []checks.Check
 }
 
 func defaultSettings() settings {
@@ -65,10 +79,16 @@ func loadSettings(ctx context.Context) (settings, error) {
 			return settings{}, fmt.Errorf("%s: %s: %w", file, entry.Key, err)
 		}
 	}
+	if err := s.completeChecks(); err != nil {
+		return settings{}, fmt.Errorf("%s: %w", file, err)
+	}
 	return s, nil
 }
 
 func (s *settings) set(key, value string) error {
+	if check, found := strings.CutPrefix(key, "check."); found {
+		return s.setCheck(check, value)
+	}
 	switch key {
 	case "relay.root":
 		return setPath(&s.root, value)
@@ -95,7 +115,62 @@ func (s *settings) set(key, value string) error {
 	case "publisher.pushtimeout":
 		return setLimit(&s.pushTimeout, value)
 	}
-	return errors.New("unknown setting")
+	return errUnknownSetting
+}
+
+// setCheck takes the key without its section: NAME.command or NAME.timeout.
+func (s *settings) setCheck(key, value string) error {
+	dot := strings.LastIndex(key, ".")
+	if dot < 0 {
+		return errUnknownSetting
+	}
+	name, field := key[:dot], key[dot+1:]
+	if !checkName.MatchString(name) {
+		return fmt.Errorf("the name %q does not match [a-z][a-z0-9_]*", name)
+	}
+	check := s.check(name)
+	switch field {
+	case "command":
+		return setCommand(&check.Command, value)
+	case "timeout":
+		if check.Timeout != 0 {
+			return errSetTwice
+		}
+		return setLimit(&check.Timeout, value)
+	}
+	return errUnknownSetting
+}
+
+// check returns the check of that name, added if it is new.
+func (s *settings) check(name string) *checks.Check {
+	at := slices.IndexFunc(s.checks, func(c checks.Check) bool { return c.Name == name })
+	if at < 0 {
+		at = len(s.checks)
+		s.checks = append(s.checks, checks.Check{Name: name})
+	}
+	return &s.checks[at]
+}
+
+func (s *settings) completeChecks() error {
+	for i := range s.checks {
+		check := &s.checks[i]
+		if check.Command == "" {
+			return fmt.Errorf("check.%s: has no command", check.Name)
+		}
+		check.Timeout = cmp.Or(check.Timeout, defaultCheckTimeout)
+	}
+	return nil
+}
+
+func setCommand(to *string, value string) error {
+	if *to != "" {
+		return errSetTwice
+	}
+	if strings.TrimSpace(value) == "" {
+		return errors.New("is empty")
+	}
+	*to = value
+	return nil
 }
 
 // setPath refuses a relative path: the programs that read the settings run in

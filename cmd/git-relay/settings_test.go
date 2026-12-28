@@ -4,9 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lmarqs/git-relay/internal/checks"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -34,12 +37,21 @@ func TestLoadSettings(t *testing.T) {
 	pushTimeout = 2m
 [publisher "credentials.github"]
 	appId = 123
+[check "licenses"]
+	timeout = 1m
+	command = /c/licenses --strict
+[check "gitleaks_2"]
+	command = /c/gitleaks
 `))
 	want := settings{
 		root: "/r", hooks: "/h", policy: "/p", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
 		socket: "/s.sock", state: "/state", appID: "123", protocols: "https:file", pushTimeout: 2 * time.Minute,
+		checks: []checks.Check{
+			{Name: "licenses", Command: "/c/licenses --strict", Timeout: time.Minute},
+			{Name: "gitleaks_2", Command: "/c/gitleaks", Timeout: 5 * time.Minute},
+		},
 	}
-	if got, err := loadSettings(context.Background()); err != nil || got != want {
+	if got, err := loadSettings(context.Background()); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("loadSettings = %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -48,7 +60,7 @@ func TestLoadSettingsKeepsTheDefaultsOfWhatIsNotSet(t *testing.T) {
 	want := defaultSettings()
 	want.root = "/r"
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troot = /r\n"))
-	if got, err := loadSettings(context.Background()); err != nil || got != want {
+	if got, err := loadSettings(context.Background()); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("loadSettings = %+v, %v; want %+v", got, err, want)
 	}
 }
@@ -62,6 +74,21 @@ func TestLoadSettingsRefuses(t *testing.T) {
 		{"[relay]\n\tgitShell =\n", "relay.gitshell: names no program"},
 		{"[relay]\n\tfetchTimeout = soon\n", "relay.fetchtimeout: "},
 		{"[publisher]\n\tpushTimeout = 0s\n", "publisher.pushtimeout: 0s is not a positive duration"},
+		{"[check \"Licenses\"]\n\tcommand = c\n", `check.Licenses.command: the name "Licenses" does not match [a-z][a-z0-9_]*`},
+		{"[check \"a-b\"]\n\tcommand = c\n", `check.a-b.command: the name "a-b" does not match`},
+		{"[check \"a.b\"]\n\tcommand = c\n", `check.a.b.command: the name "a.b" does not match`},
+		{"[check \"2a\"]\n\tcommand = c\n", `check.2a.command: the name "2a" does not match`},
+		{"[check \"\"]\n\tcommand = c\n", `check..command: the name "" does not match`},
+		{"[check]\n\tcommand = c\n", "check.command: unknown setting"},
+		{"[check \"a\"]\n\tcommands = c\n", "check.a.commands: unknown setting"},
+		{"[check \"a\"]\n\ttimeout = 1m\n", "check.a: has no command"},
+		{"[check \"a\"]\n\tcommand = \n", "check.a.command: is empty"},
+		{"[check \"a\"]\n\tcommand\n", "check.a.command: is empty"},
+		{"[check \"a\"]\n\tcommand = c\n[check \"a\"]\n\tcommand = c\n", "check.a.command: is set twice"},
+		{"[check \"a\"]\n\ttimeout = 1m\n\ttimeout = 2m\n", "check.a.timeout: is set twice"},
+		{"[check \"a\"]\n\tcommand = c\n\ttimeout = 0s\n", "check.a.timeout: 0s is not a positive duration"},
+		{"[check \"a\"]\n\tcommand = c\n\ttimeout = -1m\n", "check.a.timeout: -1m is not a positive duration"},
+		{"[check \"a\"]\n\tcommand = c\n\ttimeout = 5\n", "check.a.timeout: "},
 		{"[relay\n", "git config: "},
 		{"", "sets nothing"},
 		{"# nothing\n[relay]\n", "sets nothing"},

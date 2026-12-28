@@ -10,3 +10,7 @@
 	state = .data/state
 	# Lets a local repository, as file:///path/to/repo.git, stand in for GitHub.
 	protocols = https:file
+# A check looks at the commits of each push. This one needs gitleaks and jq, and the absolute path of the checkout.
+# [check "gitleaks"]
+#	command = /path/to/git-relay/examples/checks/gitleaks
+#	timeout = 5m

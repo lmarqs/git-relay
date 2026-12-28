@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+errors=$(mktemp)
+trap 'cat "$errors" >&2; rm "$errors"' EXIT
+gitleaks git --no-banner --no-color --log-level error --redact \
+  --ignore-gitleaks-allow --exit-code 0 \
+  --report-format json --report-path - \
+  --log-opts "--root --diff-merges=remerge $GIT_RELAY_REVISIONS" \
+  . 2>"$errors" |
+jq '{findings: [.[] | {id: .Fingerprint,
+  rule: .RuleID, path: .File, commit: .Commit,
+  message: .Description}]}'
+# gitleaks exits 0 when the git it runs fails.
+[ ! -s "$errors" ]
