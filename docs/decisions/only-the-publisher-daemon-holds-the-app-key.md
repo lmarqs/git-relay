@@ -49,8 +49,9 @@ GitHub's own rules, such as branch protection, allow:
 
 They can also keep it busy so that others' pushes and fetches are refused.
 
-The daemon looks for symbolic links just before it runs Git, but Git opens the files itself, so a link made after that
-check is followed. What the `git-relay` user can read may therefore be published by whoever runs code as `git`.
+The daemon looks for symbolic links once, before its first Git command, and Git follows a link made after that. The time
+until the push ends, the wait for a token from GitHub included, is open to such a link. What the `git-relay` user can
+read may therefore be published by whoever runs code as `git`.
 
 Its tokens ask only for Contents and Metadata, so GitHub refuses it changes to `.github/workflows`.
 
