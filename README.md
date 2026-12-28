@@ -114,6 +114,14 @@ Prepare everything with the new program before you replace the old one, as root 
    done) > git-relay-status.tmp && mv git-relay-status.tmp git-relay-status.txt
    ```
 
+   The old program showed a fetch only the Dolt refs you had opted in. The new one shows every ref below `refs/dolt/`
+   to whoever may read the repository, and no policy hides one. Before you upgrade, look at what each repository has
+   there on GitHub, with your own access to it:
+
+   ```sh
+   git ls-remote https://github.com/OWNER/REPO 'refs/dolt/*'
+   ```
+
 2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
    something: keep `root` if nothing else is left.
 
