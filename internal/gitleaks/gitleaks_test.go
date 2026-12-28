@@ -274,6 +274,17 @@ func TestScanOtherExitsFail(t *testing.T) {
 	}
 }
 
+// gitleaks exits 0, with an empty report, when the Git it runs fails.
+func TestScanFailsWhenGitleaksReportsAnErrorButExitsZero(t *testing.T) {
+	bin := fake(t, "echo 'fatal: unable to read blob' >&2; echo '[]'")
+
+	_, err := Scanner(bin, t.TempDir())(context.Background(), branchRange("new"))
+
+	if want := "fatal: unable to read blob\n"; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
 func TestScanKillsWhatAFailedScannerLeavesRunning(t *testing.T) {
 	pid := filepath.Join(t.TempDir(), "pid")
 	bin := fake(t, "sleep 60 >/dev/null 2>&1 &\necho $! > '"+pid+"'\nexit 1")
