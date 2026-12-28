@@ -99,6 +99,12 @@ The scan reads the diffs `git log` prints, which have no text for a binary file.
 
 A version of `git-relay` that reads no policy directory had its rules built in. A newer one has none, does not scan for
 secrets by itself, and refuses a configuration file that still has `hooks` or `gitleaks` in its `[relay]` section.
+
+In a repository without a GitHub address, where a `user-*` key could push anything Git allows, some pushes are now
+[refused whatever the policy says](docs/features/pushing.md#refused-whatever-the-policy-says). Push in parts, and keep
+other refs elsewhere. A tag or Dolt ref there that leads to no commit cannot be moved: delete it, then create it anew. A
+[configured check](#add-a-check) runs on those pushes too, and one that fails or does not finish refuses them.
+
 Prepare everything with the new program before you replace the old one, as root in an unpacked release:
 
 1. Save what the old program says of each repository. Its `allow` lines name the Dolt refs you opted in, and its
