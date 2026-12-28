@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/lmarqs/git-relay/internal/policy"
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -37,6 +38,24 @@ var logFault = func(message string) {
 	_ = writer.Err(message)
 }
 
+// logWait is how long a refusal waits for its line in the log.
+const logWait = time.Second
+
+// logBriefly is logFault, given up on after logWait: log/syslog sets no deadline,
+// and a log daemon that is stuck must not hold back an answer.
+func logBriefly(message string) {
+	write := logFault
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		write(message)
+	}()
+	select {
+	case <-written:
+	case <-time.After(logWait):
+	}
+}
+
 // askPolicy asks the owner's policy, which it loads when first asked. A process
 // serves one request, so an edit applies from the next one.
 func askPolicy(s settings) relay.Ask {
@@ -51,7 +70,7 @@ func askPolicy(s settings) relay.Ask {
 func loadPolicy(s settings) relay.Ask {
 	loaded, err := policy.Load(s.policy, checkNames(s))
 	if missing := missingPolicy(s.policy, loaded, err); missing != "" {
-		logFault("refusing everything, for there is no policy: " + missing)
+		logBriefly("refusing everything, for there is no policy: " + missing)
 		return func(context.Context, string, map[string]any) ([]string, error) { return []string{noPolicy}, nil }
 	}
 	if err != nil {

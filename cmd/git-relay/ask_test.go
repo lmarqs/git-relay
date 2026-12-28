@@ -14,7 +14,16 @@ import (
 	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
+// replaceLog keeps a test from writing to the machine's syslog.
+func replaceLog(t *testing.T, write func(message string)) {
+	t.Helper()
+	written := logFault
+	t.Cleanup(func() { logFault = written })
+	logFault = write
+}
+
 func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
+	replaceLog(t, func(string) {})
 	dir := filepath.Join(t.TempDir(), "policy")
 	ask := askPolicy(settings{policy: dir})
 	input := map[string]any{"repo": "o/r", "actor": "intruder", "operation": "fetch"}
@@ -39,8 +48,6 @@ func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
 
 // What the log says of a policy that is not there, which the client is not told.
 func TestWithoutAPolicyEveryQuestionIsRefused(t *testing.T) {
-	written := logFault
-	defer func() { logFault = written }()
 	for name, c := range map[string]struct {
 		spoil  func(t *testing.T, dir string)
 		logged func(dir string) string
@@ -67,7 +74,7 @@ func TestWithoutAPolicyEveryQuestionIsRefused(t *testing.T) {
 			dir := copyOfExample(t)
 			c.spoil(t, dir)
 			var logged []string
-			logFault = func(message string) { logged = append(logged, message) }
+			replaceLog(t, func(message string) { logged = append(logged, message) })
 			ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
 
 			for _, folder := range []string{"repos", "branches"} {
@@ -85,11 +92,32 @@ func TestWithoutAPolicyEveryQuestionIsRefused(t *testing.T) {
 	}
 }
 
+// A log daemon that is stuck must not hold back the refusal.
+func TestALogThatNeverReturnsChangesNoAnswer(t *testing.T) {
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	replaceLog(t, func(string) { <-stuck })
+	ask := askPolicy(settings{policy: filepath.Join(t.TempDir(), "policy")})
+	answered := make(chan []string, 1)
+
+	go func() {
+		got, _ := ask(context.Background(), "repos", nil)
+		answered <- got
+	}()
+
+	select {
+	case got := <-answered:
+		if !slices.Equal(got, []string{noPolicy}) {
+			t.Errorf("answered %q", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no answer while the log is stuck")
+	}
+}
+
 // A policy that is there but broken says why, and is not taken for none.
 func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
-	written := logFault
-	defer func() { logFault = written }()
-	logFault = func(message string) { t.Errorf("logged %q", message) }
+	replaceLog(t, func(message string) { t.Errorf("logged %q", message) })
 	for name, spoil := range map[string]func(t *testing.T, dir string){
 		"a syntax error": func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "branches", "broken.rego"), "package relay.branches\n\ndeny contains")

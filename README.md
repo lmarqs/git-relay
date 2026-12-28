@@ -70,13 +70,15 @@ user, the group and the files it expects. [What a server needs](docs/architectur
 ## Install a policy
 
 The policy is the directory that `relay.policy` names, `/etc/git-relay/policy` unless you set it. To start from the
-example, run this as root in a checkout or an unpacked release, then edit the copy:
+example, run this as root in an unpacked release, into a folder that holds no policy yet, then edit the copy:
 
 ```sh
-mkdir -p /etc/git-relay
-cp -r examples/policy /etc/git-relay/policy
-git-relay policy test
+mkdir -p /etc/git-relay/policy
+cp -r examples/policy/. /etc/git-relay/policy
+./git-relay policy test /etc/git-relay/policy
 ```
+
+The copy replaces files of the same name. In a checkout, `mise run build` writes the program to `dist/git-relay`.
 
 A server without a policy tells its clients only that no policy allows the request, and writes to syslog, tagged
 `git-relay`, which directory is missing.
@@ -84,11 +86,7 @@ A server without a policy tells its clients only that no policy allows the reque
 ## Upgrade
 
 A version of `git-relay` that reads no policy directory had its rules built in. Before you replace it, install a
-policy, or every fetch and push is refused. Check the policy with the new program:
-
-```sh
-./git-relay policy test /etc/git-relay/policy
-```
+policy, or every fetch and push is refused. Check the policy with the new program, as above: the installed one cannot.
 
 ## Operate
 
