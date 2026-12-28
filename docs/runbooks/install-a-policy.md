@@ -1,0 +1,27 @@
+---
+description: Installs a first policy from the example, and says who may read and write it.
+audience: Whoever sets up a git-relay server, or finds that one refuses every fetch and push
+---
+# Install a policy
+
+Until a server has a [policy](../interfaces/policy.md), it refuses every fetch and push.
+
+The policy is the directory that [`relay.policy`](../interfaces/configuration.md) names, `/etc/git-relay/policy` unless you set it. To start from the
+example, run this as root in an unpacked release, into a folder that holds no policy yet, then edit the copy:
+
+```sh
+mkdir -p /etc/git-relay/policy
+cp -r examples/policy/. /etc/git-relay/policy
+./git-relay policy test /etc/git-relay/policy
+```
+
+The copy replaces files of the same name. In a checkout, `mise run build` writes the program to `dist/git-relay`.
+
+On a repository that mirrors GitHub, the example lets `worker-*` and `user-*` keys push new commits to branches below
+`agents/` and to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`, among other things.
+No branch belongs to one key: any of them may fast-forward a branch another pushed. The files state each rule.
+
+The `git` user must be able to read the directory. Let only root write it: whoever writes it decides what is pushed.
+
+A server without a policy tells its clients only that no policy allows the request, and one whose policy is broken or
+cannot be read says only that. Both write to syslog, tagged `git-relay`, what is missing or wrong.

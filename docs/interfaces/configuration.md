@@ -34,6 +34,9 @@ of Git's own config:
 A check's NAME has lower-case letters, digits and `_`, and starts with a letter, so that a policy can read
 `input.checks.NAME`. Paths are absolute, except where the table allows a name.
 
+Every process must read the same file. To use another one, set `GIT_RELAY_CONFIG` for `sshd` (`SetEnv`), for the
+publisher's unit (`Environment=`) and in the shell you run the commands from.
+
 A missing file, a file that sets nothing, an unknown setting and a value that does not parse each stop every command. A
 misspelled setting that was ignored would leave a server running on a default its owner believes changed.
 

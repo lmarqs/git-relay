@@ -29,6 +29,16 @@ so, and names no output format.
 - [Pushing](features/pushing.md)
 - [Fetching](features/fetching.md)
 
+## Runbooks
+
+The steps of one job on a server, for whoever is doing it. A good page is named after the job, says what goes wrong
+without it, and links to the pages that explain.
+
+- [Install a policy](runbooks/install-a-policy.md)
+- [Add a repository](runbooks/add-a-repository.md)
+- [Add a check](runbooks/add-a-check.md)
+- [Upgrade from 0.6 or older](runbooks/upgrade-from-0.6.md)
+
 ## Standards
 
 How to write something new that users will see, so that it fits what is there.
@@ -50,5 +60,6 @@ Why git-relay is built as it is, where another way was possible and changing cou
 ## One subject, several pages
 
 Take the secret scan. That a check which fails refuses the push is a feature, in [Pushing](features/pushing.md). The
-JSON it prints is an interface, in [Checks](interfaces/checks.md). How the refusal is worded is a standard. Which
-secrets are let through is none of these: it is a rule in the owner's own policy, outside this repository.
+JSON it prints is an interface, in [Checks](interfaces/checks.md). How the refusal is worded is a standard. How to
+switch the scan on is a runbook, [Add a check](runbooks/add-a-check.md). Which secrets are let through is none of these:
+it is a rule in the owner's own policy, outside this repository.
