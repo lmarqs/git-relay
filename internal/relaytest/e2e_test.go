@@ -2397,3 +2397,40 @@ func TestPushOfConflictingNamesWithoutUpstreamTakesNone(t *testing.T) {
 		}
 	}
 }
+
+func TestCloneChecksOutADefaultBranchBelowThePrefix(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, "relay.branchPrefix=bots/")
+	relaytest.Git(t, s.upstream, "branch", "-m", "main", "bots/trunk")
+	relaytest.Git(t, s.upstream, "symbolic-ref", "HEAD", "refs/heads/bots/trunk")
+
+	c := s.clone("worker-1")
+
+	if got := c.git("symbolic-ref", "--short", "HEAD"); got != "trunk" {
+		t.Errorf("the clone is on %q, want trunk", got)
+	}
+	if got, want := c.git("rev-parse", "HEAD"), objectAt(t, s.upstream, "refs/heads/bots/trunk"); got != want {
+		t.Errorf("the clone is at %q, want %q", got, want)
+	}
+	s.writePolicy("branches/probe.rego",
+		"package relay.branches\n\ndeny contains input.default_branch if input.name == \"probe\"\n")
+	c.refused("push refused: probe: bots/trunk", "push", "origin", "HEAD:refs/heads/probe")
+}
+
+// The upstream's own branch of the short name is the one shown under it.
+func TestCloneWithAHiddenDefaultBranchChecksOutTheUpstreamsOwn(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, "relay.branchPrefix=bots/")
+	relaytest.Git(t, s.upstream, "branch", "bots/main", "main")
+	relaytest.Git(t, s.upstream, "symbolic-ref", "HEAD", "refs/heads/bots/main")
+	s.upstreamCommit("the upstream's own main")
+
+	c := s.clone("worker-1")
+
+	if got, want := c.git("rev-parse", "HEAD"), objectAt(t, s.upstream, "refs/heads/main"); got != want {
+		t.Errorf("the clone is at %q, want %q", got, want)
+	}
+	if got := relaytest.Git(t, s.repo, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
+		t.Errorf("the relay's HEAD = %q, want it as it was, refs/heads/main", got)
+	}
+}

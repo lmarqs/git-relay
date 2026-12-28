@@ -43,6 +43,30 @@ func TestViewOf(t *testing.T) {
 			in:   Snapshot{Upstream: "https://github.com/o/r", Head: "trunk"},
 			want: View{Head: "trunk"},
 		},
+		{
+			name: "heads a default branch below the prefix by the name it is shown under",
+			in: Snapshot{
+				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
+				Agents: map[string]string{"trunk": "t"},
+			},
+			want: View{Refs: map[string]string{"refs/heads/trunk": "t"}, Head: "trunk"},
+		},
+		{
+			name: "keeps a head that the upstream's own branch hides",
+			in: Snapshot{
+				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
+				Heads: map[string]string{"trunk": "own"}, Agents: map[string]string{"trunk": "t"},
+			},
+			want: View{Refs: map[string]string{"refs/heads/trunk": "own"}, Head: "bots/trunk"},
+		},
+		{
+			name: "keeps a head that is left out for its name",
+			in: Snapshot{
+				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
+				Heads: map[string]string{"trunk/a": "own"}, Agents: map[string]string{"trunk": "t"},
+			},
+			want: View{Refs: map[string]string{"refs/heads/trunk/a": "own"}, Head: "bots/trunk", Skipped: []string{"trunk"}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

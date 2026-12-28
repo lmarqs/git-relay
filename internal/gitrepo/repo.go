@@ -234,8 +234,8 @@ func (r *Repo) install(ctx context.Context, v relay.View) error {
 	if err := r.makeRefs(ctx, current, v.Refs); err != nil {
 		return err
 	}
-	// The view may lack the upstream's default branch, as when it shows agents/fix
-	// as fix: HEAD then stays, rather than name a branch that is not there.
+	// The view may lack the upstream's default branch, as when the upstream's own
+	// fix hides agents/fix: HEAD then stays, rather than name a branch not there.
 	if _, shown := v.Refs[branchPrefix+v.Head]; !shown {
 		return nil
 	}

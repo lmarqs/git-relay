@@ -26,6 +26,9 @@ func ViewOf(s Snapshot) View {
 			continue
 		}
 		v.Refs[branchPrefix+name] = object
+		if s.BranchPrefix+name == s.Head {
+			v.Head = name
+		}
 	}
 	slices.Sort(v.Skipped)
 	for name, object := range s.Tags {

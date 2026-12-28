@@ -179,22 +179,29 @@ func TestInstallPointsHeadOnlyAtABranchOfTheView(t *testing.T) {
 	}
 }
 
-// The view shows agents/fix as fix, so a HEAD that followed the upstream would
-// leave clones with nothing to check out.
-func TestRefreshKeepsHeadWhenTheUpstreamsDefaultIsAWorkersBranch(t *testing.T) {
+// The view shows agents/fix as fix, so HEAD has to name it so, and has nothing to
+// name while the upstream's own fix hides it.
+func TestRefreshPointsHeadAtAWorkersBranchByTheNameItIsShownUnder(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
-	u.push(t, main+":refs/heads/master", main+":refs/heads/agents/fix")
+	u.push(t, main+":refs/heads/master", main+":refs/heads/agents/fix", main+":refs/heads/fix")
 
-	for _, upstreamHead := range []string{"refs/heads/master", "refs/heads/agents/fix"} {
-		relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", upstreamHead)
+	for _, step := range []struct{ upstreamHead, deleted, want string }{
+		{"refs/heads/master", "", "refs/heads/master"},
+		{"refs/heads/agents/fix", "", "refs/heads/master"},
+		{"refs/heads/agents/fix", "refs/heads/fix", "refs/heads/fix"},
+	} {
+		if step.deleted != "" {
+			relaytest.Git(t, u.dir, "update-ref", "-d", step.deleted)
+		}
+		relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", step.upstreamHead)
 		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
 			t.Fatal(err)
 		}
-		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != "refs/heads/master" {
-			t.Errorf("upstream HEAD %s: HEAD = %q, want refs/heads/master", upstreamHead, head)
+		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != step.want {
+			t.Errorf("upstream %+v: HEAD = %q, want %q", step, head, step.want)
 		}
 	}
 }
