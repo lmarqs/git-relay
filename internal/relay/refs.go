@@ -79,19 +79,12 @@ func defaultCommit(s Snapshot) string {
 	if s.Upstream == "" {
 		return s.LocalHead
 	}
-	head := defaultBranch(s)
-	if commit, own := s.Heads[head]; own {
-		return commit
-	}
-	if agent, below := strings.CutPrefix(head, s.BranchPrefix); below && s.BranchPrefix != "" {
-		return s.Agents[agent]
-	}
-	return ""
+	return s.Branches[defaultBranch(s)]
 }
 
 // MergeOf is the merge of u into the default branch, the upstream's or without
 // one the repository's, if it exists.
-func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
+func MergeOf(s Snapshot, prefix BranchPrefix, u Update) (m Merge, ok bool) {
 	into := defaultCommit(s)
 	if into == "" {
 		return Merge{}, false
@@ -101,9 +94,10 @@ func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
 		return Merge{New: u.New, Into: into, Upstream: []string{into}}, true
 	}
 	m = Merge{New: u.New, Into: into, Upstream: []string{into}}
-	// Not the agents' other branches: one pushed before the upstream moved a file would
-	// pass on what it carries.
-	for _, object := range s.Heads {
+	// Not the other branches pushed here: one pushed before the upstream moved a file
+	// would pass on what it carries.
+	own, _ := prefix.split(s.Branches)
+	for _, object := range own {
 		m.Upstream = append(m.Upstream, object)
 	}
 	slices.Sort(m.Upstream)

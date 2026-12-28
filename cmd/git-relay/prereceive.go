@@ -34,7 +34,6 @@ func preReceive(ctx context.Context, s settings) int {
 	if err != nil {
 		return refuse("push", name, fault(ctx, name, "cannot read what is pushed", err))
 	}
-	repo.SetBranchPrefix(s.branchPrefix)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return refuse("push", name, fault(ctx, name, "cannot read the repository", err))
@@ -46,7 +45,8 @@ func preReceive(ctx context.Context, s settings) int {
 	if err != nil {
 		return refuse("push", name, err.Error())
 	}
-	refusal := relay.AcceptPush(ctx, name, remote, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
+	actor := os.Getenv("GIT_ACTOR")
+	refusal := relay.AcceptPush(ctx, name, remote, actor, snapshot, s.branchPrefix, updates, relay.PushDeps{
 		Commits:    repo.Commits(),
 		Ask:        askPolicy(s),
 		RunChecks:  runChecks(s, repo.Path()),

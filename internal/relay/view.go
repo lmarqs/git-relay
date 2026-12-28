@@ -12,24 +12,25 @@ const (
 )
 
 // ViewOf maps the upstream's refs to the ones clients see.
-func ViewOf(s Snapshot) View {
+func ViewOf(s Snapshot, prefix BranchPrefix) View {
 	v := View{Refs: map[string]string{}}
-	for name, object := range s.Heads {
+	own, pushed := prefix.split(s.Branches)
+	for name, object := range own {
 		v.Refs[branchPrefix+name] = object
 		if name == s.Head {
 			v.Head = name
 		}
 	}
-	for name, object := range s.Agents {
-		if _, shadowed := s.Heads[name]; shadowed {
+	for name, object := range pushed {
+		if _, shadowed := own[name]; shadowed {
 			continue
 		}
-		if conflictsWithAny(name, s.Heads) {
+		if conflictsWithAny(name, own) {
 			v.Skipped = append(v.Skipped, name)
 			continue
 		}
 		v.Refs[branchPrefix+name] = object
-		if s.BranchPrefix+name == s.Head {
+		if prefix.upstream(name, s.Branches) == s.Head {
 			v.Head = name
 		}
 	}

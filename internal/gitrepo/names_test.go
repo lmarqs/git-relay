@@ -64,7 +64,7 @@ func TestRefreshKeepsNamesThatHoldUnicodeSpaces(t *testing.T) {
 
 func refreshInto(t *testing.T, r *Repo, want map[string]string) {
 	t.Helper()
-	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 		t.Fatal(err)
 	}
 	if got := managedRefs(t, r); !maps.Equal(got, want) {
@@ -112,7 +112,7 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				refusal := relay.AcceptPush(context.Background(), "o/r", relay.Remote{}, "worker-1", s, []relay.Update{c.update}, relay.PushDeps{
+				refusal := relay.AcceptPush(context.Background(), "o/r", relay.Remote{}, "worker-1", s, "agents/", []relay.Update{c.update}, relay.PushDeps{
 					Commits: v.repo.Commits(),
 					Ask: func(_ context.Context, _ string, input any) ([]string, error) {
 						in := input.(relay.RefInput)

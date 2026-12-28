@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,13 +69,11 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 	}
 
 	want := relay.Snapshot{
-		Upstream:     u.dir,
-		Head:         "master",
-		BranchPrefix: "agents/",
-		Heads:        map[string]string{"master": main},
-		Agents:       map[string]string{"fix": main},
-		Tags:         map[string]string{"v1": tag},
-		Dolt:         map[string]string{"data": main},
+		Upstream: u.dir,
+		Head:     "master",
+		Branches: map[string]string{"master": main, "agents/fix": main},
+		Tags:     map[string]string{"v1": tag},
+		Dolt:     map[string]string{"data": main},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Snapshot = %+v, want %+v", got, want)
@@ -89,36 +86,21 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 	}
 }
 
-func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
+func TestFetchKeepsTheNamesThatBranchesHaveUpstream(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
-	all := []string{"agents/fix", "bot-", "bot--y", "bot-.topic", "bots/x", "main"}
-	for _, name := range all {
+	want := map[string]string{}
+	for _, name := range []string{"agents/fix", "bot-", "bot--y", "bot-.topic", "bots/x", "main"} {
 		u.push(t, main+":refs/heads/"+name)
+		want[name] = main
 	}
 
-	for prefix, agents := range map[string]map[string]string{
-		"agents/": {"fix": "agents/fix"},
-		"bots/":   {"x": "bots/x"},
-		// "bot-" itself would be left with no name, "bot-.topic" with one Git refuses.
-		"bot-": {"-y": "bot--y"},
-		"":     {},
-	} {
-		r.SetBranchPrefix(prefix)
+	s := fetch(t, r)
 
-		s := fetch(t, r)
-
-		heads := slices.DeleteFunc(slices.Clone(all), func(name string) bool {
-			return slices.Contains(slices.Collect(maps.Values(agents)), name)
-		})
-		if got := slices.Sorted(maps.Keys(s.Heads)); s.BranchPrefix != prefix || !slices.Equal(got, heads) {
-			t.Errorf("under %q: Heads = %q, want %q", prefix, got, heads)
-		}
-		if got, want := slices.Sorted(maps.Keys(s.Agents)), slices.Sorted(maps.Keys(agents)); !slices.Equal(got, want) {
-			t.Errorf("under %q: Agents = %q, want %q", prefix, got, want)
-		}
+	if !maps.Equal(s.Branches, want) {
+		t.Errorf("Branches = %v, want %v", s.Branches, want)
 	}
 }
 
@@ -146,7 +128,7 @@ func TestFetchWithoutUpstream(t *testing.T) {
 	if s.Upstream != "" || s.Head != "main" || s.Dolt != nil {
 		t.Errorf("Fetch = %+v", s)
 	}
-	if count := len(s.Heads) + len(s.Agents) + len(s.Tags) + len(s.Dolt); count != 0 {
+	if count := len(s.Branches) + len(s.Tags) + len(s.Dolt); count != 0 {
 		t.Errorf("Fetch = %+v, want no refs", s)
 	}
 }
@@ -158,7 +140,7 @@ func TestFetchEmptyUpstream(t *testing.T) {
 
 	s := fetch(t, r)
 
-	if count := len(s.Heads) + len(s.Agents) + len(s.Tags) + len(s.Dolt); count != 0 {
+	if count := len(s.Branches) + len(s.Tags) + len(s.Dolt); count != 0 {
 		t.Errorf("Fetch = %+v, want no refs", s)
 	}
 	if s.Head != "main" {
@@ -172,7 +154,7 @@ func TestFetchFailureChangesNothing(t *testing.T) {
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
 	u.push(t, main+":refs/heads/main")
-	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 		t.Fatal(err)
 	}
 	refs, head := refsIn(t, r.Path()), relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD")
@@ -198,14 +180,14 @@ func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
 	u.push(t, main+":refs/heads/main", main+":refs/heads/dev")
-	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 		t.Fatal(err)
 	}
 	refs := managedRefs(t, r)
 	u.push(t, ":refs/heads/dev")
 	fakeGit(t, r, on("fetch", "exit 128"))
 
-	_, err := relay.Refresh(context.Background(), r.Mirror(anonymous))
+	_, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/")
 
 	if !errors.Is(err, relay.ErrUnreachable) {
 		t.Errorf("error = %v, want ErrUnreachable", err)
@@ -237,8 +219,8 @@ func wantHead(t *testing.T, r *Repo, branch, object string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Heads[branch]; got != object {
-		t.Errorf("Heads[%q] = %q, want %q", branch, got, object)
+	if got := s.Branches[branch]; got != object {
+		t.Errorf("Branches[%q] = %q, want %q", branch, got, object)
 	}
 }
 

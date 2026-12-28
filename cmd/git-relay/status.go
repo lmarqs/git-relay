@@ -28,7 +28,6 @@ func repoStatus(ctx context.Context, s settings, operands []string) int {
 }
 
 func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
-	repo.SetBranchPrefix(s.branchPrefix)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err
@@ -57,7 +56,7 @@ func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
 	if err != nil {
 		return err
 	}
-	same, err := repo.Compare(ctx, relay.ViewOf(snapshot))
+	same, err := repo.Compare(ctx, relay.ViewOf(snapshot, s.branchPrefix))
 	if err != nil {
 		return err
 	}

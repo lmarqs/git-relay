@@ -33,15 +33,16 @@ type Mirror interface {
 	Install(ctx context.Context, v View) error
 }
 
-// Refresh makes the repo show what the upstream has. skipped names the worker
-// branches left out because Git cannot store them beside an upstream branch.
-func Refresh(ctx context.Context, m Mirror) (skipped []string, err error) {
+// Refresh makes the repo show what the upstream has. skipped names the branches
+// below prefix, without it, that are left out because Git cannot store them beside
+// one of the upstream's own.
+func Refresh(ctx context.Context, m Mirror, prefix BranchPrefix) (skipped []string, err error) {
 	s, err := m.Fetch(ctx)
 	// Without an upstream the view is empty, and installing it would delete the repo's refs.
 	if err != nil || s.Upstream == "" {
 		return nil, err
 	}
-	v := ViewOf(s)
+	v := ViewOf(s, prefix)
 	if err := m.Install(ctx, v); err != nil {
 		return nil, err
 	}

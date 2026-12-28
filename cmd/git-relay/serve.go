@@ -320,8 +320,7 @@ func mirror(ctx context.Context, s settings, repo *gitrepo.Repo, logIn gitrepo.L
 		return nil, nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
-	repo.SetBranchPrefix(s.branchPrefix)
-	skipped, err := relay.Refresh(ctx, repo.Mirror(logIn))
+	skipped, err := relay.Refresh(ctx, repo.Mirror(logIn), s.branchPrefix)
 	if err := errors.Join(err, lock.Unlock()); err != nil {
 		lock.Close()
 		return nil, nil, err
