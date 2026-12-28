@@ -23,6 +23,7 @@ func TestLoadSettings(t *testing.T) {
 [relay]
 	root = /r/
 	hooks = /h
+	policy = /p
 	gitleaks = scanner
 	gitShell = /bin/shell
 	fetchTimeout = 90s
@@ -35,7 +36,7 @@ func TestLoadSettings(t *testing.T) {
 	appId = 123
 `))
 	want := settings{
-		root: "/r", hooks: "/h", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
+		root: "/r", hooks: "/h", policy: "/p", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
 		socket: "/s.sock", state: "/state", appID: "123", protocols: "https:file", pushTimeout: 2 * time.Minute,
 	}
 	if got, err := loadSettings(context.Background()); err != nil || got != want {

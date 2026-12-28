@@ -48,6 +48,28 @@ type Merge struct {
 	Upstream  []string
 }
 
+// Commit is one commit of a push. Parents counts them.
+type Commit struct {
+	ID, Author, Message string
+	Parents             int
+}
+
+// File is a path that a push changes, with its size after the change, 0 when it is
+// gone. Commit is "" for a change that only merging the branch would make.
+type File struct {
+	Path, Commit string
+	Size         int64
+}
+
+// Finding is one result of a check.
+type Finding struct {
+	ID      string `json:"id"`
+	Rule    string `json:"rule"`
+	Path    string `json:"path"`
+	Commit  string `json:"commit"`
+	Message string `json:"message"`
+}
+
 type Decision struct {
 	Refusal string
 	Vet     bool

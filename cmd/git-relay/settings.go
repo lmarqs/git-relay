@@ -20,8 +20,8 @@ const (
 )
 
 type settings struct {
-	root, hooks, gitleaks, gitShell string
-	socket, state, appID, protocols string
+	root, hooks, policy, gitleaks, gitShell string
+	socket, state, appID, protocols         string
 	// 0 leaves the limit to what is timed. A push holds its repository's lock: one
 	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
 	// makes that request fail.
@@ -32,6 +32,7 @@ func defaultSettings() settings {
 	return settings{
 		root:     "/srv/git",
 		hooks:    "/usr/local/lib/git-relay/hooks",
+		policy:   "/etc/git-relay/policy",
 		gitleaks: "/usr/local/bin/gitleaks",
 		gitShell: "git-shell",
 		socket:   publisher.DefaultSocket,
@@ -73,6 +74,8 @@ func (s *settings) set(key, value string) error {
 		return setPath(&s.root, value)
 	case "relay.hooks":
 		return setPath(&s.hooks, value)
+	case "relay.policy":
+		return setPath(&s.policy, value)
 	case "relay.gitleaks":
 		return setProgram(&s.gitleaks, value)
 	case "relay.gitshell":
