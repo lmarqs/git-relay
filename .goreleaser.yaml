@@ -16,6 +16,7 @@ archives:
       - README.md
       - docs/architecture.md
       - docs/decisions/*.md
+      - examples/checks/*
       - examples/policy/*/*.rego
       - systemd/git-relay-publisher.service
 
