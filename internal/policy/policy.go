@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,9 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/util"
 )
+
+// ErrNoRules is the error of a directory in which no policy has been written.
+var ErrNoRules = errors.New("holds no " + extension + " file")
 
 // Policy is a policy directory, ready to be asked.
 type Policy struct {
@@ -32,7 +36,7 @@ func Load(dir string, checks []string) (*Policy, error) {
 		return nil, err
 	}
 	if !slices.ContainsFunc(slices.Collect(maps.Values(folders)), func(m modules) bool { return len(m) > 0 }) {
-		return nil, fmt.Errorf("%s: holds no %s file", dir, extension)
+		return nil, fmt.Errorf("%s: %w", dir, ErrNoRules)
 	}
 	p := &Policy{folders: map[string]question{}}
 	for _, folder := range decisions {
@@ -91,6 +95,12 @@ func capabilities() *ast.Capabilities {
 	c.Builtins = slices.DeleteFunc(c.Builtins, func(b *ast.Builtin) bool { return b.Nondeterministic })
 	c.AllowNet = []string{}
 	return c
+}
+
+// Decides reports whether the policy has the folder.
+func (p *Policy) Decides(folder string) bool {
+	_, exists := p.folders[folder]
+	return exists
 }
 
 // Ask returns the sorted reasons to refuse; none lets the request go on. input must

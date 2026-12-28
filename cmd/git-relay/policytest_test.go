@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const starter = "../../policy"
+const examplePolicy = "../../examples/policy"
 
 // runPolicyTest returns the exit code and all that was written.
 func runPolicyTest(t *testing.T, operands ...string) (int, string) {
@@ -29,10 +29,10 @@ func runPolicyTest(t *testing.T, operands ...string) (int, string) {
 	return code, string(text)
 }
 
-func copyOfStarter(t *testing.T) string {
+func copyOfExample(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(starter)); err != nil {
+	if err := os.CopyFS(dir, os.DirFS(examplePolicy)); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -40,8 +40,8 @@ func copyOfStarter(t *testing.T) string {
 
 func TestPolicyTest(t *testing.T) {
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troot = /r\n"))
-	if code, out := runPolicyTest(t, starter); code != 0 || !strings.Contains(out, "PASS: ") {
-		t.Errorf("exit %d, wrote %q; want the starter to pass", code, out)
+	if code, out := runPolicyTest(t, examplePolicy); code != 0 || !strings.Contains(out, "PASS: ") {
+		t.Errorf("exit %d, wrote %q; want the example policy to pass", code, out)
 	}
 	for rule, failing := range map[string]string{
 		"branches/actions.rego":         "test_delete_is_refused",
@@ -52,7 +52,7 @@ func TestPolicyTest(t *testing.T) {
 		"dolt/actions.rego":             "test_delete_is_refused",
 		"dolt/file_size.rego":           "test_a_file_over_100_mib_is_refused",
 	} {
-		dir := copyOfStarter(t)
+		dir := copyOfExample(t)
 		if err := os.Remove(filepath.Join(dir, rule)); err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestPolicyTest(t *testing.T) {
 }
 
 func TestPolicyTestTestsTheInstalledOne(t *testing.T) {
-	dir := copyOfStarter(t)
+	dir := copyOfExample(t)
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\tpolicy = "+dir+"\n"))
 	if code, out := runPolicyTest(t); code != 0 || !strings.Contains(out, "PASS: ") {
 		t.Errorf("exit %d, wrote %q; want a pass", code, out)
@@ -79,14 +79,14 @@ func TestPolicyTestTestsTheInstalledOne(t *testing.T) {
 func TestPolicyTestNeedsNoConfigurationForADirectory(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "config")
 	t.Setenv(configVariable, missing)
-	if code, out := runPolicyTest(t, starter); code != 0 || !strings.Contains(out, missing) {
+	if code, out := runPolicyTest(t, examplePolicy); code != 0 || !strings.Contains(out, missing) {
 		t.Errorf("exit %d, wrote %q; want a pass that names the missing configuration", code, out)
 	}
 	if code, out := runPolicyTest(t); code != 1 || !strings.Contains(out, missing) {
 		t.Errorf("without a directory: exit %d, wrote %q; want exit 1", code, out)
 	}
 	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troots = /r\n"))
-	if code, out := runPolicyTest(t, starter); code != 1 || !strings.Contains(out, "unknown setting") {
+	if code, out := runPolicyTest(t, examplePolicy); code != 1 || !strings.Contains(out, "unknown setting") {
 		t.Errorf("with a wrong configuration: exit %d, wrote %q; want exit 1", code, out)
 	}
 }

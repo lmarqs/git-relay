@@ -19,11 +19,11 @@ func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
 	ask := askPolicy(settings{policy: dir})
 	input := map[string]any{"repo": "o/r", "actor": "intruder", "operation": "fetch"}
 	// Written after askPolicy, so loading then would have failed.
-	if err := os.CopyFS(dir, os.DirFS(starter)); err != nil {
+	if err := os.CopyFS(dir, os.DirFS(examplePolicy)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ask(context.Background(), "repos", input); err != nil || len(got) != 1 {
-		t.Fatalf("ask = %q, %v; want the starter's reason", got, err)
+		t.Fatalf("ask = %q, %v; want the example's reason", got, err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
@@ -31,8 +31,102 @@ func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
 	if got, err := ask(context.Background(), "repos", input); err != nil || len(got) != 1 {
 		t.Errorf("asked again: %q, %v; want the policy as it was loaded", got, err)
 	}
-	if _, err := askPolicy(settings{policy: dir})(context.Background(), "repos", input); err == nil {
-		t.Error("a missing policy answers")
+	got, err := askPolicy(settings{policy: dir})(context.Background(), "repos", input)
+	if err != nil || !slices.Equal(got, []string{noPolicy}) {
+		t.Errorf("a missing policy answers %q, %v", got, err)
+	}
+}
+
+// What the log says of a policy that is not there, which the client is not told.
+func TestWithoutAPolicyEveryQuestionIsRefused(t *testing.T) {
+	written := logFault
+	defer func() { logFault = written }()
+	for name, c := range map[string]struct {
+		spoil  func(t *testing.T, dir string)
+		logged func(dir string) string
+	}{
+		"no folder": {
+			func(t *testing.T, dir string) { remove(t, dir) },
+			func(dir string) string { return dir + " does not exist" },
+		},
+		"no rule file": {
+			func(t *testing.T, dir string) {
+				remove(t, dir)
+				if err := os.MkdirAll(filepath.Join(dir, "repos"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			func(dir string) string { return dir + ": holds no .rego file" },
+		},
+		"no repos folder": {
+			func(t *testing.T, dir string) { remove(t, filepath.Join(dir, "repos")) },
+			func(dir string) string { return filepath.Join(dir, "repos") + " does not exist" },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := copyOfExample(t)
+			c.spoil(t, dir)
+			var logged []string
+			logFault = func(message string) { logged = append(logged, message) }
+			ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
+
+			for _, folder := range []string{"repos", "branches"} {
+				got, err := ask(context.Background(), folder, nil)
+				if err != nil || !slices.Equal(got, []string{noPolicy}) {
+					t.Errorf("%s: %q, %v; want %q", folder, got, err, noPolicy)
+				}
+			}
+
+			want := []string{"refusing everything, for there is no policy: " + c.logged(dir)}
+			if !slices.Equal(logged, want) {
+				t.Errorf("logged %q, want %q", logged, want)
+			}
+		})
+	}
+}
+
+// A policy that is there but broken says why, and is not taken for none.
+func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
+	written := logFault
+	defer func() { logFault = written }()
+	logFault = func(message string) { t.Errorf("logged %q", message) }
+	for name, spoil := range map[string]func(t *testing.T, dir string){
+		"a syntax error": func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "branches", "broken.rego"), "package relay.branches\n\ndeny contains")
+		},
+		"a link that lost its target": func(t *testing.T, dir string) {
+			if err := os.Symlink("gone", filepath.Join(dir, "branches", "gone.rego")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an empty repos folder beside rules": func(t *testing.T, dir string) {
+			remove(t, filepath.Join(dir, "repos"))
+			if err := os.Mkdir(filepath.Join(dir, "repos"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		dir := copyOfExample(t)
+		spoil(t, dir)
+		ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
+
+		if got, err := ask(context.Background(), "repos", nil); err == nil {
+			t.Errorf("%s: answered %q", name, got)
+		}
+	}
+}
+
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

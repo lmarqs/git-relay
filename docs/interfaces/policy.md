@@ -5,8 +5,8 @@ keywords: [rego, opa, deny, input]
 ---
 # Policy
 
-The owner's Rego files decide every fetch and push. git-relay has no rule of its own on who may do what; a
-[starter policy](../../policy) shows one way.
+The owner's Rego files decide every fetch and push. git-relay has no rule of its own on who may do what, and ships no
+policy: without a policy, everything is refused. The [example policy](../../examples/policy) shows one way.
 
 | Folder | Package | Asked for |
 | --- | --- | --- |

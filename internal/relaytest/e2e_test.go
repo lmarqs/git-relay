@@ -104,7 +104,7 @@ func findGitShell() (string, error) {
 const limit = 60 * time.Second
 
 // server is a relay of the test's own: an upstream, the git root with o/r.git
-// mirroring it, the starter policy, a fake gitleaks as its check and the
+// mirroring it, the example policy, a fake gitleaks as its check and the
 // publisher daemon.
 type server struct {
 	t                                 *testing.T
@@ -145,7 +145,7 @@ func newServer(t *testing.T, settings ...string) *server {
 	relaytest.Git(t, s.repo, "config", "remote.github.url", "file://"+s.upstream)
 
 	s.gitleaks("exit 0")
-	if err := os.CopyFS(s.path("policy"), os.DirFS("../../policy")); err != nil {
+	if err := os.CopyFS(s.path("policy"), os.DirFS("../../examples/policy")); err != nil {
 		t.Fatal(err)
 	}
 	s.settings = append([]string{

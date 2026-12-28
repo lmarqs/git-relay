@@ -2,6 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"log/syslog"
+	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/lmarqs/git-relay/internal/policy"
@@ -17,15 +22,60 @@ func checkNames(s settings) []string {
 	return names
 }
 
+// noPolicy is all a client is told of a server that has no policy.
+const noPolicy = "no policy on this server allows this"
+
+// logFault writes what only the server's owner may read, to syslog: serve's
+// standard error goes to the client. A syslog that cannot be reached changes no
+// answer.
+var logFault = func(message string) {
+	writer, err := syslog.New(syslog.LOG_ERR|syslog.LOG_DAEMON, "git-relay")
+	if err != nil {
+		return
+	}
+	defer writer.Close()
+	_ = writer.Err(message)
+}
+
 // askPolicy asks the owner's policy, which it loads when first asked. A process
 // serves one request, so an edit applies from the next one.
 func askPolicy(s settings) relay.Ask {
-	load := sync.OnceValues(func() (*policy.Policy, error) { return policy.Load(s.policy, checkNames(s)) })
+	load := sync.OnceValue(func() relay.Ask { return loadPolicy(s) })
 	return func(ctx context.Context, folder string, input map[string]any) ([]string, error) {
-		loaded, err := load()
-		if err != nil {
-			return nil, err
-		}
-		return loaded.Ask(ctx, folder, input)
+		return load()(ctx, folder, input)
 	}
+}
+
+// loadPolicy returns what answers for the policy as it is now. Where there is
+// none, everything is refused.
+func loadPolicy(s settings) relay.Ask {
+	loaded, err := policy.Load(s.policy, checkNames(s))
+	if missing := missingPolicy(s.policy, loaded, err); missing != "" {
+		logFault("refusing everything, for there is no policy: " + missing)
+		return func(context.Context, string, map[string]any) ([]string, error) { return []string{noPolicy}, nil }
+	}
+	if err != nil {
+		return func(context.Context, string, map[string]any) ([]string, error) { return nil, err }
+	}
+	return loaded.Ask
+}
+
+// missingPolicy says what is not there of the policy in dir, as Load found it.
+// It is "" for a policy that can be asked, and for one that is broken.
+func missingPolicy(dir string, loaded *policy.Policy, err error) string {
+	switch {
+	// Not by err, which a link inside dir that lost its target would give too.
+	case err != nil && absent(dir):
+		return dir + " does not exist"
+	case errors.Is(err, policy.ErrNoRules):
+		return err.Error()
+	case err == nil && !loaded.Decides("repos"):
+		return filepath.Join(dir, "repos") + " does not exist"
+	}
+	return ""
+}
+
+func absent(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, fs.ErrNotExist)
 }

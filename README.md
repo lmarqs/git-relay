@@ -10,6 +10,10 @@ This page is for whoever runs the server. It assumes you know Git, SSH and syste
 
 ## What a push may do
 
+git-relay ships no policy. A new server refuses every fetch and push until its owner
+[writes a policy](docs/interfaces/policy.md), or copies [the example](examples/policy) and edits it.
+[Install a policy](#install-a-policy) says how. The rest of this section describes the example.
+
 Each SSH key names its actor: `worker-*` for an agent, `user-*` for a person. In a repository that mirrors GitHub, both
 follow the same rules:
 
@@ -62,6 +66,29 @@ that has to be vetted is refused.
 
 The publisher runs from [its systemd unit](systemd/git-relay-publisher.service), which names the
 user, the group and the files it expects. [What a server needs](docs/architecture.md#what-a-server-needs) has the rest.
+
+## Install a policy
+
+The policy is the directory that `relay.policy` names, `/etc/git-relay/policy` unless you set it. To start from the
+example, run this as root in a checkout or an unpacked release, then edit the copy:
+
+```sh
+mkdir -p /etc/git-relay
+cp -r examples/policy /etc/git-relay/policy
+git-relay policy test
+```
+
+A server without a policy tells its clients only that no policy allows the request, and writes to syslog, tagged
+`git-relay`, which directory is missing.
+
+## Upgrade
+
+A version of `git-relay` that reads no policy directory had its rules built in. Before you replace it, install a
+policy, or every fetch and push is refused. Check the policy with the new program:
+
+```sh
+./git-relay policy test /etc/git-relay/policy
+```
 
 ## Operate
 

@@ -1,6 +1,7 @@
 package relaytest_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func (s *server) removePolicy(file string) {
 	}
 }
 
-// uncomment enables the rules that the starter file holds as comments.
+// uncomment enables the rules that an example file holds as comments.
 func (s *server) uncomment(file string) {
 	s.t.Helper()
 	before, rules, found := strings.Cut(s.readPolicy(file), "# import ")
@@ -59,7 +60,7 @@ func (s *server) uncomment(file string) {
 	s.writePolicy(file, before+enabled.String())
 }
 
-// allowTags replaces the starter's rules for tags with none that refuses.
+// allowTags replaces the example's rules for tags with none that refuses.
 func (s *server) allowTags() {
 	s.t.Helper()
 	s.writePolicy("tags/tags.rego", "package relay.tags\n\ndeny contains \"never\" if false\n")
@@ -103,7 +104,7 @@ func TestARefusedKeySeesNothing(t *testing.T) {
 	}
 }
 
-// Each refusal of the relay and of the starter policy, over SSH.
+// Each refusal of the relay and of the example policy, over SSH.
 func TestRefusals(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
@@ -170,7 +171,7 @@ func TestAllTheReasonsOfAPushAreShown(t *testing.T) {
 		refspecs = append(refspecs, fmt.Sprintf("HEAD:refs/tags/v%02d", i))
 	}
 
-	// The starter has two reasons for each.
+	// The example policy has two reasons for each.
 	_, stderr := c.refused("push refused: o/r: 24 more reasons were left out",
 		append([]string{"push", "origin"}, refspecs...)...)
 
@@ -309,6 +310,44 @@ func TestAnEditedPolicyAppliesToTheNextRequest(t *testing.T) {
 	c.refused("fetch refused: o/r: closed", "fetch", "origin")
 	s.removePolicy("repos/closed.rego")
 	c.git("fetch", "-q", "origin")
+}
+
+// Without a policy nothing is shown, fetched from GitHub or taken, and the client
+// learns nothing of the server.
+func TestWithoutAPolicyEverythingIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(*server) error{
+		"no folder": func(s *server) error { return os.RemoveAll(s.path("policy")) },
+		"no rule file": func(s *server) error {
+			return errors.Join(os.RemoveAll(s.path("policy")), os.Mkdir(s.path("policy"), 0o755))
+		},
+		"no repos folder": func(s *server) error { return os.RemoveAll(s.path("policy", "repos")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			if err := spoil(s); err != nil {
+				t.Fatal(err)
+			}
+
+			for command, verb := range map[string]string{
+				"git-upload-pack 'o/r.git'":  "fetch",
+				"git-receive-pack 'o/r.git'": "push",
+			} {
+				got := s.serve(command, s.fakeShell(), "GIT_ACTOR=user-1")
+				want := verb + " refused: o/r: no policy on this server allows this\n"
+				if got.exit != 1 || got.stdout != "" || got.stderr != want {
+					t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
+				}
+			}
+			if refs := allRefs(t, s.repo); refs != "" {
+				t.Errorf("the repo was refreshed:\n%s", refs)
+			}
+			if _, err := os.Lstat(hooks(s.repo)); err == nil {
+				t.Error("a hook was linked")
+			}
+		})
+	}
 }
 
 // A policy that cannot answer lets nothing through.

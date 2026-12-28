@@ -22,7 +22,7 @@ may do.
 
 A branch that GitHub does not have goes there with a prefix: `fix` becomes `agents/fix`. Agents name branches as they
 like, and the prefix keeps them apart from the ones people made. A branch GitHub has under its own name keeps it, so
-pushing `main` means GitHub's `main`; the starter policy refuses that. The prefix is
+pushing `main` means GitHub's `main`; the example policy refuses that. The prefix is
 [a setting](../interfaces/configuration.md).
 
 ## Refused whatever the policy says
