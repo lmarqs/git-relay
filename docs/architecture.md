@@ -115,8 +115,8 @@ each [check](interfaces/checks.md) found.
 
 New commits are those no branch of the upstream holds; without an upstream, those no branch of the repository holds. An
 update of a Dolt ref also leaves out what that ref already held. Tags and other Dolt refs do not count, so what only
-they hold is new to a branch. For a branch of a repository with an upstream, the files also include what merging it into
-the upstream's default branch would change. The default branch is the one of the last fetch.
+they hold is new to a branch. For a branch, the files also include what merging it into the default branch would change:
+the upstream's, as of the last fetch, or without an upstream the repository's own.
 
 [Some things are refused whatever the policy says](features/pushing.md#refused-whatever-the-policy-says). git-relay
 does not review code, and a branch published to GitHub starts whatever workflows the repository already runs on pushes

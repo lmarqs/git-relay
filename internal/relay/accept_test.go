@@ -188,6 +188,8 @@ func TestAcceptFacts(t *testing.T) {
 		revisions                          []string
 	}
 	noUpstream := Snapshot{Head: "main", BranchPrefix: "agents/"}
+	withMain := noUpstream
+	withMain.LocalHead = "m"
 	noPrefix := pushSnapshot()
 	noPrefix.BranchPrefix = ""
 	for name, c := range map[string]struct {
@@ -210,6 +212,8 @@ func TestAcceptFacts(t *testing.T) {
 			facts{"branches", "branch", "fix", "fix", "create", true, toVet}},
 		"no upstream": {noUpstream, Update{"refs/heads/fix", "", "new"}, true,
 			facts{"branches", "branch", "fix", "fix", "create", false, []string{"new", "--not", "--glob=refs/heads/*"}}},
+		"no upstream, and a default branch": {withMain, Update{"refs/heads/fix", "", "new"}, true,
+			facts{"branches", "branch", "fix", "fix", "create", true, []string{"new", "--not", "--glob=refs/heads/*"}}},
 		"a tag": {pushSnapshot(), Update{"refs/tags/v1", "", "new"}, true,
 			facts{"tags", "tag", "v1", "v1", "create", false, toVet}},
 		"a Dolt ref": {pushSnapshot(), doltUpdate, false,

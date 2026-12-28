@@ -149,7 +149,8 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	}
 	s := relay.Snapshot{Upstream: url, Head: head, BranchPrefix: r.branchPrefix}
 	if url == "" {
-		return s, nil
+		s.LocalHead, err = r.held(ctx, branchPrefix+head)
+		return s, err
 	}
 
 	upstreamHead, err := r.symrefBranch(ctx, relayHeadRef, relayBranchPrefix)
@@ -175,6 +176,12 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 		byNamespace[namespace][name] = object
 	}
 	return s, nil
+}
+
+// held returns what ref holds, "" when there is no such ref.
+func (r *Repo) held(ctx context.Context, ref string) (string, error) {
+	refs, err := r.refs(ctx, ref)
+	return refs[ref].object, err
 }
 
 // belowPrefix returns what the branch name is shown as when it is one below the

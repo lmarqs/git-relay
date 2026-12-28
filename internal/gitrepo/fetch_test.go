@@ -627,3 +627,30 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(content)
 }
+
+func TestSnapshotWithoutAnUpstreamHoldsTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	work := relaytest.NewWork(t)
+	snapshot := func() relay.Snapshot {
+		t.Helper()
+		s, err := r.Snapshot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	main := work.Commit(t, "one", map[string]string{"a": "1"})
+	// A branch below an unborn default branch is not that branch.
+	work.Git(t, "push", "-q", r.Path(), "main:refs/heads/trunk/x")
+	relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD", "refs/heads/trunk")
+	if got := snapshot().LocalHead; got != "" {
+		t.Errorf("unborn: LocalHead = %q, want none", got)
+	}
+
+	work.Git(t, "push", "-q", r.Path(), "main")
+	relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD", "refs/heads/main")
+	if got := snapshot().LocalHead; got != main {
+		t.Errorf("LocalHead = %q, want %q", got, main)
+	}
+}

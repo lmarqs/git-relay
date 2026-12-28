@@ -50,8 +50,16 @@ func ToVet(s Snapshot, u Update) Range {
 	return r
 }
 
-// MergeOf is the merge of u into the upstream's default branch, if it has one.
+// MergeOf is the merge of u into the default branch, the upstream's or without
+// one the repository's, if it exists.
 func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
+	if s.Upstream == "" {
+		// The other branches were pushed here, and vouch for nothing.
+		if s.LocalHead == "" {
+			return Merge{}, false
+		}
+		return Merge{New: u.New, Into: s.LocalHead, Upstream: []string{s.LocalHead}}, true
+	}
 	into, ok := s.Heads[s.Head]
 	if agent, below := strings.CutPrefix(s.Head, s.BranchPrefix); !ok && below && s.BranchPrefix != "" {
 		into, ok = s.Agents[agent]

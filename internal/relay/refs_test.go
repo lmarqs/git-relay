@@ -24,9 +24,20 @@ func TestMergeOf(t *testing.T) {
 		"a branch of the upstream that starts like the prefix": {"dev", "develop",
 			Merge{New: "new", Into: "d", Upstream: []string{"d", "m"}}},
 	} {
-		s := Snapshot{BranchPrefix: c.prefix, Head: c.head, Heads: heads, Agents: agents}
+		s := Snapshot{Upstream: "u", BranchPrefix: c.prefix, Head: c.head, Heads: heads, Agents: agents}
 		if got, ok := MergeOf(s, Update{"refs/heads/x", "old", "new"}); !reflect.DeepEqual(got, c.want) || ok != (c.want.Into != "") {
 			t.Errorf("%s: %+v, %v; want %+v", name, got, ok, c.want)
+		}
+	}
+}
+
+// Without an upstream, only the repository's own default branch is merged into.
+func TestMergeOfWithoutAnUpstream(t *testing.T) {
+	u := Update{"refs/heads/x", "old", "new"}
+	for head, want := range map[string]Merge{"h": {New: "new", Into: "h", Upstream: []string{"h"}}, "": {}} {
+		got, ok := MergeOf(Snapshot{Head: "main", LocalHead: head}, u)
+		if !reflect.DeepEqual(got, want) || ok != (head != "") {
+			t.Errorf("with the branch at %q: %+v, %v; want %+v", head, got, ok, want)
 		}
 	}
 }

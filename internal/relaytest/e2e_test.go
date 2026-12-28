@@ -2344,3 +2344,31 @@ func TestPushThatAMergeCarriesIntoAProtectedPath(t *testing.T) {
 	c.refused("push refused: edit: changes .github/ci.yml, which is protected", "push", "origin", "edit")
 	c.git("push", "-q", "origin", "other")
 }
+
+// Without an upstream, the merge is into the repository's own main branch.
+func TestPushThatAMergeCarriesIntoAProtectedPathWithoutAnUpstream(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	plain := s.newRepo("o/plain")
+	const url = "worker-1@relay:o/plain.git"
+	workflow := strings.Repeat("a step\n", 20)
+	owner := relaytest.NewWork(t)
+	owner.Commit(t, "workflow", map[string]string{"ci.yml": workflow})
+	owner.Git(t, "push", "-q", plain, "main")
+	c := s.clone("worker-1")
+	c.git("fetch", "-q", url, "main")
+	c.git("checkout", "-q", "-b", "edit", "FETCH_HEAD")
+	c.commit("ci.yml", workflow+"another step\n")
+	c.git("checkout", "-q", "-b", "other", "FETCH_HEAD")
+	c.commit("other", "x\n")
+
+	if err := os.MkdirAll(filepath.Join(owner.Dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	owner.Git(t, "mv", "ci.yml", ".github/ci.yml")
+	owner.Commit(t, "move", nil)
+	owner.Git(t, "push", "-q", plain, "main")
+
+	c.refused("push refused: edit: changes .github/ci.yml, which is protected", "push", url, "edit")
+	c.git("push", "-q", url, "other")
+}
