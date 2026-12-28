@@ -173,7 +173,8 @@ upstream's change and the server's.
 ## What a server needs
 
 - Git 2.38 or later with `git-shell`, and OpenSSH.
-- What the configured checks need. [The gitleaks example](../examples/checks/gitleaks) needs `bash`, gitleaks and `jq`.
+- What the configured checks need. [The gitleaks example](../examples/checks/gitleaks) needs `bash`, gitleaks, `jq`,
+  and `tee` and `wc` from coreutils.
 - A user `git` whose shell is `git-shell` and whose home is `relay.root`, and a user `git-relay` in group `git`, which
   must be able to read the repositories.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
@@ -202,6 +203,7 @@ mise install
 mise run check                    # cook check, gofmt, go vet, go test, the example policy's tests
 mise run test:beads               # bd sync against a relay; needs bd 1.4.0 installed with mise
 mise run build                    # writes dist/git-relay
+mise run build --os linux --arch amd64   # the same, for a Linux server, from another machine
 ```
 
 `mise install` provides Go, gitleaks, jq and the release tools. The tests also take from the system `bash` and `git`

@@ -37,13 +37,16 @@ This also holds for a repository that GitHub does not have:
 fetch refused: OWNER/REPO: not on this server, and the GitHub App cannot reach it; ask the server's owner to add it
 ```
 
+git-relay remembers for up to 30 minutes that the App reaches a repository, so for that long one can still be added
+after the App was removed from it.
+
 A push says `push refused:`. After the repository is added, the request goes on as any other.
 
 The repository gets its name in lower case, as GitHub ignores case. It appears only once its first download is whole. A
 download that fails or is stopped leaves nothing on the server, and the next request starts again at once, without the
-[pause after an outage](#when-github-cannot-be-reached). That download has the time of every refresh,
-[`relay.fetchTimeout`](../interfaces/configuration.md). Requests that name a new repository at once all succeed, and one
-repository is added.
+[pause after an outage](#when-github-cannot-be-reached). The login, the first download and the refresh after it each
+have the time of [`relay.fetchTimeout`](../interfaces/configuration.md). Requests that name a new repository at once all
+succeed, and one repository is added.
 
 A server that is killed during a first download may leave a directory named `.adding-*` in its Git root. It is not a
 repository and can be deleted.

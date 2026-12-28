@@ -18,13 +18,22 @@ deny contains "only repositories below acme/ are added on first use" if {
 }
 ```
 
-Without such a rule, a key that the policy lets fetch or push any repository can add any that the App reaches.
+To add none, and every repository by hand, use this rule instead:
+
+```rego
+package relay.repos
+
+deny contains "only repositories on the server may be used" if not input.on_server
+```
+
+Without either rule, a key that the policy lets fetch or push any repository can add any that the App reaches.
 
 A first download that takes longer than 30 s is refused each time. Raise
 [`relay.fetchTimeout`](../interfaces/configuration.md) for it.
 
-Create a repository by hand when it stays on the server only, or when the policy does not let it be added. Do it as the
-`git` user:
+Create a repository by hand when it stays on the server only, when the policy does not let it be added, or when it is
+public and the App is not installed on it: it can then be fetched but not pushed. Run these commands in the Git root,
+[`relay.root`](../interfaces/configuration.md), as the `git` user:
 
 ```sh
 git init --bare OWNER/REPO.git
@@ -34,6 +43,6 @@ git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   #
 With an address, the repository mirrors GitHub, and
 [the first refresh replaces what is there](../features/fetching.md#the-first-fetch-replaces-what-is-there). Before you
 set the address of a repository with work in it, push that work to GitHub, Dolt refs included. git-relay can push to
-github.com only, and the GitHub App must be installed on the repository.
+github.com only, and only where the GitHub App is installed.
 
 `git-relay repo sync OWNER/REPO` refreshes it at once and prints nothing when all is well.

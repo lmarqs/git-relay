@@ -15,7 +15,8 @@ server serves.
 
 ## Run a server
 
-Take the program from a [release](https://github.com/lmarqs/git-relay/releases), for Linux, or build it. Then:
+Take the program from a [release](https://github.com/lmarqs/git-relay/releases), for Linux, or
+[build it](docs/architecture.md#build-and-test). Then:
 
 1. Set up [what a server needs](docs/architecture.md#what-a-server-needs): users, sshd, the systemd unit, the App.
 2. Write the [configuration file](docs/interfaces/configuration.md).

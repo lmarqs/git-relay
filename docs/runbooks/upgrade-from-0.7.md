@@ -12,10 +12,12 @@ refuses everything.
 As root in an unpacked release:
 
 1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of
-   `/etc/git-relay/policy` here and below:
+   `/etc/git-relay/policy` here and below. Neither `policy.new` nor `policy.old` may exist yet: `cp` and `mv` would put
+   one directory inside the other. `-L` copies what a symbolic link leads to, so that no edit of the copy reaches the
+   policy in use:
 
    ```sh
-   cp -a /etc/git-relay/policy /etc/git-relay/policy.new
+   cp -aL /etc/git-relay/policy /etc/git-relay/policy.new
    ```
 
 2. Add a rule on `input.on_server` to `repos/` in the copy, in a new file, `names.rego` below. If the folder has a file
@@ -26,13 +28,8 @@ As root in an unpacked release:
    cp examples/policy/repos/names.rego /etc/git-relay/policy.new/repos/names.rego
    ```
 
-   To go on adding every repository by hand, write this to `repos/names.rego` in the copy instead:
-
-   ```rego
-   package relay.repos
-
-   deny contains "only repositories on the server may be used" if not input.on_server
-   ```
+   To go on adding every repository by hand, write [the rule that refuses all](add-a-repository.md) to that file
+   instead.
 
 3. In the copy's own tests of `repos/`, add `"on_server": true` to the facts, or the new rule refuses them.
 4. Test the copy with the new program:
@@ -51,3 +48,5 @@ As root in an unpacked release:
      install -m 755 git-relay /usr/local/bin/git-relay &&
      systemctl restart git-relay-publisher
    ```
+6. If you use [the example gitleaks check](../../examples/checks/gitleaks), install it again with the first step of
+   [Add a check](add-a-check.md). Merge edits of your own into the new script first.
