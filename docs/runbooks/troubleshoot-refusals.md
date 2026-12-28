@@ -71,19 +71,26 @@ them. The changes below that link here begin with these steps:
    find /srv/git/OWNER/REPO.git -exec fuser -v {} +
    ```
 
-3. Copy the repository out of the Git root. Only a copy that is reported as whole is one:
+3. Copy the repository out of the Git root, under a name without `.git`, which git-relay never serves. Only a copy that
+   is reported as whole is one:
 
    ```sh
-   kept=$(mktemp -d /srv/REPO.git.XXXXXX) && chown git "$kept" &&
-     cp -a /srv/git/OWNER/REPO.git "$kept" &&
-     diff -r --no-dereference /srv/git/OWNER/REPO.git "$kept/REPO.git" && echo "whole copy in $kept" &&
-     runuser -u git -- git -C "$kept/REPO.git" fsck
+   ! find /srv/git/OWNER/REPO.git/objects '(' -type l -o -name alternates ')' | grep . &&
+     mkdir -p -m 755 /var/backups && kept=$(mktemp -d /var/backups/REPO.XXXXXX) && chown git "$kept" &&
+     cp -a /srv/git/OWNER/REPO.git "$kept/copy" &&
+     diff -r --no-dereference /srv/git/OWNER/REPO.git "$kept/copy" && echo "whole copy in $kept" &&
+     runuser -u git -- git -C "$kept/copy" fsck
    ```
 
-   What `fsck` then finds broken is broken in the repository too. A damaged repository is moved instead:
+   If it prints a path under `objects` and stops, the repository borrows objects from the store that this link or file
+   names. Keep that store as well, and then copy without the first line.
+
+   What `fsck` finds broken is broken in the repository too. A damaged repository is moved instead, and a store that it
+   borrows from is kept as well:
 
    ```sh
-   kept=$(mktemp -d /srv/REPO.git.XXXXXX) && mv /srv/git/OWNER/REPO.git "$kept" && echo "moved to $kept"
+   mkdir -p -m 755 /var/backups && kept=$(mktemp -d /var/backups/REPO.XXXXXX) &&
+     mv /srv/git/OWNER/REPO.git "$kept/copy" && echo "moved to $kept"
    ```
 
 4. Make the change, start again what you stopped, and keep the copy until you know that the repository has everything.
@@ -138,6 +145,7 @@ The upstream may be down. Faults on the server give the same message, and then i
 | `publisher daemon:` and `permission denied` | `git` may not open the daemon's socket, or `publisher.socket` names another path | Compare the setting with where the socket is. Run the daemon with the [unit of the release](../../systemd/git-relay-publisher.service), which gives the socket to the group `git` |
 | `the App key is not an RSA private key` | `/etc/git-relay/key.pem` holds something else | Put the App's private key there and restart the daemon |
 | `401 Unauthorized` | GitHub does not accept the App's ID with this key, or the server's clock is wrong | Correct the clock, `publisher.credentials.github.appId` or the key, and restart the daemon |
+| `the publisher is busy` | Too many requests asked the daemon for a login at once | Try again. If it stays so, see its log and the network |
 | `it is older than this git-relay; restart it` | The program was replaced under a running daemon | Restart the daemon |
 | `could not read Username for 'https://github.com'` | The App is not installed on the repository, which is private or does not exist | Install the App on it. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
 | `publisher daemon:` and `context deadline exceeded` | GitHub's API, or the daemon, did not give a login in time | Look at the network and at GitHub's status |
@@ -173,6 +181,7 @@ The rest of the line is the answer. The daemon's log has it too, unless git-rela
 | `no GitHub App on this server` | Give the server an App: its ID in the configuration and its key in `/etc/git-relay/key.pem` |
 | `git-relay has no login for the address in remote.github.url` | git-relay publishes only to github.com. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
 | `unsupported GitHub address: use https://github.com/<owner>/<repo>` or `the upstream URL must be an https URL without credentials` | Write the address of the same repository as `https://github.com/OWNER/REPO`, [with the same care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `401 Unauthorized` | As for [the same error of `repo sync`](#cannot-reach-the-upstream-try-again-later) |
 | `422 Unprocessable Entity` | GitHub gave the App no login that writes. See that the App has **Contents: Read and write**, and that this is accepted where it is installed |
 | `remote: ` and a text of GitHub's | GitHub's own rules refuse the push, such as branch protection. The pusher has to follow them |
 
@@ -187,7 +196,8 @@ has the error. For one that names the socket, do as for
 The daemon runs and did not begin the push:
 
 - `the publisher is busy`: it publishes four pushes at a time, and this one waited for longer than
-  `publisher.pushTimeout`, or more than 16 came at once. See in its log which pushes take so long.
+  `publisher.pushTimeout`, or more than 16 came at once. The client can push again. See in the daemon's log which pushes
+  take so long.
 - `the publisher could not start the push`: its log has the error, after `publish "/srv/git/OWNER/REPO.git": `. For
   `cannot make the repository to push from`, see that `/var/lib/git-relay` exists and its disk has room, and restart the
   daemon, which makes its directory in there anew. For an error about the pushed objects, see that the group `git` can
@@ -214,7 +224,10 @@ set the address:
 
 ```sh
 runuser -u git -- git -C /srv/git/OWNER/REPO.git config --replace-all remote.github.url https://github.com/OWNER/REPO
+runuser -u git -- git -C /srv/git/OWNER/REPO.git config --show-origin --get remote.github.url
 ```
+
+The second command has to print the new address. If it prints another, correct it in the file that it names.
 
 ### `cannot open the repository; ask the server's owner`
 
@@ -223,15 +236,9 @@ Syslog ends in `is a symbolic link, which git-relay does not serve` when `OWNER`
 owned by `git`. To keep the repositories on another disk, move them all there and make `/srv/git` the link, which
 git-relay follows.
 
-With another error, `git` could not open the repository when a push arrived there. Compare the error with who owns the
-directories:
-
-```sh
-ls -ld /srv/git /srv/git/OWNER /srv/git/OWNER/REPO.git
-```
-
-`git` has to own `REPO.git` and be able to enter the others. Give `REPO.git` back
-[as below](#cannot-refresh-from-the-upstream-ask-the-servers-owner).
+With another error, `git` could not open the repository when a push arrived there. For `not a git repository`, do as for
+that error [below](#cannot-refresh-from-the-upstream-ask-the-servers-owner), and for one about permission or ownership,
+as for `Permission denied` there.
 
 ### `cannot refresh from the upstream; ask the server's owner`
 
@@ -273,12 +280,14 @@ Some only wait for the lock. The wait does not prove that the one that holds it 
 ### `the server's pre-receive hook is not git-relay's; ask the server's owner`
 
 Every push is refused, and fetches go on. The hook, `/usr/local/lib/git-relay/hooks/pre-receive`, is missing, leads to
-another program than the one that `sshd` started, or cannot be run by `git`. Where git-relay could work out a repair,
-syslog ends with it, after `as root, run: `. Run that command: restarting the daemon does not repair every case. Without
-one, or when it does not help, see how far `git` gets on the way to the program, and whether it may run it there:
+another program than the one that `sshd` started, or cannot be run by `git`. Syslog then ends with the command that
+repairs it, after `as root, run: `. Run that one: restarting the daemon does not repair every case.
+
+Without such a command, git-relay could not find or read its own running program. See how far `git` gets on the way to
+the one that syslog names:
 
 ```sh
-runuser -u git -- namei -l /usr/local/lib/git-relay/hooks/pre-receive
+runuser -u git -- namei -l /usr/local/bin/git-relay
 ```
 
 ### `check "NAME": ...`
@@ -326,4 +335,5 @@ These end in `ask the server's owner` as well, and syslog has the error of each:
 | `cannot read what is pushed` | The hook, on what Git told it of the push |
 | `nothing was sent: cannot lend the push to the publisher daemon` | Making the pushed objects readable for the daemon |
 
-If syslog names a file, see that `git` owns it and that its disk has room. Then have the client try again.
+If syslog names a file of a repository, see that `git` owns it and that its disk has room. A program stays owned by
+root, and `git` has to be able to run it. Then have the client try again.

@@ -57,8 +57,9 @@ upstream is [created by hand](../runbooks/add-a-repository.md).
 ## When the upstream cannot be reached
 
 The fetch is refused, and nothing old is served
-([why](../decisions/writes-go-through-to-github-with-no-offline-fallback.md)). For the next 30 seconds, requests for
-that repository are refused at once instead of each waiting for the upstream again.
+([why](../decisions/writes-go-through-to-github-with-no-offline-fallback.md)). When git-relay records an outage, it
+refuses requests for that repository at once for the next 30 seconds, instead of having each wait for the upstream
+again. Not every failure is recorded as one: a publisher daemon that does not run is not.
 
 A repository without an upstream asks nobody.
 

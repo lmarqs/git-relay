@@ -37,6 +37,7 @@ A request can be refused although nothing is wrong with it. These reasons say so
 | `cannot reach the upstream; try again later` | A fetch or a push | Try again after 30 seconds. Until then, the server may refuse without trying |
 | `the repository is locked by another operation; try again later`, or for a push also `locked by another operation` | A fetch or a push | Try again. Others kept the repository busy for 150 seconds |
 | `the request was cancelled; try again` | A fetch or a push | Try again. If a push gets the second reason too, do what that one asks |
+| `publisher daemon: the publisher is busy` | A push | Push again: this push did not start, although it gets the second reason too |
 
 A push that is cancelled while git-relay looks at its commits can get another reason instead, such as
 `check "gitleaks": terminated signal received`. Push again.
