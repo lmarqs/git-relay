@@ -28,7 +28,8 @@ program. Move repositories while nobody fetches or pushes. Run the steps as root
 2. Save every name that 0.9 serves, those behind links included:
 
    ```sh
-   (cd -P /srv/git && find -L . -mindepth 2 -maxdepth 2 -type d -name '*.git' -path './[!.]*' -printf '%P\n') |
+   (cd -P /srv/git && find -L . -mindepth 2 -maxdepth 2 -type d -printf '%P\n') |
+     LC_ALL=C grep -xiE '[a-z0-9][a-z0-9._-]*/[a-z0-9._-]+\.git' | grep -vi '\.\..*\.git$' |
      sort > /root/served.txt
    ```
 
