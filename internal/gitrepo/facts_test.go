@@ -228,12 +228,12 @@ func TestFilesOfAnOctopus(t *testing.T) {
 func TestMergeFilesSizes(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
-	fork := v.commit(t, map[string]string{"ci.yml": "a\nb\nc\n", "both": "\x00", "gone": "1", "kept": "1"})
+	fork := v.commit(t, map[string]string{"ci.yml": "a\nb\nc\n", "both": "\x00", "gone": "1", "kept": "1", "text": "base\n"})
 	v.work.Git(t, "mv", "ci.yml", "moved.yml")
-	v.ref(t, "refs/relay/heads/main", v.commit(t, map[string]string{"both": "\x00main", "kept": "main's"}))
+	v.ref(t, "refs/relay/heads/main", v.commit(t, map[string]string{"both": "\x00main", "kept": "main's", "text": "main's\n"}))
 	v.checkout(t, fork)
 	v.work.Git(t, "rm", "--quiet", "gone", "kept")
-	v.commit(t, map[string]string{"ci.yml": "a\nb\nc\nd\n", "both": "\x00branch's"})
+	v.commit(t, map[string]string{"ci.yml": "a\nb\nc\nd\n", "both": "\x00branch's", "text": "topic\n"})
 	v.stage(t, "160000", v.base, "submodule")
 	v.work.Git(t, "commit", "--quiet", "-m", "submodule")
 
@@ -243,6 +243,8 @@ func TestMergeFilesSizes(t *testing.T) {
 		{Path: "gone"},
 		{Path: "moved.yml", Size: 8},
 		{Path: "submodule"},
+		// Git marks the two edits in the file: the branch's own size counts, not that.
+		{Path: "text", Size: 6},
 		// Git cannot join the two sides of these: the branch's counts, unless it has none.
 		{Path: "both", Size: 9},
 		{Path: "kept", Size: 6},

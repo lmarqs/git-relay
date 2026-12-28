@@ -78,15 +78,18 @@ func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, err
 	}), nil
 }
 
-// withConflicts adds to changes the conflicts at other paths.
+// withConflicts adds to changes the conflicts at other paths. Where the side merged
+// in has a file in conflict, that file counts, not one with conflict markers.
 func withConflicts(changes, conflicts []change) []change {
-	changed := map[string]bool{}
-	for _, change := range changes {
-		changed[change.path] = true
+	changed := map[string]int{}
+	for i, change := range changes {
+		changed[change.path] = i
 	}
 	for _, conflict := range conflicts {
-		if !changed[conflict.path] {
+		if i, ok := changed[conflict.path]; !ok {
 			changes = append(changes, conflict)
+		} else if conflict.mergedIn {
+			changes[i].blob = conflict.blob
 		}
 	}
 	return changes
@@ -167,12 +170,12 @@ func (c commits) merge(ctx context.Context, into, commit string) (merged merge, 
 // parseConflicts reads the "<mode> <object> <stage>\t<path>" of each side that has
 // the path of a conflict. The last one counts: the side merged in, if it has it.
 func parseConflicts(sides []string) []change {
-	const baseStage = "1"
+	const baseStage, mergedInStage = "1", "3"
 	var conflicts []change
 	for _, side := range sides {
 		entry, path, _ := strings.Cut(side, "\t")
 		fields := strings.Fields(entry)
-		conflict := change{path: path}
+		conflict := change{path: path, mergedIn: fields[2] == mergedInStage}
 		if fields[2] != baseStage {
 			conflict.blob = blobOf(fields[0], fields[1])
 		}
