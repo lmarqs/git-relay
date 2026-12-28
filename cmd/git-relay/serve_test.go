@@ -158,7 +158,7 @@ func TestCheckHook(t *testing.T) {
 // upgrade installs it with other permissions. Git would then take the push
 // without asking anyone.
 func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
-	self, err := os.Executable()
+	self, err := thisProgram()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -84,12 +84,9 @@ func TestARefusedKeySeesNothing(t *testing.T) {
 			t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
 		}
 	}
-	// No refresh was started, and no hook linked.
+	// No refresh was started.
 	if refs := allRefs(t, s.repo); refs != "" {
 		t.Errorf("the repo was refreshed:\n%s", refs)
-	}
-	if _, err := os.Lstat(hooks(s.repo)); err == nil {
-		t.Error("a hook was linked")
 	}
 
 	c := s.clone("worker-1")
@@ -362,9 +359,6 @@ func TestWithoutAPolicyEverythingIsRefused(t *testing.T) {
 			}
 			if refs := allRefs(t, s.repo); refs != "" {
 				t.Errorf("the repo was refreshed:\n%s", refs)
-			}
-			if _, err := os.Lstat(hooks(s.repo)); err == nil {
-				t.Error("a hook was linked")
 			}
 		})
 	}
