@@ -14,7 +14,7 @@ func checkReferences(compiled *ast.Compiler) error {
 		for _, rule := range module.Rules {
 			ast.WalkRefs(rule, func(ref ast.Ref) bool {
 				if ref.HasPrefix(ast.DefaultRootRef) && len(compiled.GetRulesDynamicWithOpts(ref, ast.RulesOptions{})) == 0 {
-					unknown = fmt.Errorf("%s: no file of the folder or of %s defines %s", ref[0].Location, libFolder, ref)
+					unknown = fmt.Errorf("%s: no file of the folder or of %s defines %s", ref[0].Location, libFolder, ref.ConstantPrefix())
 				}
 				return unknown != nil
 			})
