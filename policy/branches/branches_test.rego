@@ -38,6 +38,18 @@ file(path, size) := {"files": [{"path": "a", "size": 1, "commit": "c1"}, {"path"
 
 merge(parents) := {"commits": [{"id": "c1", "parents": parents, "author": "", "message": ""}]}
 
+says(change, reason) if branches.deny == {reason} with input as object.union(on_github, change)
+
+test_reasons_leave_out_the_branch if {
+	says({"action": "delete", "commits": [], "files": []}, "this policy does not let you delete a branch")
+	says({"action": "rewrite"}, "this policy does not let you rewrite a branch")
+	says({"target": "main"}, "a push may only write to agents/ on GitHub")
+	says(file(".github/x", 1), "changes .github/x, which is protected")
+	says(file("big.bin", 5242881), "big.bin is over 5MiB")
+	says(merge(3), "commit c1 merges more than 2 parents")
+	branches.deny == {"this is the default branch; push a new branch"} with input as object.union(local, {"name": "main", "target": "main"})
+}
+
 test_create_and_update_are_accepted if {
 	accepts_from_all({"action": "create"})
 	accepts_from_all({"action": "update"})

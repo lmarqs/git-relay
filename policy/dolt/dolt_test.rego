@@ -28,6 +28,13 @@ part(size) := {"files": [{"path": "part", "size": size, "commit": "c1"}]}
 
 test_delete_is_refused if refuses({"action": "delete"})
 
+says(change, reason) if dolt.deny == {reason} with input as object.union(push("worker-1", true), change)
+
+test_reasons_leave_out_the_ref if {
+	says({"action": "delete"}, "this policy does not let you delete Dolt refs")
+	says(part(104857601), "part is over 100MiB")
+}
+
 test_other_actions_are_accepted if {
 	every action in ["create", "update", "rewrite"] {
 		accepts({"action": action})

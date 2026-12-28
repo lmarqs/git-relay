@@ -6,7 +6,7 @@ package relay.branches
 #
 # import data.relay.lib
 #
-# deny contains sprintf("%s: %s", [input.name, found.message]) if {
+# deny contains found.message if {
 # 	not lib.unrestricted(input.actor, input.on_github)
 # 	some found in input.checks.gitleaks
 # }

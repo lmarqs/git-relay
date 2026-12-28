@@ -38,6 +38,6 @@ func TestTheStarterRefusesSecretsOnceUncommented(t *testing.T) {
 	}
 	found := []relay.Finding{{Rule: "key", Message: "a key in a.go"}}
 	for _, folder := range []string{"branches", "dolt"} {
-		checkAnswer(t, p, folder, map[string]any{"checks": map[string]any{"gitleaks": found}}, "fix: a key in a.go")
+		checkAnswer(t, p, folder, map[string]any{"checks": map[string]any{"gitleaks": found}}, "a key in a.go")
 	}
 }

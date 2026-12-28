@@ -6,7 +6,7 @@ import data.relay.lib
 # GitHub runs the workflows in .github with the repository's secrets.
 protected := {".github"}
 
-deny contains sprintf("%s: changes %s, which is protected", [input.name, file.path]) if {
+deny contains sprintf("changes %s, which is protected", [file.path]) if {
 	not lib.unrestricted(input.actor, input.on_github)
 	some file in input.files
 	some path in protected
