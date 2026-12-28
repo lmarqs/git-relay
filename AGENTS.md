@@ -33,6 +33,9 @@ Always:
 - Ship a behavior change with a test, and a bug fix with a test that failed before the fix.
 - Send text for clients through `say` or `relay.WithoutRetryPhrases`: `bd sync` retries on some phrases, which only the
   refusal of a ref that moved may carry.
+- Name a command that people type `git-relay <thing> <action>`, such as `git-relay policy test`, with the thing in the
+  singular and its operands last. A command that sshd, Git or systemd starts is one word: `serve`, `pre-receive`,
+  `publisher`.
 - Start commit messages with `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `ci:` or `chore:`. On `main`, `fix:`
   and `feat:` publish a release. Give a breaking change a `BREAKING CHANGE:` footer too: a `!` alone publishes none.
 
