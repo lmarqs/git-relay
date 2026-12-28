@@ -1179,9 +1179,11 @@ func TestPushWithoutADaemonIsNoOutage(t *testing.T) {
 	s.writeShim()
 
 	_, stderr := c.refused(unconfirmed, "push", "origin", "HEAD:refs/heads/x")
-	// The pusher also reads why.
-	if !strings.Contains(stderr, "none.sock") {
-		t.Errorf("the push does not say why it failed:\n%s", stderr)
+	if want := "push refused: o/r: the publisher daemon gave no answer; ask the server's owner"; !strings.Contains(stderr, want) {
+		t.Errorf("the push does not say %q:\n%s", want, stderr)
+	}
+	if strings.Contains(stderr, s.dir) {
+		t.Errorf("the push names a path of the server:\n%s", stderr)
 	}
 	if _, err := os.Stat(filepath.Join(s.repo, "relay-outage")); err == nil {
 		t.Error("a daemon that does not answer was recorded as an outage of the upstream")
@@ -2123,8 +2125,9 @@ func TestServeStopsWhenItCannotHandOver(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	got := s.serve("git-upload-pack 'o/r.git'", "relay.gitShell="+s.path("missing"))
-	if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "git-serve: ") {
-		t.Errorf("serve = %+v, want exit 1 and a reason", got)
+	const want = "fetch refused: o/r: cannot start git-shell; ask the server's owner\n"
+	if got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
 }
 

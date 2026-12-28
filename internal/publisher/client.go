@@ -66,7 +66,7 @@ func (c Client) ReadLogin(ctx context.Context, url string) (relay.Login, error) 
 	if ctx.Err() != nil {
 		return relay.Login{}, fmt.Errorf("publisher daemon: %w", ctx.Err())
 	}
-	var answer answerError
+	var answer AnswerError
 	if errors.As(err, &answer) && answer.status == http.StatusNotFound {
 		return relay.Login{}, errors.New("publisher daemon: it is older than this git-relay; restart it")
 	}
@@ -76,13 +76,14 @@ func (c Client) ReadLogin(ctx context.Context, url string) (relay.Login, error) 
 	return relay.Login{}, err
 }
 
-// answerError is an answer of the daemon other than 200.
-type answerError struct {
+// AnswerError is an answer of the daemon other than 200, to a publish worded for
+// whoever pushes. Any other error of a call can hold the path of the socket.
+type AnswerError struct {
 	status int
 	text   string
 }
 
-func (e answerError) Error() string { return "publisher daemon: " + e.text }
+func (e AnswerError) Error() string { return "publisher daemon: " + e.text }
 
 // call asks the daemon on a connection of its own, so that ending ctx closes it
 // and the daemon stops working on the request.
@@ -117,7 +118,7 @@ func (c Client) call(ctx context.Context, path string, request, reply any) error
 		return fmt.Errorf("publisher daemon: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return answerError{response.StatusCode, strings.TrimSpace(string(answer))}
+		return AnswerError{response.StatusCode, strings.TrimSpace(string(answer))}
 	}
 	if err := json.Unmarshal(answer, reply); err != nil {
 		return fmt.Errorf("publisher daemon: %w", err)

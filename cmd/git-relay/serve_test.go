@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -275,5 +276,79 @@ func TestACancelledRequestIsNoFault(t *testing.T) {
 
 	if want := cancelledRequest; got != want || len(logged) != 0 {
 		t.Errorf("fault = %q and logged %q, want %q and nothing", got, logged, want)
+	}
+}
+
+func TestServeRefusesARepositoryItCannotReadAfterTheRefresh(t *testing.T) {
+	relaytest.Isolate(t)
+	root := t.TempDir()
+	relaytest.NewBare(t, filepath.Join(root, "o", "r.git"))
+	policy, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The refresh lists the refs first.
+	bin, listed := t.TempDir(), filepath.Join(t.TempDir(), "listed")
+	relaytest.WriteScript(t, filepath.Join(bin, "git"), `case "$*" in *for-each-ref*)
+if [ -e '`+listed+`' ]; then echo 'fatal: cannot read `+root+`' >&2; exit 128; fi
+: > '`+listed+`';; esac
+exec '`+git+`' "$@"`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-upload-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+
+	code, got := said(t, func() int {
+		return serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
+	})
+
+	const want = "fetch refused: o/r: cannot read the repository; ask the server's owner\n"
+	if code != 1 || got != want {
+		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "o/r") || !strings.Contains(logged[0], root) {
+		t.Errorf("logged %q, want one message that names o/r and %s", logged, root)
+	}
+}
+
+func TestHandOver(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, c := range map[string]struct {
+		ctx    context.Context
+		runs   bool
+		want   string
+		logged []string
+	}{
+		"git-shell does not start": {
+			context.Background(), true, "push refused: o/r: cannot start git-shell; ask the server's owner\n",
+			[]string{"refusing o/r: cannot start git-shell: run /srv/git-shell: no such file"},
+		},
+		"told to stop": {canceled, false, "push refused: o/r: " + cancelledRequest + "\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged []string
+			replaceLog(t, func(message string) { logged = append(logged, message) })
+			ran := false
+
+			code, got := said(t, func() int {
+				return handOver(c.ctx, "push", "o/r", func() error {
+					ran = true
+					return errors.New("run /srv/git-shell: no such file")
+				})
+			})
+
+			if code != 1 || got != c.want || ran != c.runs {
+				t.Errorf("handOver = %d, wrote %q, ran %v; want 1, %q, %v", code, got, ran, c.want, c.runs)
+			}
+			if !slices.Equal(logged, c.logged) {
+				t.Errorf("logged %q, want %q", logged, c.logged)
+			}
+		})
 	}
 }
