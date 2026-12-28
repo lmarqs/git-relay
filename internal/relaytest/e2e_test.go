@@ -2415,7 +2415,7 @@ func TestPushToAProtectedPath(t *testing.T) {
 	change("infra", "infra/main.tf")
 	c.git("push", "-q", "origin", "infra")
 
-	s.editPolicy("branches/protected_files.rego", `protected := {".github"}`, `protected := {"infra/"}`)
+	s.editPolicy("lib/content.rego", `protected := {".github"}`, `protected := {"infra/"}`)
 	c.git("push", "-q", "origin", "workflow")
 	change("more-infra", "infra/more.tf")
 	c.refused("push refused: more-infra: changes infra/more.tf, which is protected", "push", "origin", "more-infra")
