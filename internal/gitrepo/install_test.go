@@ -89,7 +89,7 @@ func TestFetchThenInstall(t *testing.T) {
 	}
 	refreshAndCompare := func(step string) {
 		t.Helper()
-		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		if got := managedRefs(t, r); !maps.Equal(got, want) {
@@ -148,11 +148,9 @@ func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
 	if got := refsIn(t, r.Path()); !maps.Equal(got, held) {
 		t.Errorf("refs = %v, want %v", got, held)
 	}
-	if want := (map[string]string{"main": main}); !maps.Equal(s.Heads, want) {
-		t.Errorf("Heads = %v, want %v", s.Heads, want)
-	}
-	if want := (map[string]string{"fix": fix, "agents/fix": nested}); !maps.Equal(s.Agents, want) {
-		t.Errorf("Agents = %v, want %v", s.Agents, want)
+	want := map[string]string{"main": main, "agents/fix": fix, "agents/agents/fix": nested}
+	if !maps.Equal(s.Branches, want) {
+		t.Errorf("Branches = %v, want %v", s.Branches, want)
 	}
 }
 
@@ -197,7 +195,7 @@ func TestRefreshPointsHeadAtAWorkersBranchByTheNameItIsShownUnder(t *testing.T) 
 			relaytest.Git(t, u.dir, "update-ref", "-d", step.deleted)
 		}
 		relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", step.upstreamHead)
-		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+		if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 			t.Fatal(err)
 		}
 		if head := relaytest.Git(t, r.Path(), "symbolic-ref", "HEAD"); head != step.want {
@@ -314,8 +312,8 @@ func TestFetchRemovesSymbolicRefsAndNotTheirTargets(t *testing.T) {
 
 			s := fetch(t, r)
 
-			if want := (map[string]string{"main": main}); !maps.Equal(s.Heads, want) {
-				t.Errorf("Heads = %v, want %v (listed upstream: %v)", s.Heads, want, listed)
+			if want := (map[string]string{"main": main}); !maps.Equal(s.Branches, want) {
+				t.Errorf("Branches = %v, want %v (listed upstream: %v)", s.Branches, want, listed)
 			}
 			if symbolic := symbolicRefsIn(t, r); symbolic != "" {
 				t.Errorf("still symbolic: %s", symbolic)
@@ -334,7 +332,7 @@ func TestInstallRecordsWhenItSucceeded(t *testing.T) {
 	}
 	u.push(t, u.work.Commit(t, "one", nil)+":refs/heads/main")
 	before := time.Now()
-	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous)); err != nil {
+	if _, err := relay.Refresh(context.Background(), r.Mirror(anonymous), "agents/"); err != nil {
 		t.Fatal(err)
 	}
 	at, ok := r.RefreshedAt()

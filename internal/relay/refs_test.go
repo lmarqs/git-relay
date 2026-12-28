@@ -7,11 +7,10 @@ import (
 )
 
 func TestMergeOf(t *testing.T) {
-	heads := map[string]string{"main": "m", "develop": "d"}
-	agents := map[string]string{"x": "old"}
 	for name, c := range map[string]struct {
-		prefix, head string
-		want         Merge
+		prefix BranchPrefix
+		head   string
+		want   Merge
 	}{
 		"the upstream's default branch":   {"agents/", "main", Merge{New: "new", Into: "m", Upstream: []string{"d", "m"}}},
 		"one below the prefix":            {"agents/", "agents/x", Merge{New: "new", Into: "old", Upstream: []string{"d", "m", "old"}}},
@@ -24,8 +23,12 @@ func TestMergeOf(t *testing.T) {
 		"a branch of the upstream that starts like the prefix": {"dev", "develop",
 			Merge{New: "new", Into: "d", Upstream: []string{"d", "m"}}},
 	} {
-		s := Snapshot{Upstream: "u", BranchPrefix: c.prefix, Head: c.head, Heads: heads, Agents: agents}
-		if got, ok := MergeOf(s, Update{"refs/heads/x", "old", "new"}); !reflect.DeepEqual(got, c.want) || ok != (c.want.Into != "") {
+		branches := map[string]string{"main": "m", "develop": "d"}
+		if c.prefix != "" {
+			branches[string(c.prefix)+"x"] = "old"
+		}
+		s := Snapshot{Upstream: "u", Head: c.head, Branches: branches}
+		if got, ok := MergeOf(s, c.prefix, Update{"refs/heads/x", "old", "new"}); !reflect.DeepEqual(got, c.want) || ok != (c.want.Into != "") {
 			t.Errorf("%s: %+v, %v; want %+v", name, got, ok, c.want)
 		}
 	}
@@ -35,7 +38,7 @@ func TestMergeOf(t *testing.T) {
 func TestMergeOfWithoutAnUpstream(t *testing.T) {
 	u := Update{"refs/heads/x", "old", "new"}
 	for head, want := range map[string]Merge{"h": {New: "new", Into: "h", Upstream: []string{"h"}}, "": {}} {
-		got, ok := MergeOf(Snapshot{Head: "main", LocalHead: head}, u)
+		got, ok := MergeOf(Snapshot{Head: "main", LocalHead: head}, "agents/", u)
 		if !reflect.DeepEqual(got, want) || ok != (head != "") {
 			t.Errorf("with the branch at %q: %+v, %v; want %+v", head, got, ok, want)
 		}

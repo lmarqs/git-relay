@@ -34,7 +34,8 @@ MUST, SHOULD and MAY are used as in [BCP 14](https://www.rfc-editor.org/info/bcp
 - It SHOULD say what to do next when that is not plain from the reason.
 - It MUST use the user's words: "GitHub cannot be reached", not the name of a function or a package.
 - It MUST NOT hold a credential or the text of a secret.
-- It goes through `say` or `relay.WithoutRetryPhrases`, for [the reason the Git page gives](../interfaces/git.md#messages).
+- A refusal comes from `internal/relay`, through `relay.Refusal` when `cmd/` has the reason. Any other message goes
+  through `say` or `relay.WithoutRetryPhrases`, for [the reason the Git page gives](../interfaces/git.md#messages).
 
 ## Settings
 

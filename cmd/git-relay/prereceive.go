@@ -22,33 +22,31 @@ import (
 // ref updates of a push on standard input, and takes all of them or none.
 func preReceive(ctx context.Context, s settings) int {
 	lock := gitrepo.InheritedLock(".")
-	updates, err := readUpdates(os.Stdin)
-	if err != nil {
-		say("push refused: %v", err)
-		return 1
-	}
+	name := servedName()
 	repo, err := gitrepo.Open(".")
 	if err != nil {
-		say("push refused: %v", err)
-		return 1
+		return refuse("push", name, fault(ctx, name, "cannot open the repository", err))
 	}
-	repo.SetBranchPrefix(s.branchPrefix)
-	name := hookName(repo)
+	if name == "" {
+		name = fullName(repo)
+	}
+	updates, err := readUpdates(os.Stdin)
+	if err != nil {
+		return refuse("push", name, fault(ctx, name, "cannot read what is pushed", err))
+	}
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
-		say("push refused: %s: %v", name, err)
-		return 1
+		return refuse("push", name, fault(ctx, name, "cannot read the repository", err))
 	}
 	if snapshot.Upstream != "" && lock == nil {
-		say("push refused: %s takes pushes only through git-serve", name)
-		return 1
+		return refuse("push", name, "takes pushes only through git-serve")
 	}
 	remote, err := gitrepo.RemoteOf(snapshot.Upstream)
 	if err != nil {
-		say("push refused: %s: %v", name, err)
-		return 1
+		return refuse("push", name, err.Error())
 	}
-	refusal := relay.AcceptPush(ctx, name, remote, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
+	actor := os.Getenv("GIT_ACTOR")
+	refusal := relay.AcceptPush(ctx, name, remote, actor, snapshot, s.branchPrefix, updates, relay.PushDeps{
 		Commits:    repo.Commits(),
 		Ask:        askPolicy(s),
 		RunChecks:  runChecks(s, repo.Path()),
@@ -56,10 +54,18 @@ func preReceive(ctx context.Context, s settings) int {
 		// git-receive-pack holds lock's open file too, so the lock outlasts this
 		// hook, as relay.PushDeps.Lock requires: neither unlock nor close it.
 		Lock: func(ctx context.Context) (map[string]string, error) {
-			if err := lock.Lock(ctx); err != nil {
+			err := lock.Lock(ctx)
+			if errors.Is(err, gitrepo.ErrLocked) {
 				return nil, err
 			}
-			return repo.Installed(ctx)
+			if err != nil {
+				return nil, errors.New(fault(ctx, name, "cannot lock the repository", err))
+			}
+			installed, err := repo.Installed(ctx)
+			if err != nil {
+				return nil, errors.New(fault(ctx, name, "cannot read the repository", err))
+			}
+			return installed, nil
 		},
 		Publish: publish(s, repo, name, snapshot.Upstream),
 		MarkOutage: func() {
@@ -76,15 +82,12 @@ func preReceive(ctx context.Context, s settings) int {
 	return 0
 }
 
-// hookName is the name serve found repo by. Without serve, repo's directories
-// spell it.
-func hookName(repo *gitrepo.Repo) string {
-	if name, served := os.LookupEnv(servedRepo); served {
-		// A check may push into another repository, whose hook would take the name.
-		os.Unsetenv(servedRepo)
-		return name
-	}
-	return fullName(repo)
+// servedName is the name serve found the repository by, "" without serve.
+func servedName() string {
+	name := os.Getenv(servedRepo)
+	// A check may push into another repository, whose hook would take the name.
+	os.Unsetenv(servedRepo)
+	return name
 }
 
 // runChecks runs every configured check in the repository at repoPath, in the
@@ -147,12 +150,13 @@ func publish(s settings, repo *gitrepo.Repo, name, upstream string) relay.Publis
 	return func(ctx context.Context, publications []relay.Publication) (relay.Outcome, error) {
 		quarantine, err := lentObjects(repo.Path(), os.Getenv("GIT_QUARANTINE_PATH"), publications)
 		if err != nil {
-			return relay.Outcome{}, fmt.Errorf("%w: %w", relay.ErrNotSent, err)
+			why := fault(ctx, name, "cannot lend the push to the publisher daemon", err)
+			return relay.Outcome{}, fmt.Errorf("%w: %s", relay.ErrNotSent, why)
 		}
 		session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
 		outcome, err := publisher.Client{Socket: s.socket}.Publish(session)(ctx, publications)
 		if err != nil {
-			say("push refused: %s: %v", name, err)
+			refuse("push", name, err.Error())
 		}
 		return outcome, err
 	}

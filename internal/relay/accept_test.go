@@ -150,7 +150,12 @@ func (f *fakePush) deps() PushDeps {
 
 func (f *fakePush) accept(t *testing.T, s Snapshot, us ...Update) string {
 	t.Helper()
-	return AcceptPush(t.Context(), "o/r", upstreamRemote, "worker-1", s, us, f.deps())
+	return f.acceptUnder(t, "agents/", s, us...)
+}
+
+func (f *fakePush) acceptUnder(t *testing.T, prefix BranchPrefix, s Snapshot, us ...Update) string {
+	t.Helper()
+	return AcceptPush(t.Context(), "o/r", upstreamRemote, "worker-1", s, prefix, us, f.deps())
 }
 
 func (f *fakePush) checkNothingPublished(t *testing.T) {
@@ -171,13 +176,11 @@ var upstreamRemote = Remote{Host: "github.com", Repo: RepoNamed("acme/api")}
 
 func pushSnapshot() Snapshot {
 	return Snapshot{
-		Upstream:     "https://github.com/o/r",
-		Head:         "main",
-		BranchPrefix: "agents/",
-		Heads:        map[string]string{"main": "m"},
-		Agents:       map[string]string{"x": "old", "y": "old"},
-		Tags:         map[string]string{"v0": "t0"},
-		Dolt:         map[string]string{"data": "olddata"},
+		Upstream: "https://github.com/o/r",
+		Head:     "main",
+		Branches: map[string]string{"main": "m", "agents/x": "old", "agents/y": "old"},
+		Tags:     map[string]string{"v0": "t0"},
+		Dolt:     map[string]string{"data": "olddata"},
 	}
 }
 
@@ -215,13 +218,11 @@ func TestAcceptFacts(t *testing.T) {
 		listed                             Range
 	}
 	from := func(new string, except ...string) Range { return Range{New: new, Except: except} }
-	noUpstream := Snapshot{Head: "main", BranchPrefix: "agents/"}
+	noUpstream := Snapshot{Head: "main"}
 	withMain := noUpstream
 	withMain.LocalHead = "m"
-	noPrefix := pushSnapshot()
-	noPrefix.BranchPrefix = ""
-	belowPrefix := pushSnapshot()
-	belowPrefix.Head = "agents/y"
+	underPrefix := pushSnapshot()
+	underPrefix.Head = "agents/y"
 	unborn := pushSnapshot()
 	unborn.Head = "unborn"
 	localToVet := []string{"new", "--not", "--glob=refs/heads/*"}
@@ -241,9 +242,9 @@ func TestAcceptFacts(t *testing.T) {
 			facts{"branches", "branch", "x", "agents/x", "rewrite", true, toVet, from("new", "old")}},
 		"a branch named like a Dolt ref": {pushSnapshot(), Update{"refs/heads/refs/dolt/data", "", "new"}, true,
 			facts{"branches", "branch", "refs/dolt/data", "agents/refs/dolt/data", "create", true, toVet, from("new", "m")}},
-		"no prefix": {noPrefix, Update{"refs/heads/fix", "", "new"}, true,
+		"no prefix": {pushSnapshot(), Update{"refs/heads/fix", "", "new"}, true,
 			facts{"branches", "branch", "fix", "fix", "create", true, toVet, from("new", "m")}},
-		"a default branch below the prefix": {belowPrefix, Update{"refs/heads/fix", "", "new"}, true,
+		"a default branch below the prefix": {underPrefix, Update{"refs/heads/fix", "", "new"}, true,
 			facts{"branches", "branch", "fix", "agents/fix", "create", true, toVet, from("new", "old")}},
 		"a default branch without a commit": {unborn, Update{"refs/heads/fix", "", "new"}, true,
 			facts{"branches", "branch", "fix", "agents/fix", "create", false, toVet, from("new")}},
@@ -265,7 +266,11 @@ func TestAcceptFacts(t *testing.T) {
 			f.commits, f.brought, f.files, f.merged = []Commit{added}, []Commit{added, known}, []File{file}, merged
 			f.found = map[string][]Finding{"scan": {{ID: "i", Rule: "r", Path: "p", Commit: "c1", Message: "m"}}}
 
-			checkRefusal(t, f.accept(t, c.s, c.u), "")
+			prefix := DefaultBranchPrefix
+			if name == "no prefix" {
+				prefix = ""
+			}
+			checkRefusal(t, f.acceptUnder(t, prefix, c.s, c.u), "")
 
 			listed := added
 			listed.New = true
@@ -325,7 +330,7 @@ func TestAcceptATagThatMovesBack(t *testing.T) {
 }
 
 func TestAcceptWithoutAKnownDefaultBranch(t *testing.T) {
-	guessed, detached := pushSnapshot(), Snapshot{BranchPrefix: "agents/"}
+	guessed, detached := pushSnapshot(), Snapshot{}
 	guessed.HeadGuessed = true
 	for name, s := range map[string]Snapshot{"upstream": guessed, "without an upstream": detached} {
 		for _, ref := range []string{"refs/heads/z", "refs/tags/z"} {
@@ -427,7 +432,7 @@ func TestAcceptSteps(t *testing.T) {
 	f := passingPush()
 	f.resolved = &resolved
 	checkRefusal(t, f.accept(t, s, branchUpdate), "")
-	merge, _ := MergeOf(s, branchUpdate)
+	merge, _ := MergeOf(s, "agents/", branchUpdate)
 	want := []call{
 		{"Kind", []any{"new"}},
 		{"IsAncestor", []any{"old", "new"}},
@@ -656,7 +661,7 @@ func TestAcceptMovedKeepsItsTextWhateverTheRepositoryIsCalled(t *testing.T) {
 	f := passingPush()
 	f.outcome = Outcome{Result: Moved}
 
-	got := AcceptPush(t.Context(), "o/behind", upstreamRemote, "worker-1", pushSnapshot(), []Update{branchUpdate}, f.deps())
+	got := AcceptPush(t.Context(), "o/behind", upstreamRemote, "worker-1", pushSnapshot(), "agents/", []Update{branchUpdate}, f.deps())
 
 	checkRefusal(t, got, "push refused: o/b-ehind: the upstream changed (non-fast-forward); fetch, merge and push again")
 }
@@ -772,7 +777,7 @@ func TestAcceptBreaksRetryPhrasesInEveryRefusal(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := passingPush()
 			s := pushSnapshot()
-			s.Agents["behind"] = "old"
+			s.Branches["agents/behind"] = "old"
 			tt.fail(f)
 			got := f.accept(t, s, tt.u)
 			checkRefusal(t, got, tt.want)

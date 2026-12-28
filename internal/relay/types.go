@@ -8,11 +8,10 @@ import (
 )
 
 type Snapshot struct {
-	Upstream                  string            // URL; "" when the repo has none
-	Head                      string            // branch HEAD names, even if unborn
-	HeadGuessed               bool              // the upstream names no default branch; Head is this server's own, for what a fetch shows
-	Heads, Agents, Tags, Dolt map[string]string // upstream refs: short name -> object, which for a tag may be a tag object
-	BranchPrefix              string            // the upstream's branches below it are Agents; "" for none
+	Upstream             string            // URL; "" when the repo has none
+	Head                 string            // branch HEAD names, even if unborn
+	HeadGuessed          bool              // the upstream names no default branch; Head is this server's own, for what a fetch shows
+	Branches, Tags, Dolt map[string]string // short name upstream -> object, which for a tag may be a tag object
 	// LocalHead is what Head holds in a repository without an upstream, which has
 	// none of the upstream's refs above. "" when the branch is unborn or there is an upstream.
 	LocalHead string
@@ -20,9 +19,6 @@ type Snapshot struct {
 	// upstream; nil when there is one.
 	LocalRefs []string
 }
-
-// DefaultBranchPrefix keeps the branches pushed apart from the upstream's own.
-const DefaultBranchPrefix = "agents/"
 
 type View struct {
 	Refs    map[string]string

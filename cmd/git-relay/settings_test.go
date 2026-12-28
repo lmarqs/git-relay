@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lmarqs/git-relay/internal/checks"
+	"github.com/lmarqs/git-relay/internal/relay"
 	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
@@ -68,7 +69,7 @@ func TestLoadSettingsKeepsTheDefaultsOfWhatIsNotSet(t *testing.T) {
 }
 
 func TestLoadSettingsBranchPrefix(t *testing.T) {
-	for content, want := range map[string]string{
+	for content, want := range map[string]relay.BranchPrefix{
 		"[relay]\n\troot = /r\n":           "agents/",
 		"[relay]\n\tbranchPrefix =\n":      "",
 		"[relay]\n\tbranchPrefix = bot-\n": "bot-",

@@ -69,9 +69,10 @@ const MaxRefs = 100
 // a ref that moved upstream and on no other, whatever names, paths or messages a
 // refusal carries. remote is what s.Upstream names.
 func AcceptPush(
-	ctx context.Context, repo string, remote Remote, actor string, s Snapshot, us []Update, d PushDeps,
+	ctx context.Context, repo string, remote Remote, actor string, s Snapshot, prefix BranchPrefix, us []Update,
+	d PushDeps,
 ) (refusal string) {
-	p := push{repo: repo, remote: remote, actor: actor, snapshot: s, deps: d}
+	p := push{repo: repo, remote: remote, actor: actor, snapshot: s, prefix: prefix, deps: d}
 	// What cannot work is found before any policy or check is asked.
 	reasons := p.impossible(ctx, us)
 	if len(reasons) == 0 {
@@ -88,6 +89,7 @@ type push struct {
 	repo, actor string
 	remote      Remote
 	snapshot    Snapshot
+	prefix      BranchPrefix
 	deps        PushDeps
 }
 
@@ -98,7 +100,7 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 	if len(us) > MaxRefs {
 		return []reason{{p.repo, fmt.Sprintf("pushes %d refs; %d at most", len(us), MaxRefs)}}
 	}
-	taken := refsBeside(p.snapshot, us)
+	taken := refsBeside(p.snapshot, p.prefix, us)
 	var found []reason
 	for _, u := range us {
 		n, known := namespaceOf(u.Ref)
@@ -117,9 +119,9 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 
 // refsBeside are the refs that a new one of a push has to be stored beside. Those
 // the push deletes count: Git cannot delete foo and create foo/bar at once.
-func refsBeside(s Snapshot, us []Update) []string {
+func refsBeside(s Snapshot, prefix BranchPrefix, us []Update) []string {
 	refs := slices.Clone(s.LocalRefs)
-	for ref := range ViewOf(s).Refs {
+	for ref := range ViewOf(s, prefix).Refs {
 		refs = append(refs, ref)
 	}
 	for _, u := range us {
@@ -198,10 +200,7 @@ func (p push) target(n namespace, u Update) string {
 	if n.prefix != branchPrefix || p.snapshot.Upstream == "" {
 		return name
 	}
-	if _, own := p.snapshot.Heads[name]; own {
-		return name
-	}
-	return p.snapshot.BranchPrefix + name
+	return p.prefix.upstream(name, p.snapshot.Branches)
 }
 
 func (p push) action(ctx context.Context, before, after Tip) (string, error) {
@@ -296,7 +295,7 @@ func (p push) addContent(ctx context.Context, in *RefInput, n namespace, u Updat
 		return err
 	}
 	in.Files = append(in.Files, files...)
-	if m, ok := MergeOf(p.snapshot, u); ok && n.prefix == branchPrefix {
+	if m, ok := MergeOf(p.snapshot, p.prefix, u); ok && n.prefix == branchPrefix {
 		preview, err := p.deps.Commits.MergeFiles(ctx, m)
 		if err != nil {
 			return err

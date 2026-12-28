@@ -17,10 +17,12 @@ func TestViewOf(t *testing.T) {
 			in: Snapshot{
 				Upstream: "https://github.com/o/r",
 				Head:     "main",
-				Heads:    map[string]string{"main": "m", "x": "upx", "foo": "f", "a/b": "ab"},
-				Agents:   map[string]string{"fix/x": "a1", "x": "agx", "foo/bar": "fb", "a": "aa", "foobar": "fx"},
-				Tags:     map[string]string{"v1": "t"},
-				Dolt:     map[string]string{"data": "d", "other/store": "o"},
+				Branches: map[string]string{
+					"main": "m", "x": "upx", "foo": "f", "a/b": "ab",
+					"bots/fix/x": "a1", "bots/x": "agx", "bots/foo/bar": "fb", "bots/a": "aa", "bots/foobar": "fx",
+				},
+				Tags: map[string]string{"v1": "t"},
+				Dolt: map[string]string{"data": "d", "other/store": "o"},
 			},
 			want: View{
 				Refs: map[string]string{
@@ -46,39 +48,39 @@ func TestViewOf(t *testing.T) {
 		{
 			name: "heads a default branch below the prefix by the name it is shown under",
 			in: Snapshot{
-				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
-				Agents: map[string]string{"trunk": "t"},
+				Upstream: "https://github.com/o/r", Head: "bots/trunk",
+				Branches: map[string]string{"bots/trunk": "t"},
 			},
 			want: View{Refs: map[string]string{"refs/heads/trunk": "t"}, Head: "trunk"},
 		},
 		{
 			name: "has no head when the upstream's own branch hides the default",
 			in: Snapshot{
-				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
-				Heads: map[string]string{"trunk": "own"}, Agents: map[string]string{"trunk": "t"},
+				Upstream: "https://github.com/o/r", Head: "bots/trunk",
+				Branches: map[string]string{"trunk": "own", "bots/trunk": "t"},
 			},
 			want: View{Refs: map[string]string{"refs/heads/trunk": "own"}},
 		},
 		{
 			name: "has no head when the default is left out for its name",
 			in: Snapshot{
-				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
-				Heads: map[string]string{"trunk/a": "own"}, Agents: map[string]string{"trunk": "t"},
+				Upstream: "https://github.com/o/r", Head: "bots/trunk",
+				Branches: map[string]string{"trunk/a": "own", "bots/trunk": "t"},
 			},
 			want: View{Refs: map[string]string{"refs/heads/trunk/a": "own"}, Skipped: []string{"trunk"}},
 		},
 		{
 			name: "does not head another branch shown under the hidden default's name",
 			in: Snapshot{
-				Upstream: "https://github.com/o/r", Head: "bots/trunk", BranchPrefix: "bots/",
-				Heads: map[string]string{"trunk": "own"}, Agents: map[string]string{"trunk": "t", "bots/trunk": "other"},
+				Upstream: "https://github.com/o/r", Head: "bots/trunk",
+				Branches: map[string]string{"trunk": "own", "bots/trunk": "t", "bots/bots/trunk": "other"},
 			},
 			want: View{Refs: map[string]string{"refs/heads/trunk": "own", "refs/heads/bots/trunk": "other"}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ViewOf(tt.in)
+			got := ViewOf(tt.in, "bots/")
 			if !maps.Equal(got.Refs, tt.want.Refs) {
 				t.Errorf("Refs = %v, want %v", got.Refs, tt.want.Refs)
 			}

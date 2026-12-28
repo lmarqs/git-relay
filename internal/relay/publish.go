@@ -76,7 +76,7 @@ func (p push) publishTogether(ctx context.Context, us []Update) string {
 
 // refuse refuses the whole push.
 func (p push) refuse(why string) string {
-	return refusalText("push", p.repo, []reason{{p.repo, why}})
+	return Refusal("push", p.repo, why)
 }
 
 func (p push) outcomeRefusal(o Outcome) string {

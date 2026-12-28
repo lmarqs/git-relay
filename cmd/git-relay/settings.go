@@ -36,7 +36,7 @@ var (
 type settings struct {
 	root, policy, gitShell          string
 	socket, state, appID, protocols string
-	branchPrefix                    string // "" for none
+	branchPrefix                    relay.BranchPrefix
 	// A push holds its repository's lock: one that holds it longer than a request
 	// waits for it (150 s, internal/gitrepo/lock.go) makes that request fail.
 	fetchTimeout, pushTimeout time.Duration
@@ -196,11 +196,11 @@ func setCommand(to *string, value string) error {
 
 // setBranchPrefix takes what makes a branch name when one is put after it, and
 // "" for no prefix.
-func setBranchPrefix(to *string, value string) error {
+func setBranchPrefix(to *relay.BranchPrefix, value string) error {
 	if value != "" && !relay.Publishable("refs/heads/"+value+"x") {
 		return fmt.Errorf("%q cannot begin a branch name", value)
 	}
-	*to = value
+	*to = relay.BranchPrefix(value)
 	return nil
 }
 

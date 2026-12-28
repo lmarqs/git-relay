@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -60,6 +61,20 @@ func logBriefly(message string) {
 	}
 }
 
+// cancelledRequest is all a client is told of a request that was told to stop.
+const cancelledRequest = "the request was cancelled; try again"
+
+// fault returns what a client is told when what fails on repo for err: err goes to
+// the log, for it can hold the server's paths. A request that was told to stop is
+// no fault. repo is "" for a push into one that has no name yet.
+func fault(ctx context.Context, repo, what string, err error) string {
+	if ctx.Err() != nil {
+		return cancelledRequest
+	}
+	logBriefly("refusing " + cmp.Or(repo, "a push") + ": " + what + ": " + err.Error())
+	return what + "; ask the server's owner"
+}
+
 // askPolicy asks the owner's policy, which it loads when first asked. A process
 // serves one request, so an edit applies from the next one.
 func askPolicy(s settings) relay.Ask {
@@ -83,6 +98,9 @@ func loadPolicy(s settings) relay.Ask {
 	}
 	return func(ctx context.Context, folder string, input any) ([]string, error) {
 		reasons, err := loaded.Ask(ctx, folder, input)
+		if err != nil && ctx.Err() != nil {
+			return nil, errors.New(cancelledRequest)
+		}
 		if err != nil {
 			return nil, cannotAnswer(err)
 		}

@@ -1074,7 +1074,7 @@ func TestPushOutsideServeRefused(t *testing.T) {
 		cmd, _, stderr := c.command("push", s.repo, "HEAD:refs/heads/x")
 		cmd.Env = append(append(cmd.Env, s.environment()...), "GIT_ACTOR=worker-1", "GIT_RELAY_LOCK_FD="+descriptor)
 		err := cmd.Run()
-		if want := "push refused: o/r takes pushes only through git-serve"; err == nil || !strings.Contains(stderr.String(), want) {
+		if want := "push refused: o/r: takes pushes only through git-serve"; err == nil || !strings.Contains(stderr.String(), want) {
 			t.Errorf("with GIT_RELAY_LOCK_FD=%q: %v, want %q in:\n%s", descriptor, err, want, stderr)
 		}
 	}
@@ -1283,7 +1283,7 @@ func TestAnAddressThatCannotBeToldRefuses(t *testing.T) {
 	for name, c := range map[string]struct{ config, want string }{
 		"no owner":           {"[remote \"github\"]\n\turl = https://user:secret@github.com/r\n", "the address in remote.github.url names no host, owner and repository"},
 		"a path":             {"[remote \"github\"]\n\turl = /srv/secret/r.git\n", "the address in remote.github.url names no host, owner and repository"},
-		"a config not Git's": {"[secret", "cannot read remote.github.url"},
+		"a config not Git's": {"[secret", "cannot read remote.github.url; ask the server's owner"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1315,11 +1315,36 @@ func TestServeReportsARefreshThatFailsHere(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.serve("git-upload-pack 'o/behind.git'", s.fakeShell())
-	if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "fetch refused: o/b-ehind: cannot refresh from the upstream: ") {
-		t.Errorf("serve = %+v", got)
+	want := "fetch refused: o/b-ehind: cannot refresh from the upstream; ask the server's owner\n"
+	if got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
-	if retryPhrases.MatchString(got.stderr) {
-		t.Errorf("%q holds a phrase bd retries on", got.stderr)
+}
+
+// Git's error for a lock file that it finds has several lines and the file's path.
+func TestAStaleLockOnTheServerRefusesWithoutItsPath(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	touch(t, filepath.Join(s.repo, "refs", "heads", "stuck.lock"))
+	relaytest.Git(t, s.upstream, "branch", "stuck", "main")
+
+	for verb, args := range map[string][]string{
+		"fetch": {"fetch", "origin"},
+		"push":  {"push", "origin", "HEAD:refs/heads/x"},
+	} {
+		want := verb + " refused: o/r: cannot refresh from the upstream; ask the server's owner"
+		_, stderr := c.refused(want, args...)
+
+		if strings.Contains(stderr, s.root) || strings.Contains(stderr, "stuck") {
+			t.Errorf("%s shows what is on the server:\n%s", verb, stderr)
+		}
+		// Git itself closes with lines of its own, which begin so or follow such a line.
+		written, _, _ := strings.Cut(stderr, "fatal: ")
+		if written != want+"\n" {
+			t.Errorf("%s: git-relay wrote %q, want %q", verb, written, want)
+		}
 	}
 }
 
@@ -1710,7 +1735,7 @@ func TestPushWithoutALinkableHookIsRefused(t *testing.T) {
 			spoil(t, s)
 			before := allRefs(t, s.repo)
 
-			c.refused("push refused: o/r: cannot link the pre-receive hook", "push", "origin", "HEAD:refs/heads/x")
+			c.refused("push refused: o/r: cannot link the pre-receive hook; ask the server's owner\n", "push", "origin", "HEAD:refs/heads/x")
 
 			if got := allRefs(t, s.repo); got != before {
 				t.Errorf("the repo holds\n%s\nwant\n%s", got, before)
@@ -1783,7 +1808,7 @@ func TestServeStopsWaitingForTheLockWhenToldTo(t *testing.T) {
 	if took := time.Since(stopped); took > 10*time.Second || cmd.ProcessState.ExitCode() != 1 {
 		t.Errorf("serve ended %v after SIGTERM with %v", took, cmd.ProcessState)
 	}
-	want := "fetch refused: o/r: cannot refresh from the upstream: context canceled\n"
+	want := "fetch refused: o/r: the request was cancelled; try again\n"
 	if stdout.String() != "" || stderr.String() != want {
 		t.Errorf("serve said %q and %q, want %q", stdout, stderr, want)
 	}
@@ -2138,16 +2163,14 @@ func TestPushNeverSentSaysWhy(t *testing.T) {
 	s := newServer(t)
 	c := s.clone("worker-1")
 	c.commit("work", "work\n")
-	// Once vetted, the relay's refs cannot be read, and Git's reason holds a
-	// phrase bd would retry on.
+	// Once vetted, the relay's refs cannot be read. Git's reason names the file and
+	// holds a phrase bd would retry on.
 	s.gitleaks("printf 'fetch first\\n' > " + quote(filepath.Join(s.repo, "packed-refs")))
 
-	_, stderr := c.refused("push refused: o/r: ", "push", "origin", "HEAD:refs/heads/x")
+	_, stderr := c.refused("push refused: o/r: cannot read the repository; ask the server's owner",
+		"push", "origin", "HEAD:refs/heads/x")
 
-	if !strings.Contains(stderr, "packed-refs") {
-		t.Errorf("the push does not say why it was never sent:\n%s", stderr)
-	}
-	for _, unwanted := range []string{"did not confirm", "nothing was sent"} {
+	for _, unwanted := range []string{"did not confirm", "nothing was sent", "packed-refs"} {
 		if strings.Contains(stderr, unwanted) {
 			t.Errorf("the push says %q:\n%s", unwanted, stderr)
 		}
@@ -2215,7 +2238,7 @@ func TestPushSharesTheQuarantineOnlyWhereThereIsRoom(t *testing.T) {
 		want  string
 	}{
 		"no room": {true, "the upstream changed (non-fast-forward)"},
-		"room":    {false, "push refused: o/r: nothing was sent: "},
+		"room":    {false, "push refused: o/r: nothing was sent: cannot lend the push to the publisher daemon; ask the server's owner"},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {

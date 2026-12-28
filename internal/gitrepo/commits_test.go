@@ -730,9 +730,9 @@ func TestMergeFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			merge, ok := relay.MergeOf(s, relay.Update{Ref: workerBranch, New: tip})
+			merge, ok := relay.MergeOf(s, "agents/", relay.Update{Ref: workerBranch, New: tip})
 			if !ok {
-				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
+				t.Fatalf("no merge into %q of %v", s.Head, s.Branches)
 			}
 
 			preview, err := commits{v.repo}.MergeFiles(context.Background(), merge)
@@ -840,9 +840,9 @@ func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			merge, ok := relay.MergeOf(s, relay.Update{Ref: workerBranch, New: tip})
+			merge, ok := relay.MergeOf(s, "agents/", relay.Update{Ref: workerBranch, New: tip})
 			if !ok {
-				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
+				t.Fatalf("no merge into %q of %v", s.Head, s.Branches)
 			}
 
 			preview, err := commits{v.repo}.MergeFiles(context.Background(), merge)
