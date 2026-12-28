@@ -13,7 +13,9 @@ that builds on old commits makes work that has to be redone.
 3. Git answers from the server's copy.
 
 All branches, tags and Dolt refs are shown. A branch below [the prefix](pushing.md#names-on-github) appears without it:
-`agents/fix` shows as `fix`. When GitHub also has a branch `fix`, that one is shown, and `agents/fix` is not.
+`agents/fix` shows as `fix`. When GitHub also has a branch `fix`, that one is shown, and `agents/fix` is not. A branch
+below the prefix is also left out when its short name cannot stand beside one of GitHub's, as `agents/foo/bar` beside
+`foo`, or `agents/a` beside `a/b`.
 
 The policy decides who reads a repository, not what in it: whoever may read it sees all of it.
 
