@@ -39,4 +39,4 @@ running `git`. It implements no part of the Git protocol.
   point anywhere.
 - The remerge diff shows nothing for a merge of more than two parents, so git-relay lists what such a merge changes
   against each parent. Whether to refuse it is for the policy.
-- Git brings the program no Go module: its one dependency is OPA, for [the policy](the-owners-policy-decides.md).
+- Git brings the program no Go module: its one direct dependency is OPA, for [the policy](the-owners-policy-decides.md).

@@ -2,8 +2,8 @@
 
 A Git server that vets pushes from untrusted agents and writes them through to GitHub.
 
-Stack: Go 1.27.5 with one dependency, OPA (`github.com/open-policy-agent/opa`), which only `internal/policy` imports. It
-drives the system `git` and `git-shell`, and runs the checks the server lists; its tests need `gitleaks` and `jq`.
+Stack: Go 1.27.5 with one direct dependency, OPA (`github.com/open-policy-agent/opa`), which only `internal/policy` imports.
+It drives the system `git` and `git-shell`, and runs the checks the server lists; its tests need `gitleaks` and `jq`.
 
 ## Commands
 

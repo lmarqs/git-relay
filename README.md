@@ -16,7 +16,8 @@ That is for you to say. git-relay ships no policy: until a server has one, it re
 
 On a repository that mirrors GitHub, the example lets `worker-*` and `user-*` keys push new commits to branches below
 `agents/` and to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`, among other things.
-The files of the example state each rule.
+No branch belongs to one key: any of them may fast-forward a branch another pushed. The files of the example state each
+rule.
 
 [Pushing](docs/features/pushing.md) and [Fetching](docs/features/fetching.md) say what git-relay does with a request,
 and what it refuses whatever the policy says.
@@ -89,7 +90,8 @@ SSH sessions.
    ```
 
 3. Uncomment the rule in `branches/secrets.rego` and `dolt/secrets.rego` of your policy.
-4. Run `git-relay policy test` again. It reads the configuration file to learn the names of the checks.
+4. Test the policy again, with the program of the release: `./git-relay policy test /etc/git-relay/policy`. It reads the
+   configuration file to learn the names of the checks.
 
 The scan reads the diffs `git log` prints, which have no text for a binary file.
 
@@ -97,20 +99,40 @@ The scan reads the diffs `git log` prints, which have no text for a binary file.
 
 A version of `git-relay` that reads no policy directory had its rules built in. A newer one has none, does not scan for
 secrets by itself, and refuses a configuration file that still has `hooks` or `gitleaks` in its `[relay]` section.
-Prepare everything with the new program before you replace the old one:
+Prepare everything with the new program before you replace the old one, as root in an unpacked release:
 
-1. [Install a policy](#install-a-policy). What `git-relay policy` set for a repository is no longer read, so write the
-   paths it protects into your policy. The example accepts every Dolt ref, not only the ones opted in.
-2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy. A file must set something: keep
-   `root` if nothing else is left. To go on scanning for secrets, [add the check](#add-a-check) to the copy.
-3. Test the policy with the copy:
+1. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
+   something: keep `root` if nothing else is left.
 
    ```sh
-   GIT_RELAY_CONFIG=/etc/git-relay/config.new ./git-relay policy test
+   cp -p /etc/git-relay/config /etc/git-relay/config.new
    ```
 
-4. Replace the program, put the copy in place of the configuration file, and restart `git-relay-publisher`.
-5. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
+2. Have the new program read the copy, in every command you run from this shell:
+
+   ```sh
+   export GIT_RELAY_CONFIG=/etc/git-relay/config.new
+   ```
+
+3. [Install a policy](#install-a-policy). What `git-relay policy` set for a repository is no longer read, so write the
+   paths it protects into your policy. The example accepts every Dolt ref, not only the ones opted in.
+4. To go on scanning for secrets, [add the check](#add-a-check), listing it in `config.new`: the old program refuses a
+   configuration file that lists one. Then test the policy with the new program:
+
+   ```sh
+   ./git-relay policy test
+   ```
+
+5. Replace the program, put the copy in place of the configuration file, and restart the publisher:
+
+   ```sh
+   unset GIT_RELAY_CONFIG
+   install -m 755 git-relay /usr/local/bin/git-relay
+   mv /etc/git-relay/config.new /etc/git-relay/config
+   systemctl restart git-relay-publisher
+   ```
+
+6. In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
    `git-relay sync`. The `git-relay policy OWNER/REPO` command is gone.
 
 ## Operate
@@ -159,7 +181,8 @@ mise run build
 mise x -- dist/git-relay publisher < /dev/null
 ```
 
-It refuses every request until you set `relay.policy` in `.data/config`, as to the absolute path of `examples/policy`.
+Fetches and pushes are refused until you set `relay.policy` in `.data/config`, as to the absolute path of
+`examples/policy`.
 
 [AGENTS.md](AGENTS.md) has the commands, terms and rules, for people and agents.
 

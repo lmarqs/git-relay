@@ -33,6 +33,6 @@ policy, only [an example](../../examples/policy), and refuses everything on a se
 - The facts are [a contract](../interfaces/policy.md#what-is-stable): changing or removing one is a breaking release.
 - What needs a program of its own, such as a secret scan, is [a check](../interfaces/checks.md), whose findings the
   policy judges.
-- git-relay depends on OPA, its one module beyond the standard library.
+- git-relay depends on OPA, its one direct dependency.
 - [The publisher daemon does not ask the policy](only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against):
   the rules hold for what comes through the hook.
