@@ -53,7 +53,7 @@ func scanner(bin, repoPath string, limit time.Duration,
 
 		err = cmd.Run()
 		if err == nil {
-			// gitleaks exits 0, having found nothing, when the Git it runs fails.
+			// gitleaks stops at what Git writes to stderr, a warning included, and exits 0.
 			if stderr.Len() > 0 {
 				return relay.Findings{}, errors.New(stderr.String())
 			}

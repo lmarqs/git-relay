@@ -274,7 +274,6 @@ func TestScanOtherExitsFail(t *testing.T) {
 	}
 }
 
-// gitleaks exits 0, with an empty report, when the Git it runs fails.
 func TestScanFailsWhenGitleaksReportsAnErrorButExitsZero(t *testing.T) {
 	bin := fake(t, "echo 'fatal: unable to read blob' >&2; echo '[]'")
 

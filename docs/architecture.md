@@ -128,7 +128,8 @@ of a Dolt ref also leaves out what that ref already holds upstream. In those com
 - no blob that Git's object walk lists as new is over 5 MiB, or 100 MiB on a Dolt ref, so a new path that reuses a
   large file of the commit it builds on passes;
 - gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
-  refuses the push.
+  refuses the push. So does any warning of the Git that gitleaks runs, because gitleaks stops scanning there. If that Git
+  is killed without a word, as when memory runs out, gitleaks does not say so and the push passes unscanned.
 
 One push publishes at most 100 refs.
 
