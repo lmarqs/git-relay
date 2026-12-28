@@ -5,7 +5,10 @@ set -euo pipefail
 mkdir -p .data/git .data/state .data/hooks
 ln -sfn "$PWD/dist/git-relay" .data/hooks/pre-receive
 
-[ ! -e .data/config ] || exit 0
+if [ -e .data/config ]; then
+  git config --file .data/config relay.hooks > /dev/null || git config --file .data/config relay.hooks "$PWD/.data/hooks"
+  exit 0
+fi
 cp config.example .data/config.new
 for key in relay.root relay.hooks publisher.state; do
   path=$(git config --file config.example "$key")
