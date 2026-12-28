@@ -15,26 +15,14 @@ server serves.
 
 ## Run a server
 
-Take the program from a [release](https://github.com/lmarqs/git-relay/releases), for Linux, or
-[build it](docs/architecture.md#build-and-test). Then:
+[What a server needs](docs/architecture.md#what-a-server-needs) helps you decide. Then
+[set up a server](docs/runbooks/set-up-a-server.md): the steps lead from Linux with Git and OpenSSH to a first push. Take
+the program from a [release](https://github.com/lmarqs/git-relay/releases), or
+[build it](docs/architecture.md#build-and-test).
 
-1. Set up [what a server needs](docs/architecture.md#what-a-server-needs): users, sshd, the systemd unit, the App.
-2. Write the [configuration file](docs/interfaces/configuration.md).
-3. [Install a policy](docs/runbooks/install-a-policy.md).
-4. [Add a repository](docs/runbooks/add-a-repository.md).
-5. To scan for secrets, [add a check](docs/runbooks/add-a-check.md).
-
-To upgrade from 0.6 or older, follow [these steps](docs/runbooks/upgrade-from-0.6.md) before you replace the program:
-otherwise it refuses every fetch and push.
-
-To upgrade from 0.7, follow [these steps](docs/runbooks/upgrade-from-0.7.md): otherwise a key can add any repository that
-your policy admits.
-
-To upgrade from 0.8, follow [these steps](docs/runbooks/upgrade-from-0.8.md): otherwise the program does not load your
-policy, and refuses every fetch and push.
-
-To upgrade from 0.9, follow [these steps](docs/runbooks/upgrade-from-0.9.md): otherwise the program refuses every
-push, and every fetch of a repository that is a symbolic link below `relay.root`, or whose owner is one.
+To upgrade from 0.9 or older, follow [the steps for your version](docs/runbooks/upgrade.md) before you replace the
+program. Otherwise it refuses every push, and with some versions every fetch, or lets a key add repositories you did not
+mean to serve.
 
 [The documentation](docs/README.md) has the rest: commands, settings, what happens to a push, and why.
 

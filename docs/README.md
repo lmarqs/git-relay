@@ -27,39 +27,47 @@ not change without a breaking release, and what may. A name, a format or an exit
 What git-relay does for its users, step by step, and what it does not do. A good page explains a behavior and why it is
 so, and names no output format.
 
-- [Pushing](features/pushing.md)
-- [Fetching](features/fetching.md)
+- [Pushing](features/pushing.md): how a push is judged and sent to GitHub, and what is refused whatever the policy says.
+- [Fetching](features/fetching.md): what a fetch shows, how a first use adds a repository, and what happens when GitHub
+  is down.
 
 ## Runbooks
 
 The steps of one job on a server, for whoever is doing it. A good page is named after the job, says what goes wrong
 without it, and links to the pages that explain.
 
-- [Install a policy](runbooks/install-a-policy.md)
-- [Add a repository](runbooks/add-a-repository.md)
-- [Add a check](runbooks/add-a-check.md)
-- [Upgrade from 0.6 or older](runbooks/upgrade-from-0.6.md)
-- [Upgrade from 0.7](runbooks/upgrade-from-0.7.md)
-- [Upgrade from 0.8](runbooks/upgrade-from-0.8.md)
-- [Upgrade from 0.9](runbooks/upgrade-from-0.9.md)
+- [Set up a server](runbooks/set-up-a-server.md): from Linux with Git and OpenSSH to a first push.
+- [Install a policy](runbooks/install-a-policy.md): starts one from the example, and says who may read and write it.
+- [Add a repository](runbooks/add-a-repository.md): says which are added on first use, or creates one by hand.
+- [Add a check](runbooks/add-a-check.md): scans pushes for secrets with gitleaks, or runs a program of your own.
+- [Troubleshoot refusals](runbooks/troubleshoot-refusals.md): from the message of a refused fetch or push to its cause.
+- [Upgrade](runbooks/upgrade.md): from any version up to 0.9, and back.
 
 ## Standards
 
 How to write something new that users will see, so that it fits what is there.
 
-- [Commands and messages](standards/commands-and-messages.md)
+- [Commands and messages](standards/commands-and-messages.md): how to name a command or setting and word a message.
 
 ## Decisions
 
-Why git-relay is built as it is, where another way was possible and changing course would be costly:
-[system Git](decisions/git-relay-runs-system-git.md),
-[no offline copy](decisions/writes-go-through-to-github-with-no-offline-fallback.md),
-[who holds the key](decisions/only-the-publisher-daemon-holds-the-app-key.md),
-[who says what may be pushed](decisions/the-owners-policy-decides.md).
+Why git-relay is built as it is, where another way was possible and changing course would be costly.
+
+- [git-relay runs system Git](decisions/git-relay-runs-system-git.md): why it implements no part of Git itself.
+- [Writes go through to GitHub, with no offline fallback](decisions/writes-go-through-to-github-with-no-offline-fallback.md):
+  why a push waits for GitHub, and nothing is served while GitHub is down.
+- [Only the publisher daemon holds the App key](decisions/only-the-publisher-daemon-holds-the-app-key.md): why the key
+  has a daemon and a user of its own, and what that does not protect against.
+- [The owner's policy decides](decisions/the-owners-policy-decides.md): why git-relay has no rules of its own on who may
+  push what.
 
 ## Architecture
 
 [One page](architecture.md) on the parts, the users they run as, the locks and what a server needs.
+
+## Glossary
+
+[One page](glossary.md) on what the words of these pages mean, such as upstream and actor.
 
 ## One subject, several pages
 

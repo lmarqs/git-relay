@@ -13,13 +13,13 @@ git-relay is young and used by one server. It serves every repository under its 
 [adds one from GitHub](features/fetching.md#a-repository-that-is-not-on-the-server) when a client first names it and
 the policy allows it.
 
-Below, a repository's *upstream* is the repository its `remote.github.url` names. A repository may have none; it then
-publishes nothing.
+Below, a repository's [upstream](glossary.md) is the repository its `remote.github.url` names. A repository may have
+none; it then publishes nothing.
 
-Dolt, a versioned database, can sync through a Git repository, keeping its data under `refs/dolt/`; `bd`, the Beads
+Dolt, a versioned database, can sync through a Git repository, keeping its data under `refs/dolt/`. `bd`, the Beads
 issue tracker, syncs this way. git-relay carries these refs beside branches and tags.
 
-Who may fetch and push, and what a push may hold, is [the owner's policy](decisions/the-owners-policy-decides.md):
+[The owner's policy](decisions/the-owners-policy-decides.md) says who may fetch and push, and what a push may hold.
 git-relay has no rule of its own on it, and refuses everything on a server without a policy.
 
 ## Decisions stay apart from connections
@@ -80,8 +80,8 @@ git push, over SSH
 The hook takes or refuses a push as a whole: one refused ref refuses every ref, and publishing to the upstream is
 atomic. The server's own refs are updated after that, by `receive-pack`, which updates them all or none only for a
 client that pushes with `--atomic`. Otherwise one update can fail while the others stay, for something the hook cannot
-see, such as a stale `.lock` file or, without an upstream, another push to the same ref meanwhile. With an upstream, the
-upstream then holds every pushed ref, `--atomic` or not, although the client is told that an update failed. A later
+see. That can be a stale `.lock` file or, without an upstream, another push to the same ref meanwhile. With an upstream,
+the upstream then holds every pushed ref, `--atomic` or not, although the client is told that an update failed. A later
 refresh copies them to the server, and is refused for as long as the cause remains.
 
 An unconfirmed push may have reached the upstream all the same; the next refresh then shows it. Without an upstream
@@ -100,9 +100,9 @@ When git-relay finds the upstream unreachable, it refuses requests for that repo
 again. Some failures on the server itself, such as a daemon that is not running, show the client the same message but
 start no pause: the next request tries at once.
 
-A refresh makes the branches, tags and Dolt refs equal the upstream's, with an upstream branch below
-`relay.branchPrefix` shown without it, unless the upstream has a branch that the shorter name would collide with. A
-repository with an upstream shows clients no other ref.
+A refresh makes the branches, tags and Dolt refs equal the upstream's. An upstream branch below `relay.branchPrefix` is
+shown without it, unless the upstream has a branch that the shorter name would collide with. A repository with an
+upstream shows clients no other ref.
 
 Git finds the `pre-receive` hook in `/usr/local/lib/git-relay/hooks`, one directory for all repositories, which
 [root owns](interfaces/configuration.md). `pre-receive` there is a link to git-relay. For each request, `git-serve`
@@ -110,7 +110,7 @@ gives Git that directory through the environment (`core.hooksPath`), which goes 
 takes every push where it finds no hook, so `git-serve` first checks that the link leads to its own program and that it
 can run it. Otherwise it refuses the push, and syslog gets the command that repairs the link.
 
-A hook file in a repository, or in a directory that its `config` names, does not run: neither for a push nor for the
+A hook file in a repository, or in a directory that its `config` names, does not run for a push. Nor does it run for the
 Git commands that git-relay runs itself, such as the fetch of a refresh.
 
 From version 2.54, Git also runs hooks that a repository's `config` defines as commands (`hook.NAME.command` and
@@ -128,9 +128,9 @@ The policy directory holds one folder for each question: `repos/` for every fetc
 and checks each input with it, and refuses the request when one does not fit.
 
 In outline, `repos/` is told the repository and where its upstream is, the key's name, whether it fetches or pushes, and
-whether the server has the repository already. The other folders are told the same of the repository and the key, what
-the push does to which ref, the commits it brings and which are new, the files the new ones change, and what each
-[check](interfaces/checks.md) found.
+whether the server has the repository already. The other folders are told the same of the repository and the key, and
+what the push does to which ref. They also get the commits it brings and which are new, the files the new ones change,
+and what each [check](interfaces/checks.md) found.
 
 New commits are those no branch of the upstream holds; without an upstream, those no branch of the repository holds. An
 update of a Dolt ref also leaves out what that ref already held. Tags and other Dolt refs do not count, so what only
@@ -173,6 +173,11 @@ it as it is.
 
 ## What git-relay keeps on disk
 
+Each repository is a bare one, owned by `git`, at `OWNER/REPO.git` in `relay.root`. `OWNER` and `REPO.git` must be real
+directories. `relay.root` may be a symbolic link, but git-relay serves nothing through a link below it. Whoever plants
+one could show clients a repository outside the root, or give one repository a second name that other rules of the
+policy fit.
+
 In each repository:
 
 | Ref or file | What it is |
@@ -195,49 +200,34 @@ upstream's change and the server's.
 
 ## What a server needs
 
-- Git 2.38 or later with `git-shell`, and OpenSSH.
-- What the configured checks need. [The gitleaks example](../examples/checks/gitleaks) needs `bash`, gitleaks, `jq`,
-  and `tee` and `wc` from coreutils.
-- A user `git` whose shell is `git-shell` and whose home is `relay.root`, and a user `git-relay` in group `git`, which
-  must be able to read the repositories.
-- `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
-  `restrict,environment="GIT_ACTOR=user-NAME" ssh-ed25519 ...`. The forced command is what has the policy asked.
-  `sshd` must accept neither `GIT_ACTOR` nor `GIT_RELAY_CONFIG` from clients (`AcceptEnv`).
-- The binary at `/usr/local/bin/git-relay`, and two links to it: `git-shell-commands/git-serve` in `relay.root`, and
-  `/usr/local/lib/git-relay/hooks/pre-receive`, without which every push is refused. The unit below makes the second
-  one, as root, before the daemon starts, and the daemon does not start when it cannot.
-- A [policy](interfaces/policy.md), which `git` can read. Who writes it decides what is pushed, so let only root.
-- A syslog daemon, to learn that the policy is missing, or why a refusal says to ask the server's owner: clients are not
-  told where the policy should be, nor that error of Git's or the file system's.
-- The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
-  only, and the App's ID as `publisher.credentials.github.appId`. Without an App, `key.pem` must exist and be empty, and
-  the ID is left out. The unit creates `/var/lib/git-relay`, the default `publisher.state`, and lets the daemon write
-  only there.
-- A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
-  nothing else but Metadata: Read, so give the App no other permission.
-- A `relay.root` that `git` can write to, for the repositories that git-relay adds.
-- Each repository, bare and owned by `git`, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to
-  `https://github.com/OWNER/REPO` if it has an upstream. git-relay has a login for no other host, and refuses pushes to
-  one. The first refresh deletes every branch, tag and Dolt ref that the upstream lacks, and resets those that differ
-  from it. Before you set the address, push what you want to keep to GitHub.
-- `OWNER` and `REPO.git` as real directories. `relay.root` may be a symbolic link, but git-relay serves nothing through
-  a link below it: whoever plants one could show clients a repository outside the root, or give one repository a second
-  name that other rules of the policy fit.
+[Set up a server](runbooks/set-up-a-server.md) has the steps, with who may read and write what. Before you decide to run
+git-relay, see that you can give it:
+
+- Linux on `amd64` or `arm64`, with systemd, OpenSSH, and Git 2.38 or later with `git-shell`.
+- Root on that server. git-relay takes two users of its own and a daemon, and changes the settings of `sshd`.
+- A way out to `github.com` and `api.github.com` over HTTPS. While it is cut, nobody can fetch or push a repository that
+  mirrors GitHub.
+- A GitHub App with **Contents: Read and write** and no other permission but Metadata: Read, installed on no more than
+  the repositories served. git-relay has a login for no other host. Without an App, it publishes nothing.
+- Disk space for all branches, tags and Dolt refs of each repository.
+- A [policy](interfaces/policy.md), which you write or adapt from the example, and the programs that your
+  [checks](runbooks/add-a-check.md) run.
+- A syslog daemon, which systemd's journal is too. It gets what clients are not told: that the policy is missing or
+  broken, and why a refusal says to ask the server's owner.
 
 ## Build and test
 
+[AGENTS.md](../AGENTS.md) has the commands. Run `mise install` before them: it provides Go, gitleaks, jq and the release
+tools. The tests also take `bash` and `git` with `git-shell` from the system.
+
+`mise run check` runs the cook check, gofmt, go vet, go test and the tests of the example policy. No check here runs
+git-relay as its two users.
+
+To build for a Linux server from another machine, name its system and processor:
+
 ```sh
-mise install
-mise run check                    # cook check, gofmt, go vet, go test, the example policy's tests
-mise run test:beads               # bd sync against a relay; needs bd 1.4.0 installed with mise
-mise run build                    # writes dist/git-relay
-mise run build --os linux --arch amd64   # the same, for a Linux server, from another machine
+mise run build --os linux --arch amd64
 ```
-
-`mise install` provides Go, gitleaks, jq and the release tools. The tests also take from the system `bash` and `git`
-with `git-shell`. They open Unix sockets, which some command sandboxes refuse.
-
-No check here runs git-relay as its two users.
 
 ## Why it is built this way
 

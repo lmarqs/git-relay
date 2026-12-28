@@ -30,8 +30,10 @@ It prints the archive's name and `OK`. Stay in this directory for the other step
 `git` serves clients and owns the repositories. `git-relay` runs the daemon that holds the App's key.
 
 ```sh
-useradd --system --user-group --home-dir /srv/git --no-create-home --shell "$(command -v git-shell)" --password '*' git &&
-  useradd --system --gid git --home-dir /nonexistent --no-create-home --shell "$(command -v nologin)" git-relay &&
+useradd --system --user-group --home-dir /srv/git --no-create-home \
+  --shell "$(command -v git-shell)" --password '*' git &&
+  useradd --system --gid git --home-dir /nonexistent --no-create-home \
+    --shell "$(command -v nologin)" git-relay &&
   install -d -o git -g git -m 750 /srv/git
 ```
 
@@ -57,8 +59,8 @@ Git starts it by a second name, `pre-receive`. The unit [makes that link](#8-sta
 
 ## 4. Have sshd run git-relay for every key
 
-Write `/etc/ssh/sshd_config.d/git-relay.conf`. If your `/etc/ssh/sshd_config` has no `Include` of that directory, put the
-first line above any `Match` in it, and the other two at its end:
+Write `/etc/ssh/sshd_config.d/git-relay.conf`. If your `/etc/ssh/sshd_config` has no `Include` of that directory, put
+the first line above any `Match` in it, and the other two at its end:
 
 ```
 PermitUserEnvironment GIT_ACTOR
@@ -94,8 +96,8 @@ With an App:
 
 1. On GitHub, in your settings or your organization's, open **Developer settings**, **GitHub Apps** and **New GitHub
    App**. Give it a name and a homepage URL, and deselect **Active** under the webhook.
-2. Let it do no more than git-relay asks for. The repository permissions are **Contents: Read & write** and
-   **Metadata: Read-only**; leave every other at **No access**. It is installed **Only on this account**.
+2. Let it do no more than git-relay asks for. The repository permissions are **Contents: Read & write** and **Metadata:
+   Read-only**; leave every other at **No access**. It is installed **Only on this account**.
 3. Note the **App ID** on the App's page, and generate a private key there, which your browser downloads.
 4. Install the App on **Only select repositories**, and select no more than the server is to serve.
    [Whoever takes over the `git` user](../decisions/only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against)
@@ -130,14 +132,14 @@ chown root:root /etc/git-relay/config && chmod 644 /etc/git-relay/config &&
 
 ## 7. Install a policy
 
-Without a policy, the server refuses everything. [Install one](install-a-policy.md), then test it as the user who reads
-it:
+Without a policy, the server refuses everything. [Install one](install-a-policy.md), readable by `git` and writable by
+root only: whoever writes it decides what is pushed. Then test it as the user who reads it:
 
 ```sh
 runuser -u git -- git-relay policy test
 ```
 
-It ends with `PASS` and the number of tests. Let only root write the directory: whoever writes it decides what is pushed.
+It ends with `PASS` and the number of tests.
 
 ## 8. Start the publisher daemon
 
@@ -156,8 +158,8 @@ systemctl is-active git-relay-publisher &&
   runuser -u git -- test /usr/local/lib/git-relay/hooks/pre-receive -ef /usr/local/bin/git-relay && echo linked
 ```
 
-It prints `active` and `linked`. Otherwise `journalctl -u git-relay-publisher` says why. The daemon first uses the key when a
-client names a repository on GitHub, so a wrong App ID or key shows only in step 11.
+It prints `active` and `linked`. Otherwise `journalctl -u git-relay-publisher` says why. The daemon first uses the key
+when a client names a repository on GitHub, so a wrong App ID or key shows only in step 11.
 
 Only root may write in `/usr/local/lib/git-relay/hooks`: whoever could replace the link could have pushes accepted
 without the policy.
@@ -183,8 +185,8 @@ The answer is `git-serve: there is no shell here, only git fetch and git push`. 
 
 ## 10. Choose a first repository
 
-With an App, there is nothing to do for a repository that the App is installed on, when the policy lets it be added:
-the first fetch adds it. Otherwise [add one by hand](add-a-repository.md). Without an App, leave out its address, so that
+With an App, there is nothing to do for a repository that the App is installed on, when the policy lets it be added: the
+first fetch adds it. Otherwise [add one by hand](add-a-repository.md). Without an App, leave out its address, so that
 pushes stay on the server.
 
 ## 11. Fetch and push
@@ -198,12 +200,12 @@ git clone git@relay.example:OWNER/REPO.git first-push &&
 ```
 
 The push ends with `first-push -> first-push`. For a repository on GitHub, GitHub now has the branch
-[`agents/first-push`](../features/pushing.md#names-on-github); delete it there. For another, `git ls-remote origin` lists
-the branch.
+[`agents/first-push`](../features/pushing.md#names-on-github); delete it there. For another, `git ls-remote origin`
+lists the branch.
 
 When a request is refused, the line that begins with `fetch refused:` or `push refused:` says why, and
-[Troubleshoot refusals](troubleshoot-refusals.md) what to do. On the server, `journalctl -t git-relay` shows what clients
-are not told.
+[Troubleshoot refusals](troubleshoot-refusals.md) what to do. On the server, `journalctl -t git-relay` shows what
+clients are not told.
 
 ## 12. Scan for secrets
 
