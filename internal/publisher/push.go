@@ -399,6 +399,11 @@ func (u upload) list(ctx context.Context, pubs []relay.Publication) (at map[stri
 func (u upload) compare(ctx context.Context) (result relay.Result, at map[string]string) {
 	at, _, err := u.list(ctx, u.pubs)
 	if err != nil {
+		// git also rejects a deletion for what only the listing shows: the ref is
+		// gone already.
+		if len(deletions(u.pubs)) > 0 {
+			return relay.Unreachable, nil
+		}
 		return relay.Refused, nil
 	}
 	result = relay.Accepted

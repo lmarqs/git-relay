@@ -798,3 +798,18 @@ func TestClassifyLostReply(t *testing.T) {
 		t.Errorf("classify = %d, %t, want %d, true", got, settled, relay.Unreachable)
 	}
 }
+
+// Without the listing nothing tells a deletion that was refused from one whose
+// ref is gone or moved.
+func TestARefusedDeletionThatCannotBeListedIsUnconfirmed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	old := f.shared("old")
+	f.setRef(branch, old)
+	f.hook(f.upstream, "pre-receive", "exit 1")
+	shadowGit(f, `case "$*" in *" ls-remote "*) exit 128 ;; esac`)
+
+	got := f.publish(relay.Publication{Ref: branch, Old: old})
+
+	wantResult(t, got, relay.Unreachable)
+}
