@@ -70,22 +70,26 @@ func (v vetting) orphan(t *testing.T, branch string) {
 	v.work.Git(t, "rm", "--quiet", "-r", "-f", "--ignore-unmatch", ".")
 }
 
+// touches returns the first of paths that the files of r change.
 func (v vetting) touches(t *testing.T, r relay.Range, paths ...string) string {
 	t.Helper()
-	touched, err := v.repo.Commits().Touches(context.Background(), r, paths)
-	if err != nil {
-		t.Fatal(err)
+	got := firstChanged(v.files(t, r), paths...)
+	old, err := v.repo.Commits().Touches(context.Background(), r, paths)
+	if err != nil || old != got {
+		t.Errorf("Touches = %q, %v; Files changes %q", old, err, got)
 	}
-	return touched
+	return got
 }
 
-func (v vetting) blobOver(t *testing.T, r relay.Range) string {
+// blobOver returns the path of the first file of r larger than limit.
+func (v vetting) blobOver(t *testing.T, r relay.Range, limit int64) string {
 	t.Helper()
-	path, err := v.repo.Commits().BlobOver(context.Background(), r, blobLimit)
-	if err != nil {
-		t.Fatal(err)
+	got := firstOver(v.files(t, r), limit)
+	old, err := v.repo.Commits().BlobOver(context.Background(), r, limit)
+	if err != nil || old != quotedIfUnusual(got) {
+		t.Errorf("BlobOver = %q, %v; Files has %q", old, err, got)
 	}
-	return path
+	return got
 }
 
 func toVet(s relay.Snapshot, ref, commit string) relay.Range {
@@ -318,11 +322,11 @@ func TestBlobOver(t *testing.T) {
 		"a space in the name":                      {"a b.bin", blobLimit + 1, "a b.bin"},
 		"a name below a directory, with an accent": {"d/é.bin", blobLimit + 1, "d/é.bin"},
 		"a name that starts as a change does":      {":100644 b", blobLimit + 1, ":100644 b"},
-		"a newline":                                {"quarter\nreport", blobLimit + 1, `"quarter\nreport"`},
-		"a leading newline":                        {"\nbig", blobLimit + 1, `"\nbig"`},
-		"a tab":                                    {"a\tb", blobLimit + 1, `"a\tb"`},
-		"a quote":                                  {`a"b`, blobLimit + 1, `"a\"b"`},
-		"a backslash":                              {`a\b`, blobLimit + 1, `"a\\b"`},
+		"a newline":                                {"quarter\nreport", blobLimit + 1, "quarter\nreport"},
+		"a leading newline":                        {"\nbig", blobLimit + 1, "\nbig"},
+		"a tab":                                    {"a\tb", blobLimit + 1, "a\tb"},
+		"a quote":                                  {`a"b`, blobLimit + 1, `a"b`},
+		"a backslash":                              {`a\b`, blobLimit + 1, `a\b`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -330,7 +334,7 @@ func TestBlobOver(t *testing.T) {
 
 			tip := v.commit(t, map[string]string{c.file: zeros(c.size)})
 
-			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != c.want {
+			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != c.want {
 				t.Errorf("BlobOver = %q, want %q", got, c.want)
 			}
 		})
@@ -355,11 +359,7 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 			tip := v.commit(t, map[string]string{"manifest": "store", "part": zeros(c.size)})
 
 			r := toVet(mirrored, "refs/dolt/data", tip)
-			got, err := v.repo.Commits().BlobOver(context.Background(), r, doltLimit)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != c.want {
+			if got := v.blobOver(t, r, doltLimit); got != c.want {
 				t.Errorf("BlobOver = %q, want %q", got, c.want)
 			}
 		})
@@ -375,9 +375,9 @@ func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
 	v.work.Git(t, "merge", "--quiet", "--no-ff", "--no-commit", side)
 	tip := v.commit(t, map[string]string{"in\nmerge": zeros(blobLimit + 1)})
 
-	got := v.blobOver(t, toVet(mirrored, workerBranch, tip))
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit)
 
-	if want := `"in\nmerge"`; got != want {
+	if want := "in\nmerge"; got != want {
 		t.Errorf("BlobOver = %q, want %q", got, want)
 	}
 }
@@ -389,7 +389,7 @@ func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
 	v.orphan(t, "other")
 	tip := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
 
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
 		t.Errorf("BlobOver = %q, want big.bin", got)
 	}
 }
@@ -404,7 +404,7 @@ func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 	tag := v.work.Git(t, "rev-parse", "refs/tags/large")
 	v.publish(t, tag)
 
-	got := v.blobOver(t, toVet(mirrored, workerBranch, tag))
+	got := v.blobOver(t, toVet(mirrored, workerBranch, tag), blobLimit)
 
 	if got != blob {
 		t.Errorf("BlobOver = %q, want the object's id %q", got, blob)
@@ -418,7 +418,7 @@ func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
 
 	tip := v.commit(t, map[string]string{"f": "1"})
 
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "" {
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "" {
 		t.Errorf("BlobOver = %q, want none", got)
 	}
 }
@@ -471,14 +471,14 @@ func TestRanges(t *testing.T) {
 		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": stored}}
 
 		for ref, want := range map[string]string{doltData: "", "refs/dolt/other": "table", workerBranch: "table"} {
-			if got := v.blobOver(t, toVet(s, ref, update)); got != want {
+			if got := v.blobOver(t, toVet(s, ref, update), blobLimit); got != want {
 				t.Errorf("a push to %s: BlobOver = %q, want %q", ref, got, want)
 			}
 		}
 
 		v.orphan(t, "compacted")
 		root := v.commit(t, map[string]string{"manifest": "three", "part": zeros(blobLimit + 2)})
-		if got := v.blobOver(t, toVet(s, doltData, root)); got != "part" {
+		if got := v.blobOver(t, toVet(s, doltData, root), blobLimit); got != "part" {
 			t.Errorf("an unrelated root: BlobOver = %q, want part", got)
 		}
 	})
@@ -500,7 +500,7 @@ func TestCommitsSeeQuarantinedObjects(t *testing.T) {
 	if err != nil || kind != relay.DoltStore {
 		t.Errorf("Kind = %v, %v; want DoltStore", kind, err)
 	}
-	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip)); got != "big.bin" {
+	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
 		t.Errorf("BlobOver = %q, want big.bin", got)
 	}
 }
@@ -570,20 +570,18 @@ func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
 	relaytest.Git(t, v.repo.Path(), "config", "gpg.program", gpg)
 	unsigned := v.commit(t, map[string]string{".github/x.yml": zeros(blobLimit + 1)})
 	head, message, _ := strings.Cut(v.work.Git(t, "cat-file", "commit", unsigned), "\n\n")
-	file := filepath.Join(t.TempDir(), "signed")
 	signature := "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"
-	if err := os.WriteFile(file, []byte(head+signature+message+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	signed := v.work.Git(t, "hash-object", "-t", "commit", "-w", file)
-	v.publish(t, signed)
+	signed := v.rawCommit(t, head+signature+message+"\n")
 	r := toVet(mirrored, workerBranch, signed)
 
 	if got := v.touches(t, r, ".github"); got != ".github" {
 		t.Errorf("Touches = %q, want .github", got)
 	}
-	if got := v.blobOver(t, r); got != ".github/x.yml" {
+	if got := v.blobOver(t, r, blobLimit); got != ".github/x.yml" {
 		t.Errorf("BlobOver = %q, want .github/x.yml", got)
+	}
+	if got := v.list(t, r); len(got) != 1 || got[0].ID != signed || got[0].Message != message {
+		t.Errorf("List = %+v, want %s alone", got, signed)
 	}
 }
 
@@ -759,10 +757,14 @@ func TestMergeTouches(t *testing.T) {
 				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
 			}
 
-			got, err := v.repo.Commits().MergeTouches(context.Background(), merge, []string{".github"})
+			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
 
-			if err != nil || (got == ".github") != c.want {
-				t.Errorf("MergeTouches = %q, %v; want a change: %v", got, err, c.want)
+			if got := firstChanged(files, ".github"); err != nil || (got == ".github") != c.want {
+				t.Errorf("MergeFiles = %+v, %v; want a change: %v", files, err, c.want)
+			}
+			old, err := v.repo.Commits().MergeTouches(context.Background(), merge, []string{".github"})
+			if err != nil || (old == ".github") != c.want {
+				t.Errorf("MergeTouches = %q, %v; want a change: %v", old, err, c.want)
 			}
 		})
 	}
