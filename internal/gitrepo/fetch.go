@@ -50,7 +50,8 @@ type mirror struct {
 	logIn LogIn
 }
 
-// Fetch reads the upstream in the time a fetch may take, every step counted.
+// Fetch reads the upstream in the time a fetch may take, every step counted but
+// putting back the dropped refs, which has a limit of its own.
 func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	if m.recentOutage() {
 		return relay.Snapshot{}, fmt.Errorf("%w: it failed less than %v ago", relay.ErrUnreachable, outageMemory)
@@ -63,6 +64,10 @@ func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	case err == nil:
 		return s, nil
 	case cancelled(caller):
+		var lost unrestored
+		if errors.As(err, &lost) {
+			return relay.Snapshot{}, errors.Join(context.Canceled, lost)
+		}
 		return relay.Snapshot{}, context.Canceled
 	case limit.Err() != nil:
 		// The upstream was not read in time, whatever step the time ran out in.
@@ -131,12 +136,15 @@ func (m mirror) download(ctx context.Context, upstream string) (unreached bool, 
 		failure := unreachable(login.Token, err)
 		if err := m.restore(ctx, dropped); err != nil {
 			// Not wrapped: what failed is the fetch, and errors.Is must find only that.
-			failure = errors.Join(failure, fmt.Errorf("restore the dropped refs: %v", err))
+			failure = errors.Join(failure, unrestored{fmt.Errorf("restore the dropped refs: %v", err)})
 		}
 		return true, failure
 	}
 	return false, m.keepDefaultBranch(ctx, defaultBranch)
 }
+
+// unrestored says that the dropped refs could not be put back.
+type unrestored struct{ error }
 
 // keepDefaultBranch records the branch the upstream names as its default, and
 // forgets the one kept when it names none.

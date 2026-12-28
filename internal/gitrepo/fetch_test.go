@@ -324,6 +324,26 @@ func TestFetchThatCannotRestoreTheRefsSaysSo(t *testing.T) {
 	}
 }
 
+func TestFetchCancelledThatCannotRestoreTheRefsSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	started := filepath.Join(t.TempDir(), "started")
+	refreshThatFails(t, r, on("fetch", "(: > '"+started+"'; exec sleep 60); exit 128")+"\n"+
+		on("update-ref", "if [ -e '"+started+"' ]; then echo 'no room' >&2; exit 1; fi"))
+
+	_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
+
+	var exit *exec.ExitError
+	if !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) || errors.As(err, &exit) {
+		t.Errorf("error = %v, want context.Canceled and neither the fetch's nor the restore's cause", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "restore the dropped refs: git update-ref") ||
+		!strings.Contains(err.Error(), "no room") {
+		t.Errorf("error = %v, want the restore's failure in it", err)
+	}
+	wantNoMark(t, r)
+}
+
 func TestFetchTimesOut(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
