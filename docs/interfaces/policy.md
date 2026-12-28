@@ -85,7 +85,8 @@ Tests are in files named `*_test.rego`, in the package `relay.<folder>_test`. Th
 [`git-relay policy test`](command-line.md) and are not part of the policy.
 
 Loading fails, naming the file and line, on a fact, a check or a helper that does not exist. A misspelled value, such as
-`"rewrit"`, loads: only a test finds it. A policy depends on its facts alone, so Rego's functions for the network, the
+`"rewrit"`, loads: only a test finds it. A test that reads what no file defines does not run
+either, since a misspelled rule would make it pass. A policy depends on its facts alone, so Rego's functions for the network, the
 clock and random numbers are left out.
 
 An edit applies from the next request.

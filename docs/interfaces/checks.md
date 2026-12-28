@@ -13,7 +13,6 @@ server runs the checks its [configuration](configuration.md) lists, and none oth
 
 A check runs once for each pushed ref, except a deletion, in the bare repository, as the `git` user. Git commands there
 see the new commits.
-A push that leaves out more commits than the variable can hold is refused.
 
 | Variable | Value |
 | --- | --- |
@@ -24,6 +23,8 @@ A push that leaves out more commits than the variable can hold is refused.
 | `GIT_RELAY_TARGET` | As `input.target` |
 | `GIT_RELAY_ACTION` | As `input.action` |
 | `GIT_RELAY_REVISIONS` | Arguments for `git log` or `git rev-list` that select the new commits: object IDs and `--not`. Split them at spaces |
+
+A push whose revisions are too long for a variable is refused.
 
 ## What it prints
 
