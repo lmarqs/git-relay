@@ -10,6 +10,10 @@ if [[ -n "$unformatted" ]]; then
   exit 1
 fi
 go vet ./...
+# CI has no Git identity, so a test that needs the user's has to fail here too. Without useConfigOnly, Git makes one up
+# from the machine's name.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true
 # -count=1: the import tests read other packages through `go list`, which the test cache does not see.
 go test -count=1 ./...
 go run ./cmd/git-relay policy test examples/policy
