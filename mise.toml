@@ -3,7 +3,7 @@ CGO_ENABLED = "0" # a static binary, whatever C library the server has
 GIT_RELAY_CONFIG = "{{config_root}}/.data/config"
 
 [tools]
-"github:lmarqs/the-cook" = "16.0.0"
+"github:lmarqs/the-cook" = "17.0.0"
 gitleaks = "8.30.1"
 go = "1.27.5"
 goreleaser = "2.20.7"
