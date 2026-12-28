@@ -24,8 +24,10 @@ of `acme` in `repos/names.rego` and `repos/names_test.rego`. Or, to refuse every
 write [the rule that refuses all](add-a-repository.md) to `repos/names.rego` and delete `repos/names_test.rego`.
 
 On a repository that mirrors GitHub, the example lets `worker-*` and `user-*` keys push new commits to branches below
-`agents/` and to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`, among other things.
-No branch belongs to one key: any of them may fast-forward a branch another pushed. The files state each rule.
+`agents/` and Dolt's own files to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`,
+among other things. No branch belongs to one key: any of them may fast-forward a branch another pushed. The files state
+each rule. `lib/content.rego` holds the protected paths and the largest number of merge parents, for branches and Dolt
+refs alike.
 
 The `git` user must be able to read the directory. Let only root write it: whoever writes it decides what is pushed.
 
