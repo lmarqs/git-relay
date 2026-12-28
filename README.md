@@ -26,6 +26,9 @@ Take the program from a [release](https://github.com/lmarqs/git-relay/releases),
 To upgrade from 0.6 or older, follow [these steps](docs/runbooks/upgrade-from-0.6.md) before you replace the program:
 otherwise it refuses every fetch and push.
 
+To upgrade from 0.7, follow [these steps](docs/runbooks/upgrade-from-0.7.md): otherwise a key can add any repository that
+your policy admits.
+
 [The documentation](docs/README.md) has the rest: commands, settings, what happens to a push, and why.
 
 ## Develop

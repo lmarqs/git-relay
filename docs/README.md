@@ -38,6 +38,7 @@ without it, and links to the pages that explain.
 - [Add a repository](runbooks/add-a-repository.md)
 - [Add a check](runbooks/add-a-check.md)
 - [Upgrade from 0.6 or older](runbooks/upgrade-from-0.6.md)
+- [Upgrade from 0.7](runbooks/upgrade-from-0.7.md)
 
 ## Standards
 

@@ -1,0 +1,52 @@
+---
+description: Upgrades a server from 0.7, giving its policy the rule that says what may be added.
+audience: Whoever runs git-relay 0.7 and wants a newer version
+---
+# Upgrade from 0.7
+
+The new program [adds a repository on its first use](../features/fetching.md#a-repository-that-is-not-on-the-server), and
+[`input.on_server`](../interfaces/policy.md#the-facts) is how a policy says which. Replace the program alone and a key can
+add whatever your policy admits. The rule cannot go in first either: 0.7 does not load a policy that reads the fact, and
+refuses everything.
+
+As root in an unpacked release:
+
+1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of
+   `/etc/git-relay/policy` here and below:
+
+   ```sh
+   cp -a /etc/git-relay/policy /etc/git-relay/policy.new
+   ```
+
+2. Add a rule on `input.on_server` to `repos/` in the copy. To add the repositories of one owner, copy the example's,
+   then put the owner's name, in lower case, in place of `acme` in it:
+
+   ```sh
+   cp examples/policy/repos/names.rego /etc/git-relay/policy.new/repos/names.rego
+   ```
+
+   To go on adding every repository by hand, write this to `repos/names.rego` in the copy instead:
+
+   ```rego
+   package relay.repos
+
+   deny contains "only repositories on the server may be used" if not input.on_server
+   ```
+
+3. In the copy's own tests of `repos/`, add `"on_server": true` to the facts, or the new rule refuses them.
+4. Test the copy with the new program:
+
+   ```sh
+   ./git-relay policy test /etc/git-relay/policy.new
+   ```
+
+5. Put the copy in place of the policy, then replace the program, and restart the publisher. Between the first two, the
+   old program cannot load the policy and refuses everything, so nothing is added that the rule would refuse. The old
+   policy stays in `policy.old`:
+
+   ```sh
+   mv /etc/git-relay/policy /etc/git-relay/policy.old &&
+     mv /etc/git-relay/policy.new /etc/git-relay/policy &&
+     install -m 755 git-relay /usr/local/bin/git-relay &&
+     systemctl restart git-relay-publisher
+   ```

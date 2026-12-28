@@ -159,42 +159,34 @@ func TestAddAtOnce(t *testing.T) {
 	root := t.TempDir()
 	var inside, done sync.WaitGroup
 	inside.Add(2)
-	both := make(chan struct{})
-	go func() { inside.Wait(); close(both) }()
-	// One that fails may never reach fill, where the other would wait for it.
-	failing, abandon := context.WithCancel(context.Background())
-	defer abandon()
 	var added [2]*Repo
 	var failed [2]error
 	for i := range added {
 		done.Add(1)
 		go func() {
 			defer done.Done()
+			// Also when this one never reaches fill or leaves it early, or the other waits for ever.
+			arrive := sync.OnceFunc(inside.Done)
+			defer arrive()
 			added[i], failed[i] = Add(context.Background(), root, "acme/api", addedURL, func(r *Repo) error {
 				// Neither sees the other's, nor its own.
 				if _, err := Find(root, "acme/api"); !errors.Is(err, ErrNotFound) {
 					t.Errorf("Find while adding: %v", err)
 				}
-				if got := listedPaths(t, root); len(got) != 0 {
-					t.Errorf("List while adding = %q", got)
+				if got, err := List(root); err != nil || len(got) != 0 {
+					t.Errorf("List while adding = %v, %v", got, err)
 				}
-				inside.Done()
-				select {
-				case <-both:
-				case <-failing.Done():
-				}
+				arrive()
+				inside.Wait()
 				return nil
 			})
-			if failed[i] != nil {
-				abandon()
-			}
 		}()
 	}
 	done.Wait()
 
 	want := filepath.Join(root, "acme", "api.git")
 	for i := range added {
-		if failed[i] != nil || added[i].Path() != want {
+		if failed[i] != nil || added[i] == nil || added[i].Path() != want {
 			t.Errorf("Add = %v, %v, want %q", added[i], failed[i], want)
 		}
 	}
