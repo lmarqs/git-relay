@@ -110,8 +110,14 @@ gives Git that directory through the environment (`core.hooksPath`), which goes 
 takes every push where it finds no hook, so `git-serve` first checks that the link leads to its own program and that it
 can run it. Otherwise it refuses the push, and syslog gets the command that repairs the link.
 
-A hook in a repository does not run: neither for a push nor for the Git commands that git-relay runs itself, such as
-the fetch of a refresh.
+A hook file in a repository, or in a directory that its `config` names, does not run: neither for a push nor for the
+Git commands that git-relay runs itself, such as the fetch of a refresh.
+
+From version 2.54, Git also runs hooks that a repository's `config` defines as commands (`hook.NAME.command` and
+`hook.NAME.event`). git-relay does not stop them, because no one setting of Git's does. They run as `git`, on pushes and
+refreshes, beside the `pre-receive` hook: they cannot replace it or lift its refusal. Clients cannot write to a `config`,
+but a repository that you copy onto the server brings its own. `git -C REPO.git config --get-regexp '^hook\.'` lists
+what it defines.
 
 ## The policy is asked about each request and each ref
 
