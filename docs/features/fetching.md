@@ -4,21 +4,21 @@ audience: Whoever wonders what a fetch from git-relay returns, or changes how fe
 ---
 # Fetching
 
-A fetch from git-relay shows what the repository's [upstream](../glossary.md) has at that moment: the repository on
-GitHub that it is read from. Someone may have pushed to GitHub directly, and an agent that builds on old commits makes
-work that has to be redone.
+A fetch from git-relay shows what the repository's [upstream](../glossary.md) has at that moment: the repository, on
+GitHub as a rule, that it is read from. Someone may have pushed to GitHub directly, and an agent that builds on old
+commits makes work that has to be redone.
 
 1. The policy's `repos/` folder says whether this key may read this repository. Someone who may not sees none of its
    branches. The policy is told where the repository is read from, so an address in `remote.github.url` that does not
    say its host, owner and name refuses the request.
 2. A repository that is not on the server yet [is added](#a-repository-that-is-not-on-the-server).
-3. git-relay fetches from the upstream and makes its own refs equal to the upstream's.
+3. git-relay fetches from the upstream and brings its own refs up to date with it.
 4. Git answers from the server's copy.
 
-All branches, tags and Dolt refs are shown. A branch below [the prefix](pushing.md#names-on-github) appears without it:
-`agents/fix` shows as `fix`. When the upstream also has a branch `fix`, that one is shown, and `agents/fix` is not. A
-branch below the prefix is also left out when its short name cannot stand beside one of the upstream's, as
-`agents/foo/bar` beside `foo`, or `agents/a` beside `a/b`.
+All tags and Dolt refs are shown, and all branches but those named here. A branch below
+[the prefix](pushing.md#names-on-github) appears without it: `agents/fix` shows as `fix`. When the upstream also has a
+branch `fix`, that one is shown, and `agents/fix` is not. A branch below the prefix is also left out when its short name
+cannot stand beside one of the upstream's, as `agents/foo/bar` beside `foo`, or `agents/a` beside `a/b`.
 
 A branch whose name without the prefix would be empty or one Git refuses keeps its full name, as `bot-.topic` with the
 prefix `bot-`.
@@ -64,4 +64,4 @@ A repository without an upstream asks nobody.
 
 Giving a repository an upstream, in `remote.github.url`, makes the upstream its source: the next fetch or push deletes
 every branch, tag and Dolt ref that the upstream does not have, and resets those that differ. Push what you want to keep
-to GitHub first.
+there first.

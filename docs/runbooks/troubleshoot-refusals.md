@@ -30,15 +30,15 @@ It begins `refusing OWNER/REPO: `, `refusing everything, for there is no policy:
 written nowhere.
 
 **`repo sync`** does the refresh that begins every fetch and push, and prints the whole error. For a refusal that says
-`cannot reach the upstream`, only this shows the cause: syslog gets nothing. Run it as `git`, because what root creates
-in a repository `git` may not be able to change:
+`cannot reach the upstream`, syslog gets nothing, so look here. Run it as `git`, because what root creates in a
+repository `git` may not be able to change:
 
 ```sh
 runuser -u git -- git-relay repo sync OWNER/REPO
 ```
 
-It prints nothing when the refresh works. While it says `it failed less than 30s ago`, it has not tried: run it again
-after 30 seconds.
+When the refresh works, it prints no more than a warning for each branch that is not shown. While it says
+`it failed less than 30s ago`, it has not tried: run it again after 30 seconds.
 
 **The publisher daemon's log** says why it did not start, and has a line for each push that it did not get to the
 upstream:
@@ -56,9 +56,9 @@ Every fetch and push is refused. Syslog says what is missing:
 
 | Syslog, after `refusing everything, for there is no policy: ` | Do |
 | --- | --- |
-| `/etc/git-relay/policy does not exist` | [Install a policy](install-a-policy.md), or correct `relay.policy` |
-| `/etc/git-relay/policy: holds no .rego file` | Install a policy. Files named `*_test.rego` do not count |
-| `/etc/git-relay/policy/repos does not exist` | Write the folder [`repos/`](../interfaces/policy.md), which decides who may fetch and push at all |
+| `/etc/git-relay/policy does not exist` | Correct `relay.policy`, or put the policy back. On a new server, [install one](install-a-policy.md) |
+| `/etc/git-relay/policy: holds no .rego file` | The same. Files named `*_test.rego` do not count |
+| `/etc/git-relay/policy/repos does not exist` | Put back or write the folder [`repos/`](../interfaces/policy.md), which decides who may fetch and push at all |
 
 ### `the policy on this server is broken or cannot be read`
 
@@ -70,15 +70,15 @@ runuser -u git -- git-relay policy test
 
 | Syslog, after `refusing, for the policy cannot answer: ` | Do |
 | --- | --- |
-| `undefined ref: input.checks.NAME`, with the name of a check | [List the check](add-a-check.md) in the configuration, or remove the rule that reads it |
+| `undefined ref: input.checks.NAME`, with the name of a check | [List the check](add-a-check.md) in the configuration again, or correct its name in the rule |
 | `permission denied` | Let `git` read the file, and only root write it |
-| `eval_builtin_error` | The policy loads, but the rule fails on some requests, so `policy test` can pass. Correct the rule, and add a test with the facts of the refused request |
-| Another error with a file and line | Correct the rule there |
+| `eval_builtin_error` | The policy loads, but the rule fails on some requests, so `policy test` can pass. Correct the rule so that it still refuses what it is for, and add a test with the facts of the refused request |
+| Another error with a file and line | Correct the mistake there, and keep the rule |
 
 ### `no policy for branches`, `no policy for tags`, `no policy for dolt`
 
-The policy lacks the folder of that name, so every push of such a ref is refused. Syslog gets nothing. Write
-[the folder](../interfaces/policy.md), or leave it out to refuse them all.
+The policy lacks the folder of that name, so every push of such a ref is refused. Syslog gets nothing. Put
+[the folder](../interfaces/policy.md) back or write it, or leave it out to refuse them all.
 
 ## The upstream and the GitHub App
 
@@ -89,22 +89,22 @@ The upstream may be down. Faults on the server give the same message, and then i
 
 | `repo sync` prints | Cause | Do |
 | --- | --- | --- |
-| `publisher daemon:` and `no such file or directory` or `connection refused` | The daemon is not running | See its log, remove the cause and start it |
-| `publisher daemon:` and `permission denied` | `git` may not open the daemon's socket | Run the daemon with the [unit of the release](../../systemd/git-relay-publisher.service), which gives the socket to the group `git` |
+| `publisher daemon:` and `no such file or directory` or `connection refused` | The daemon is not running, or listens elsewhere than `publisher.socket` says | See its log, correct what is wrong and restart it |
+| `publisher daemon:` and `permission denied` | `git` may not open the daemon's socket, or `publisher.socket` names another path | Compare the setting with where the socket is. Run the daemon with the [unit of the release](../../systemd/git-relay-publisher.service), which gives the socket to the group `git` |
 | `the App key is not an RSA private key` | `/etc/git-relay/key.pem` holds something else | Put the App's private key there and restart the daemon |
 | `401 Unauthorized` | GitHub does not accept the App's ID with this key, or the server's clock is wrong | Correct the clock, `publisher.credentials.github.appId` or the key, and restart the daemon |
 | `it is older than this git-relay; restart it` | The program was replaced under a running daemon | Restart the daemon |
-| `could not read Username for 'https://github.com'` | The App is not installed on the repository, which is private or does not exist | Install the App on it, or correct `remote.github.url` |
-| `context deadline exceeded` | The refresh took longer than `relay.fetchTimeout` | Raise it when the repository is large; otherwise look at the network |
+| `could not read Username for 'https://github.com'` | The App is not installed on the repository, which is private or does not exist | Install the App on it. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `publisher daemon:` and `context deadline exceeded` | GitHub's API, or the daemon, did not give a login in time | Look at the network and at GitHub's status |
+| `context deadline exceeded` alone | The fetch took longer than `relay.fetchTimeout` | Raise it when the repository is large; otherwise look at the network |
 | `Could not resolve host`, or another failure to connect | The network or GitHub | Restore the connection, or wait |
 | `git fetch:` and `insufficient permission`, `.lock': File exists` or another error about a file | The fetch cannot write to the repository | As for [`cannot refresh from the upstream`](#cannot-refresh-from-the-upstream-ask-the-servers-owner) |
 
 `repo sync` does not know a repository that is not on the server yet: it says `no such repository`. When the message
-comes for such a one, run it for another repository on GitHub. If that works, the first download probably takes longer
-than `relay.fetchTimeout`.
+comes for such a one, run it for another repository on GitHub. If that works, the cause is this repository's own: its
+first download takes longer than `relay.fetchTimeout`, or GitHub gives the App no login for it.
 
-The daemon refuses to start with `the App key is set and its ID is empty` or `the App ID is set and its key is empty`:
-set both, or neither for a server without an App.
+With `the App key is set and its ID is empty`, or the reverse, the daemon does not start: set both, or neither.
 
 ### `not on this server, and the GitHub App cannot reach it; ask the server's owner to add it`
 
@@ -126,15 +126,16 @@ The rest of the line is the answer, and the daemon's log has it too:
 | --- | --- |
 | `the GitHub App is not installed on OWNER/REPO` | Install the App on it. Without the App, a public repository can be fetched but not pushed |
 | `no GitHub App on this server` | Give the server an App: its ID in the configuration and its key in `/etc/git-relay/key.pem` |
-| `git-relay has no login for the address in remote.github.url` | Only repositories on github.com can be pushed to. Correct the address |
-| `unsupported GitHub address: use https://github.com/<owner>/<repo>` or `the upstream URL must be an https URL without credentials` | Write the address as `https://github.com/OWNER/REPO` |
+| `git-relay has no login for the address in remote.github.url` | git-relay publishes only to github.com. If the address is wrong, [change it with care](#the-address-in-remotegithuburl-names-no-host-owner-and-repository) |
+| `unsupported GitHub address: use https://github.com/<owner>/<repo>` or `the upstream URL must be an https URL without credentials` | Write the address of the same repository as `https://github.com/OWNER/REPO` |
 | `422 Unprocessable Entity` | GitHub gave the App no login that writes. See that the App has **Contents: Read and write**, and that this is accepted where it is installed |
-| `remote: ` and a text of GitHub's | A rule of GitHub's, such as branch protection. Change it there, or leave it to the pusher |
+| `remote: ` and a text of GitHub's | GitHub's own rules refuse the push, such as branch protection. The pusher has to follow them |
 
 ### `the publisher daemon gave no answer; ask the server's owner`
 
-The daemon answered during the refresh, and stopped before the push was done. Syslog has the error. Look for it, and for
-what to do, [among the first two causes above](#cannot-reach-the-upstream-try-again-later).
+The daemon was gone when the push asked it, went away before it answered, or gave an answer that cannot be read. Syslog
+has the error. For one that names the socket, do as for
+[the first two causes above](#cannot-reach-the-upstream-try-again-later); otherwise see the daemon's log.
 
 ### `publisher daemon: ...`
 
@@ -161,54 +162,56 @@ Syslog gets nothing. Show the address:
 runuser -u git -- git -C /srv/git/OWNER/REPO.git config --get-all remote.github.url
 ```
 
-It lacks a part, as `https://github.com/REPO` does, or is a path or holds a query. If the repository holds work that is
-not on GitHub, push that there first, because
-[the first refresh deletes it](../features/fetching.md#the-first-fetch-replaces-what-is-there). Then set the address:
+It lacks a part, as `https://github.com/REPO` does, or is a path or holds a query. Establish which repository it should
+name: [the first refresh deletes](../features/fetching.md#the-first-fetch-replaces-what-is-there) every branch, tag and
+Dolt ref that this one lacks. So keep a copy, and set the address only then:
 
 ```sh
-runuser -u git -- git -C /srv/git/OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO
+cp -a /srv/git/OWNER/REPO.git /root/REPO.git.before &&
+  runuser -u git -- git -C /srv/git/OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO
 ```
 
 ### `cannot open the repository; ask the server's owner`
 
 Syslog ends in `is a symbolic link, which git-relay does not serve` when `OWNER` or `REPO.git` is a link. Put the
 directory itself in the place of the link, owned by `git`. To keep the repositories on another disk, move them all there
-and make `/srv/git` the link, which git-relay follows.
-
-With another error, Git could not open the repository when a push arrived there; the line has Git's reason.
+and make `/srv/git` the link, which git-relay follows. With another error, Git could not open the repository when a push
+arrived there.
 
 ### `cannot refresh from the upstream; ask the server's owner`
 
-The upstream may be fine: git-relay cannot change its own copy, or `REPO.git` is no repository. A repository without an
-upstream can get this message too. Syslog has the error:
+git-relay cannot change its own copy, even of a repository without an upstream. Syslog has the error:
 
 - `Permission denied` or `permission denied`: a file or directory belongs to another user, as after a Git command that
   root ran there. Give all of it back: `chown -hR git:git /srv/git/OWNER/REPO.git`. For a repository that was just being
   added, `git` has to own `/srv/git` and the `OWNER` directory in it.
-- `Unable to create '....lock': File exists`: a Git process was killed and left its lock file. See with `fuser -v FILE`
-  that no process has the file open and with `pgrep -u git -a git` that none works on the repository, then delete that
-  file.
-- `not a git repository`: the directory is empty or damaged. Look at what it holds before you delete it. Without it, the
-  next request adds the repository again, if the policy and the App allow it. One without an upstream has no other copy:
-  restore it from a backup.
+- `Unable to create '....lock': File exists`: a Git process holds that file, or was killed and left it. Removing it
+  under a running one can lose an update. Keep `git` from logging in over SSH, stop the daemon and whatever else runs
+  git-relay, and wait until `pgrep -u git -a` lists nothing. Then remove the one file that syslog names, and let them
+  start again.
+- `not a git repository`: the directory is empty or damaged, and may hold the only copy of some refs, objects or
+  settings. Move it out of `/srv/git`, and keep it until you know that a new copy or a backup holds everything.
 - `No space left on device`: make room.
 
 ### `cannot read remote.github.url; ask the server's owner`
 
-`git` cannot read `/srv/git/OWNER/REPO.git/config`, or the file is not valid. Syslog has the line number of the mistake,
-or `Permission denied`.
+Syslog has the reason. For `Permission denied`, give the repository back to `git`, as
+[above](#cannot-refresh-from-the-upstream-ask-the-servers-owner). For a `bad config line`, correct that line of
+`REPO.git/config` and keep the address in it: without one, the repository has no upstream, and pushes stay on the
+server.
 
-### `locked by another operation`
+### `the repository is locked by another operation; try again later`, `locked by another operation`
 
 For 150 seconds, other requests held the repository's lock, one after the other or one for all that time. Syslog gets
-nothing. Show who holds it now:
+nothing. See which processes have the lock file open, and what they and their children do, and for how long:
 
 ```sh
-lslocks -o COMMAND,PID,PATH | grep OWNER/REPO.git/git-sync.lock
+fuser -v /srv/git/OWNER/REPO.git/git-sync.lock
+ps -u git -o pid,ppid,etime,args --forest
 ```
 
-A refresh ends after `relay.fetchTimeout` and a publication after `publisher.pushTimeout`. Keep both well below 150
-seconds. If one process still holds the lock after that time, see what it is and end it.
+Some only wait for the lock. The wait does not prove that the one that holds it is stuck: it may be updating refs. Keep
+`relay.fetchTimeout` and `publisher.pushTimeout` well below 150 seconds.
 
 ## The push
 
@@ -216,8 +219,7 @@ seconds. If one process still holds the lock after that time, see what it is and
 
 Every push is refused, and fetches go on. The hook, `/usr/local/lib/git-relay/hooks/pre-receive`, is missing, leads to
 another program than the one that `sshd` started, or cannot be run by `git`. Syslog ends with the command that repairs
-it, after `as root, run: `. Restarting the daemon makes the link again too. If the message stays, compare
-[`relay.hooks`](../interfaces/configuration.md) with where the link is.
+it, after `as root, run: `. Run that one: restarting the daemon does not repair every case.
 
 ### `check "NAME": ...`
 
@@ -241,10 +243,10 @@ For an object that Git is `unable to read`, look for damage with
 
 ### `takes pushes only through git-serve`
 
-The push came to the repository past `git-serve`: over a path on the server, or through an `sshd` without
-`ForceCommand git-serve` for the `git` user. Close that way. The hook ran there only because the `config` of the
-repository names its directory. Without that, Git would have taken such a push, and the policy would not have been
-asked.
+The push came past `git-serve`, over a path on the server or through an `sshd` without `ForceCommand git-serve` for the
+`git` user. Close that way: where the repository's `config` does not name the hook's directory, Git takes such a push
+without asking the policy. Or `git-sync.lock` in the repository was deleted or replaced while the push ran: find what
+does that.
 
 ## `git-relay: /etc/git-relay/config: ...`
 
@@ -258,11 +260,10 @@ These end in `ask the server's owner` as well, and syslog has the error of each:
 
 | Message | What failed |
 | --- | --- |
-| `cannot start git-shell` | `relay.gitShell` names no program that `git` can run |
+| `cannot start git-shell` | Handing the request over: `relay.gitShell` names no program that `git` can run, or `git` cannot enter `/srv/git` |
 | `cannot read the repository` | Git, on the repository's refs or its `config` |
 | `cannot lock the repository` | The lock file, `git-sync.lock` in the repository |
 | `cannot read what is pushed` | The hook, on what Git told it of the push |
 | `nothing was sent: cannot lend the push to the publisher daemon` | Making the pushed objects readable for the daemon |
 
-If syslog names a file, see that `git` owns it and that its disk has room. Then have the client try again: a refused
-request leaves nothing to clean up.
+If syslog names a file, see that `git` owns it and that its disk has room. Then have the client try again.

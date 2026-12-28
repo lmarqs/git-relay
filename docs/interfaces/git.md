@@ -28,14 +28,14 @@ The part before the reason is the repository when the whole request is refused, 
 name, any other ref in full, as `refs/tags/v1`. Each reason has a line. After 20, one line says how many were left out.
 
 A request can be refused although nothing is wrong with it. These reasons say so. In them, the
-[upstream](../glossary.md) is the repository on GitHub that the server fetches from and publishes to:
+[upstream](../glossary.md) is the repository that the server fetches from and publishes to, on GitHub as a rule:
 
 | Reason holds | Refuses | Do |
 | --- | --- | --- |
 | `the upstream changed (non-fast-forward); fetch, merge and push again` | A push | Fetch, merge and push again |
 | `the upstream did not confirm the push; push again later` | A push | Fetch first: the upstream may have it already. For 30 seconds, that fetch can get the next reason |
 | `cannot reach the upstream; try again later` | A fetch or a push | Try again after 30 seconds. Until then, the server may refuse without trying |
-| `locked by another operation` | A fetch or a push | Try again. Others kept the repository busy for 150 seconds |
+| `the repository is locked by another operation; try again later`, or for a push also `locked by another operation` | A fetch or a push | Try again. Others kept the repository busy for 150 seconds |
 | `the request was cancelled; try again` | A fetch or a push | Try again. If a push gets the second reason too, do what that one asks |
 
 A push that is cancelled while git-relay looks at its commits can get another reason instead, such as

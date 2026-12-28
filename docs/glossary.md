@@ -13,8 +13,8 @@ gives the name its meaning.
 _Avoid_: user, account, client, which is the program that connects
 
 **Branch prefix**:
-What git-relay puts before the name of a branch that the upstream does not have, `agents/` unless
-[`relay.branchPrefix`](interfaces/configuration.md) says otherwise.
+What git-relay puts before the name of a branch that the upstream does not have: the setting
+[`relay.branchPrefix`](interfaces/configuration.md).
 _Avoid_: namespace, agent prefix
 
 **Check**:
@@ -52,8 +52,9 @@ gives out logins to read from it. "The daemon" or "the publisher", for short.
 _Avoid_: publishing service, App daemon
 
 **Refresh**:
-To fetch from the upstream and make the repository's branches, tags and Dolt refs equal the upstream's. Every fetch and
-push of a repository with an upstream begins with one.
+To fetch from the upstream and make the repository show the upstream's branches, tags and Dolt refs, with
+[the exceptions the fetching page gives](features/fetching.md). Every fetch and push of a repository with an upstream
+begins with one.
 _Avoid_: sync, except in the command `repo sync`; update
 
 **Server's owner**:
@@ -62,7 +63,7 @@ Whoever runs the server: they write its configuration and its policy, and can be
 _Avoid_: owner alone, where `OWNER` could be meant; administrator, operator
 
 **Upstream**:
-The repository, on GitHub, that a repository on the server is read from and published to: the one its
-`remote.github.url` names. A repository can have none; it then exists on the server alone. "GitHub" is the site, its App
-or its API, and not this role.
+The repository that `remote.github.url` names in a repository on the server, which is read from it and published to it.
+git-relay publishes only to GitHub, but reads from other hosts too. A repository can have no upstream; it then exists on
+the server alone. "GitHub" is the site, its App or its API, and not this role.
 _Avoid_: remote, origin, GitHub address
