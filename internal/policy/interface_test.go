@@ -72,7 +72,7 @@ func givenFacts(t *testing.T) map[string]map[string]any {
 		given[folder] = facts
 		return nil, err
 	}
-	relay.Admit(t.Context(), ask, "o/r", "user-1", "push")
+	relay.Admit(t.Context(), ask, "o/r", "user-1", "push", true)
 	updates := []relay.Update{{Ref: "refs/heads/a", New: "1"}, {Ref: "refs/tags/v", New: "1"}, {Ref: "refs/dolt/d", New: "1"}}
 	refusal := relay.AcceptPush(t.Context(), "o/r", "user-1", relay.Snapshot{}, updates, relay.PushDeps{
 		Commits: oneCommit{},

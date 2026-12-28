@@ -6,8 +6,8 @@ audience: Whoever wants pushes scanned for secrets, or looked at by another prog
 
 A [check](../interfaces/checks.md) looks at the new commits of a push, and the policy decides what its findings mean.
 Without one, nothing is scanned for secrets. [The example check](../../examples/checks/gitleaks) scans with
-[gitleaks](https://github.com/gitleaks/gitleaks); it needs `bash`, gitleaks and `jq` on the `PATH` of the `git` user's
-SSH sessions.
+[gitleaks](https://github.com/gitleaks/gitleaks); it needs `bash`, gitleaks, `jq`, and `tee` and `wc` from coreutils,
+on the `PATH` of the `git` user's SSH sessions.
 
 1. Install the script:
 

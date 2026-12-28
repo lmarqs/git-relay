@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lmarqs/git-relay/internal/relay"
 	"github.com/lmarqs/git-relay/internal/relaytest"
@@ -58,13 +59,20 @@ func (s scanned) push(t *testing.T, commit string) {
 
 func (s scanned) scan(t *testing.T, commit string, env ...string) ([]relay.Finding, error) {
 	t.Helper()
+	return s.scanWithin(t, time.Minute, commit, env...)
+}
+
+func (s scanned) scanWithin(t *testing.T, limit time.Duration, commit string, env ...string) ([]relay.Finding, error) {
+	t.Helper()
 	script, err := filepath.Abs("../../examples/checks/gitleaks")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pushed := relay.Range{New: commit, Except: []string{"refs/relay/heads/*"}}
 	env = append(env, "GIT_RELAY_REVISIONS="+strings.Join(pushed.Revisions(), " "))
-	return Run(t.Context(), check(script), s.repo, env)
+	example := check(script)
+	example.Timeout = limit
+	return Run(t.Context(), example, s.repo, env)
 }
 
 // wantSecret expects one finding, at path as gitleaks reports it.
@@ -143,7 +151,7 @@ func TestGitleaksExample(t *testing.T) {
 }
 
 func TestGitleaksExampleRefuses(t *testing.T) {
-	needed := []string{"cat", "git", "gitleaks", "jq", "mktemp", "rm"}
+	needed := []string{"git", "gitleaks", "jq", "tee", "wc"}
 	for _, missing := range []string{"gitleaks", "jq"} {
 		t.Run(missing+" is missing", func(t *testing.T) {
 			s := newScanned(t)
@@ -164,6 +172,32 @@ func TestGitleaksExampleRefuses(t *testing.T) {
 		relaytest.WriteScript(t, filepath.Join(path, "git"), "echo 'fatal: unable to read blob' >&2; exit 128")
 		findings, err := s.scan(t, s.base, "PATH="+path+":"+os.Getenv("PATH"))
 		wantRefusal(t, findings, err, "[git] fatal: unable to read blob\n")
+	})
+	for name, fake := range map[string]struct{ script, want string }{
+		"gitleaks writes only a newline to standard error": {"echo '[]'; echo >&2", "exit status 1"},
+		"gitleaks fails and says nothing":                  {"echo '[]'; exit 3", "exit status 3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScanned(t)
+			path := t.TempDir()
+			relaytest.WriteScript(t, filepath.Join(path, "gitleaks"), fake.script)
+			findings, err := s.scan(t, s.base, "PATH="+path+":"+os.Getenv("PATH"))
+			wantRefusal(t, findings, err, fake.want)
+		})
+	}
+	t.Run("gitleaks never ends", func(t *testing.T) {
+		s := newScanned(t)
+		path, temporary := t.TempDir(), t.TempDir()
+		relaytest.WriteScript(t, filepath.Join(path, "gitleaks"), "echo 'scan stuck' >&2; exec sleep 60")
+		findings, err := s.scanWithin(t, 2*time.Second, s.base,
+			"PATH="+path+":"+os.Getenv("PATH"), "TMPDIR="+temporary)
+		wantRefusal(t, findings, err, "did not finish in 2s: scan stuck")
+		if err != nil && strings.Count(err.Error(), "scan stuck") != 1 {
+			t.Errorf("error = %v, want what gitleaks said once", err)
+		}
+		if left, readErr := os.ReadDir(temporary); readErr != nil || len(left) > 0 {
+			t.Errorf("left in TMPDIR = %v, %v; want nothing", left, readErr)
+		}
 	})
 	t.Run("the commit is not there", func(t *testing.T) {
 		s := newScanned(t)

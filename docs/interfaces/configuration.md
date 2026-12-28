@@ -22,7 +22,7 @@ of Git's own config:
 | `relay.policy` | `/etc/git-relay/policy` | Where the [policy](policy.md) is |
 | `relay.branchPrefix` | `agents/` | Put before a branch's name on GitHub, when GitHub does not have the branch itself. Empty leaves names as they are |
 | `relay.gitShell` | `git-shell` | What a request is handed to: a path, or a name on `PATH` |
-| `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch |
+| `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch. One that fails may take up to 5 s more, to put back the refs it dropped |
 | `check.NAME.command` | none | The command line of a [check](checks.md), run by `sh`. Required for each check |
 | `check.NAME.timeout` | `5m` | Time limit of that check |
 | `publisher.socket` | `/run/git-relay/publisher.sock` | The publisher's socket |

@@ -94,7 +94,7 @@ func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
-	all := []string{"agents/fix", "bot-", "bot--y", "bots/x", "main"}
+	all := []string{"agents/fix", "bot-", "bot--y", "bot-.topic", "bots/x", "main"}
 	for _, name := range all {
 		u.push(t, main+":refs/heads/"+name)
 	}
@@ -102,7 +102,7 @@ func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
 	for prefix, agents := range map[string]map[string]string{
 		"agents/": {"fix": "agents/fix"},
 		"bots/":   {"x": "bots/x"},
-		// "bot-" itself would be left with no name.
+		// "bot-" itself would be left with no name, "bot-.topic" with one Git refuses.
 		"bot-": {"-y": "bot--y"},
 		"":     {},
 	} {
@@ -216,6 +216,132 @@ func TestFetchFailingAfterTheListingChangesNoManagedRef(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
 		t.Errorf("no outage is marked: %v", err)
 	}
+}
+
+// refreshThatFails fetches branches main and gone, has the upstream delete gone,
+// and has r run script in place of the next git fetch. It returns gone's object.
+func refreshThatFails(t *testing.T, r *Repo, script string) (gone string) {
+	t.Helper()
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/main", main+":refs/heads/gone")
+	fetch(t, r)
+	u.push(t, ":refs/heads/gone")
+	fakeGit(t, r, script)
+	return main
+}
+
+func wantHead(t *testing.T, r *Repo, branch, object string) {
+	t.Helper()
+	s, err := r.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Heads[branch]; got != object {
+		t.Errorf("Heads[%q] = %q, want %q", branch, got, object)
+	}
+}
+
+func TestFetchThatFailsKeepsTheRefsItDropped(t *testing.T) {
+	t.Parallel()
+	stall := func(started string) string { return on("fetch", "(: > '"+started+"'; exec sleep 60); exit 128") }
+	for name, c := range map[string]struct {
+		script func(started string) string
+		// fetch runs the fetch that fails, whose git fetch writes started if it stalls.
+		fetch func(t *testing.T, r *Repo, started string) error
+		want  error
+	}{
+		"git fetch exits non-zero": {
+			script: func(string) string { return on("fetch", "exit 128") },
+			fetch: func(_ *testing.T, r *Repo, _ string) error {
+				_, err := r.Mirror(anonymous).Fetch(context.Background())
+				return err
+			},
+			want: relay.ErrUnreachable,
+		},
+		"the time runs out": {
+			script: stall,
+			fetch: func(t *testing.T, r *Repo, started string) error {
+				r.fetchTimeout = time.Second
+				r.withTimeout = relaytest.ClockFrom(relaytest.Appears(t, started))
+				_, err := r.Mirror(anonymous).Fetch(context.Background())
+				return err
+			},
+			want: relay.ErrUnreachable,
+		},
+		"the caller cancels": {
+			script: stall,
+			fetch: func(t *testing.T, r *Repo, started string) error {
+				_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
+				return err
+			},
+			want: context.Canceled,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			started := filepath.Join(t.TempDir(), "started")
+			gone := refreshThatFails(t, r, c.script(started))
+
+			err := c.fetch(t, r, started)
+
+			if !errors.Is(err, c.want) {
+				t.Errorf("error = %v, want %v", err, c.want)
+			}
+			wantHead(t, r, "gone", gone)
+
+			// The upstream answers again.
+			r.gitPath, r.withTimeout, r.fetchTimeout = "", context.WithTimeout, DefaultFetchTimeout
+			if err := r.MarkOutage(time.Now().Add(-31 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			fetch(t, r)
+			wantHead(t, r, "gone", "")
+		})
+	}
+}
+
+func TestFetchThatCannotRestoreTheRefsSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	failed := filepath.Join(t.TempDir(), "failed")
+	refreshThatFails(t, r, on("fetch", ": > '"+failed+"'; exit 128")+"\n"+
+		on("update-ref", "if [ -e '"+failed+"' ]; then echo 'no room' >&2; exit 1; fi"))
+
+	_, err := r.Mirror(anonymous).Fetch(context.Background())
+
+	var exit *exec.ExitError
+	if !errors.Is(err, relay.ErrUnreachable) || errors.As(err, &exit) {
+		t.Errorf("error = %v, want the fetch's ErrUnreachable alone", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "restore the dropped refs: git update-ref") ||
+		!strings.Contains(err.Error(), "no room") {
+		t.Errorf("error = %v, want the restore's failure in it", err)
+	}
+	if _, err := os.Stat(filepath.Join(r.Path(), "relay-outage")); err != nil {
+		t.Errorf("no outage is marked: %v", err)
+	}
+}
+
+func TestFetchCancelledThatCannotRestoreTheRefsSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	started := filepath.Join(t.TempDir(), "started")
+	refreshThatFails(t, r, on("fetch", "(: > '"+started+"'; exec sleep 60); exit 128")+"\n"+
+		on("update-ref", "if [ -e '"+started+"' ]; then echo 'no room' >&2; exit 1; fi"))
+
+	_, err := r.Mirror(anonymous).Fetch(cancelOnce(t, started))
+
+	var exit *exec.ExitError
+	if !errors.Is(err, context.Canceled) || errors.Is(err, relay.ErrUnreachable) || errors.As(err, &exit) {
+		t.Errorf("error = %v, want context.Canceled and neither the fetch's nor the restore's cause", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "restore the dropped refs: git update-ref") ||
+		!strings.Contains(err.Error(), "no room") {
+		t.Errorf("error = %v, want the restore's failure in it", err)
+	}
+	wantNoMark(t, r)
 }
 
 func TestFetchTimesOut(t *testing.T) {

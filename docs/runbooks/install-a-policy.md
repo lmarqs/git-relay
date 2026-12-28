@@ -17,6 +17,12 @@ cp -r examples/policy/. /etc/git-relay/policy
 
 The copy replaces files of the same name. In a checkout, `mise run build` writes the program to `dist/git-relay`.
 
+The policy also decides what is added: a key can
+[add](../features/fetching.md#a-repository-that-is-not-on-the-server) each repository that the policy lets it use and
+that the GitHub App reaches. The example allows that below `acme/`. Put your own owner's name, in lower case, in place
+of `acme` in `repos/names.rego` and `repos/names_test.rego`. Or, to refuse every repository that is not on the server,
+write [the rule that refuses all](add-a-repository.md) to `repos/names.rego` and delete `repos/names_test.rego`.
+
 On a repository that mirrors GitHub, the example lets `worker-*` and `user-*` keys push new commits to branches below
 `agents/` and to Dolt refs, and refuses deletions, branch rewrites, tags and changes to `.github`, among other things.
 No branch belongs to one key: any of them may fast-forward a branch another pushed. The files state each rule.

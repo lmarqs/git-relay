@@ -17,7 +17,7 @@ func object(fields schema) schema {
 func list(item schema) schema { return schema{"type": "array", "items": item} }
 
 func reposFacts() schema {
-	return schema{"repo": text, "actor": text, "operation": text}
+	return schema{"repo": text, "actor": text, "operation": text, "on_server": boolean}
 }
 
 func refFacts(checks []string) schema {

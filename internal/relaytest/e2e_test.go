@@ -183,7 +183,12 @@ func (s *server) serveFromHere(daemon *publisher.Server) {
 	s.t.Helper()
 	none := func(context.Context, string) (relay.Login, error) { return relay.Login{}, nil }
 	daemon.Root, daemon.State, daemon.Protocols = s.root, s.path("own-state"), "https:file"
-	daemon.PushLogin, daemon.ReadLogin = none, none
+	if daemon.PushLogin == nil {
+		daemon.PushLogin = none
+	}
+	if daemon.ReadLogin == nil {
+		daemon.ReadLogin = none
+	}
 	socket := s.path("own.sock")
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)
@@ -1395,13 +1400,23 @@ func TestServeRefusesAPathThatNamesNoRepository(t *testing.T) {
 	s.newRepo("ownerless")
 	s.newRepo("o/plain")
 	for _, path := range []string{
-		"other/tool.git", "ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
+		"ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
 		"~nobody-here/o/r.git", "o/r/x.git", "./o/plain.git", "",
 	} {
 		got := s.serve("git-upload-pack '"+path+"'", s.fakeShell())
 		if want := "git-serve: " + path + noSuchRepository; got.exit != 1 || got.stdout != "" || got.stderr != want {
 			t.Errorf("%q = %+v, want exit 1 and %q", path, got, want)
 		}
+	}
+}
+
+func TestServeAsksThePolicyBeforeItRefusesAnUnknownRepository(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	got := s.serve("git-upload-pack 'other/tool.git'", s.fakeShell())
+	want := "fetch refused: other/tool: only repositories below acme/ are added on first use\n"
+	if got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
 }
 
@@ -2022,6 +2037,18 @@ func (s *server) markingGit() (setting, reading string) {
 	return "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH"), reading
 }
 
+// failingFetchGit puts first on PATH a git whose fetch fails.
+func (s *server) failingFetchGit() (setting string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	relaytest.WriteScript(s.t, s.path("bin", "git"),
+		"case \" $* \" in *\" fetch \"*) exit 128;; esac\nexec "+quote(git)+` "$@"`)
+	return "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
 // pausingGit puts first on PATH a git that pauses before it lists the
 // upstream's refs.
 func (s *server) pausingGit() (setting, began, release string) {
@@ -2286,6 +2313,26 @@ func TestStatus(t *testing.T) {
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
 	if got := s.relay("repo", "status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
+	}
+}
+
+func TestStatusAfterARefreshThatFailed(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
+	refs := "last refresh: never\ndiffers refs/heads/dev\ndiffers refs/heads/main\n"
+	if got := s.relay("repo", "status", "O/R"); got.exit != 0 || got.stdout != refs {
+		t.Fatalf("status = %+v, want exit 0 and %q", got, refs)
+	}
+	relaytest.Git(t, s.upstream, "update-ref", "-d", "refs/heads/dev")
+	s.settings = append(s.settings, s.failingFetchGit())
+
+	// The second call is within the outage the first one found, and reads the copy alone.
+	for range 2 {
+		got := s.relay("repo", "status", "O/R")
+		if got.exit != 0 || got.stdout != refs || !strings.Contains(got.stderr, "cannot reach the upstream") {
+			t.Errorf("status = %+v, want exit 0, %q and a warning", got, refs)
+		}
 	}
 }
 

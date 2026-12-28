@@ -32,6 +32,8 @@ const (
 const (
 	outageFile   = "relay-outage"
 	outageMemory = 30 * time.Second
+	// How long putting back the refs a failed fetch left dropped may take.
+	restoreTimeout = 5 * time.Second
 
 	tokenVariable = "GIT_RELAY_TOKEN"
 	// The helper reads the token from the environment, which keeps it out of the arguments.
@@ -48,7 +50,8 @@ type mirror struct {
 	logIn LogIn
 }
 
-// Fetch reads the upstream in the time a fetch may take, every step counted.
+// Fetch reads the upstream in the time a fetch may take, every step counted but
+// putting back the dropped refs, which has a limit of its own.
 func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	if m.recentOutage() {
 		return relay.Snapshot{}, fmt.Errorf("%w: it failed less than %v ago", relay.ErrUnreachable, outageMemory)
@@ -61,6 +64,10 @@ func (m mirror) Fetch(caller context.Context) (relay.Snapshot, error) {
 	case err == nil:
 		return s, nil
 	case cancelled(caller):
+		var lost unrestored
+		if errors.As(err, &lost) {
+			return relay.Snapshot{}, errors.Join(context.Canceled, lost)
+		}
 		return relay.Snapshot{}, context.Canceled
 	case limit.Err() != nil:
 		// The upstream was not read in time, whatever step the time ran out in.
@@ -117,7 +124,8 @@ func (m mirror) download(ctx context.Context, upstream string) (unreached bool, 
 		return true, unreachable(login.Token, err)
 	}
 	listed, defaultBranch := parseListing(listing)
-	if err := m.dropStale(ctx, listed); err != nil {
+	dropped, err := m.dropStale(ctx, listed)
+	if err != nil {
 		return false, err
 	}
 	args := []string{
@@ -125,10 +133,18 @@ func (m mirror) download(ctx context.Context, upstream string) (unreached bool, 
 		refspec("heads"), refspec("tags"), refspec("dolt"),
 	}
 	if _, err := m.authenticated(ctx, login, args...).run(); err != nil {
-		return true, unreachable(login.Token, err)
+		failure := unreachable(login.Token, err)
+		if err := m.restore(ctx, dropped); err != nil {
+			// Not wrapped: what failed is the fetch, and errors.Is must find only that.
+			failure = errors.Join(failure, unrestored{fmt.Errorf("restore the dropped refs: %v", err)})
+		}
+		return true, failure
 	}
 	return false, m.keepDefaultBranch(ctx, defaultBranch)
 }
+
+// unrestored says that the dropped refs could not be put back.
+type unrestored struct{ error }
 
 // keepDefaultBranch records the branch the upstream names as its default, and
 // forgets the one kept when it names none.
@@ -168,20 +184,41 @@ func (r *Repo) heldRefs(ctx context.Context) (map[string]refValue, error) {
 
 // dropStale deletes the refs the upstream no longer has, and every symbolic one,
 // which the fetch would leave as it is. The fetch's own pruning comes too late: in
-// one transaction Git cannot delete foo and create foo/bar.
-func (m mirror) dropStale(ctx context.Context, listed map[string]bool) error {
+// one transaction Git cannot delete foo and create foo/bar. It returns what each
+// deleted ref that was not symbolic held, for restore.
+func (m mirror) dropStale(ctx context.Context, listed map[string]bool) (dropped map[string]string, err error) {
 	held, err := m.heldRefs(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	dropped = map[string]string{}
 	var deletions strings.Builder
 	for ref, held := range held {
 		source := "refs/" + strings.TrimPrefix(ref, relayPrefix)
 		if held.symbolic || !listed[source] {
 			fmt.Fprintf(&deletions, "delete %s\n", ref)
+			if !held.symbolic {
+				dropped[ref] = held.object
+			}
 		}
 	}
-	return m.updateRefs(ctx, deletions.String())
+	if err := m.updateRefs(ctx, deletions.String()); err != nil {
+		return nil, err
+	}
+	return dropped, nil
+}
+
+// restore creates again the refs that dropStale deleted. ctx has usually ended
+// with the fetch, so it does not limit this.
+func (m mirror) restore(ctx context.Context, dropped map[string]string) error {
+	// A process killed before this leaves them dropped until the next refresh.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+	defer cancel()
+	var creations strings.Builder
+	for ref, object := range dropped {
+		fmt.Fprintf(&creations, "create %s %s\n", ref, object)
+	}
+	return m.updateRefs(ctx, creations.String())
 }
 
 // authenticated prepares a Git call that may show the upstream login, and no

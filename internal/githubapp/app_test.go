@@ -742,3 +742,13 @@ func TestLoginsNameTheirHost(t *testing.T) {
 		t.Errorf("ReadLogin without an installation = %+v, want the host and no token", got)
 	}
 }
+
+func TestAddress(t *testing.T) {
+	got := Address("acme/api")
+	if want := "https://github.com/acme/api"; got != want {
+		t.Errorf("Address = %q, want %q", got, want)
+	}
+	if repo, ok := parseRepository(got); !ok || repo != (repository{"acme", "api"}) {
+		t.Errorf("parseRepository(%q) = %v, %t", got, repo, ok)
+	}
+}

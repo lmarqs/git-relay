@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/lmarqs/git-relay/internal/githubapp"
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -20,9 +21,12 @@ import (
 // servedRepo names, for the hook, the repository that serve let the push into.
 const servedRepo = "GIT_RELAY_SERVED_REPO"
 
+var errBeyondTheApp = errors.New(
+	"not on this server, and the GitHub App cannot reach it; ask the server's owner to add it")
+
 // serve is the forced command of every authorized key. It passes to git-shell the
-// fetch and push that the policy admits, after making a repo that has an upstream
-// show what the upstream has now.
+// fetch and push that the policy admits, after adding a repo that is not on the
+// server, and making a repo that has an upstream show what the upstream has now.
 func serve(ctx context.Context, s settings) int {
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
 	if command == "" {
@@ -35,13 +39,17 @@ func serve(ctx context.Context, s settings) int {
 		return 1
 	}
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
+	var found string
 	repo, err := gitrepo.Find(s.root, name)
-	if err != nil {
+	if err == nil {
+		found = fullName(repo)
+	} else if unadded, ok := gitrepo.Unadded(name); ok {
+		found = unadded
+	} else {
 		say("git-serve: %s: %v; name it as OWNER/REPO", path, err)
 		return 1
 	}
-
-	found := fullName(repo)
+	onServer := repo != nil
 	// An archive reads any ref, hidden ones too.
 	if strings.HasSuffix(service, "upload-archive") {
 		say("git-serve: %s: git archive is refused", found)
@@ -52,10 +60,22 @@ func serve(ctx context.Context, s settings) int {
 		operation = "push"
 	}
 	// Before anything is shown or downloaded.
-	if refusal := relay.Admit(ctx, askPolicy(s), found, os.Getenv("GIT_ACTOR"), operation); refusal != "" {
+	if refusal := relay.Admit(ctx, askPolicy(s), found, os.Getenv("GIT_ACTOR"), operation, onServer); refusal != "" {
 		// Admit has filtered it, and say would do no more.
 		fmt.Fprintln(os.Stderr, refusal)
 		return 1
+	}
+	if !onServer {
+		repo, err = add(ctx, s, found)
+		if errors.Is(err, errBeyondTheApp) {
+			say("%s refused: %s: %v", operation, found, err)
+			return 1
+		}
+		if err != nil {
+			say("%s refused: %s: %s", operation, found, refreshFailure(err))
+			return 1
+		}
+		found = fullName(repo)
 	}
 	lock, err := refresh(ctx, s, repo)
 	if err != nil {
@@ -233,20 +253,43 @@ func requestConfig(service, hooks, upstream, count string) (map[string]string, e
 	return variables, nil
 }
 
+// add puts on the server the repository name of GitHub, if the GitHub App
+// reaches it.
+func add(ctx context.Context, s settings, name string) (*gitrepo.Repo, error) {
+	address := githubapp.Address(name)
+	asking, cancel := context.WithTimeout(ctx, s.fetchTimeout)
+	defer cancel()
+	login, err := publisher.Client{Socket: s.socket}.ReadLogin(asking, address)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		// As for a refresh, without an answer the upstream is out of reach.
+		return nil, fmt.Errorf("%w: %w", relay.ErrUnreachable, err)
+	}
+	// GitHub shows a public repository to anyone, and a key could fill the disk
+	// with them.
+	if login.Token == "" {
+		return nil, errBeyondTheApp
+	}
+	return gitrepo.Add(ctx, s.root, name, address, func(repo *gitrepo.Repo) error {
+		// Another login could have no token, and download anonymously.
+		checked := func(context.Context, string) (relay.Login, error) { return login, nil }
+		// What it skips, the refresh after this one names.
+		lock, _, err := mirror(ctx, s, repo, checked)
+		if err != nil {
+			return err
+		}
+		return lock.Close()
+	})
+}
+
 // refresh makes repo show what its upstream has, under the repo's lock, and
 // returns that lock, open and unlocked. A repo without an upstream contacts
 // nothing.
 func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.RepoLock, error) {
-	lock, err := repo.Lock(ctx)
+	lock, skipped, err := mirror(ctx, s, repo, publisher.Client{Socket: s.socket}.ReadLogin)
 	if err != nil {
-		return nil, err
-	}
-	repo.LimitFetch(s.fetchTimeout)
-	repo.SetBranchPrefix(s.branchPrefix)
-	client := publisher.Client{Socket: s.socket}
-	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadLogin))
-	if err := errors.Join(err, lock.Unlock()); err != nil {
-		lock.Close()
 		return nil, err
 	}
 	for _, branch := range skipped {
@@ -254,6 +297,24 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.Repo
 			fullName(repo), branch)
 	}
 	return lock, nil
+}
+
+// mirror is refresh without the warnings.
+func mirror(ctx context.Context, s settings, repo *gitrepo.Repo, logIn gitrepo.LogIn) (
+	*gitrepo.RepoLock, []string, error,
+) {
+	lock, err := repo.Lock(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	repo.LimitFetch(s.fetchTimeout)
+	repo.SetBranchPrefix(s.branchPrefix)
+	skipped, err := relay.Refresh(ctx, repo.Mirror(logIn))
+	if err := errors.Join(err, lock.Unlock()); err != nil {
+		lock.Close()
+		return nil, nil, err
+	}
+	return lock, skipped, nil
 }
 
 func refreshFailure(err error) string {

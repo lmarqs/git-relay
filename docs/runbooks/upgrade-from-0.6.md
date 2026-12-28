@@ -51,7 +51,8 @@ Prepare everything with the new program before you replace the old one, as root 
 
 4. [Install a policy](install-a-policy.md). Nothing that `git-relay policy` set for a repository is read, so write the
    rules of `git-relay-status.txt` into your policy, in Rego. The example accepts every Dolt ref, not only the ones opted
-   in.
+   in. A policy written from the old rules also needs a rule that says
+   [what is added on first use](add-a-repository.md), which the old program never did.
 5. To go on scanning for secrets, [add the check](add-a-check.md), listing it in `config.new`: the old program refuses a
    configuration file that lists one. Then test the policy with the new program:
 
