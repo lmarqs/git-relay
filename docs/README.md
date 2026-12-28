@@ -17,7 +17,8 @@ not change without a breaking release, and what may. A name, a format or an exit
 
 - [Command line](interfaces/command-line.md): the commands people run on the server.
 - [Configuration](interfaces/configuration.md): the settings file.
-- [Policy](interfaces/policy.md): the Rego folders, the facts they get and the answer they give.
+- [Policy](interfaces/policy.md): the Rego folders, the facts they get and the answer they give. The fields of the
+  facts are defined in [`internal/policy/openapi.yaml`](../internal/policy/openapi.yaml), which the program reads.
 - [Checks](interfaces/checks.md): how a check script is run and what it prints.
 - [Git over SSH](interfaces/git.md): keys, addresses and the messages someone pushing or fetching sees.
 
@@ -39,6 +40,7 @@ without it, and links to the pages that explain.
 - [Add a check](runbooks/add-a-check.md)
 - [Upgrade from 0.6 or older](runbooks/upgrade-from-0.6.md)
 - [Upgrade from 0.7](runbooks/upgrade-from-0.7.md)
+- [Upgrade from 0.8](runbooks/upgrade-from-0.8.md)
 
 ## Standards
 

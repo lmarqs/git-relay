@@ -163,6 +163,8 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	}
 	if upstreamHead != "" {
 		s.Head = upstreamHead
+	} else {
+		s.HeadGuessed = true
 	}
 	held, err := r.heldRefs(ctx)
 	if err != nil {

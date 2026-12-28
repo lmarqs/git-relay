@@ -9,6 +9,10 @@ The new program [adds a repository on its first use](../features/fetching.md#a-r
 add whatever your policy admits. The rule cannot go in first either: 0.7 does not load a policy that reads the fact, and
 refuses everything.
 
+The new program also gives the policy other facts than 0.7 did, and does not load one that reads the old. The steps below
+have you rewrite the copy with [the tables for 0.8](upgrade-from-0.8.md#the-facts), whose facts are those of 0.7 and
+`input.on_server`.
+
 As root in an unpacked release:
 
 1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of
@@ -31,7 +35,9 @@ As root in an unpacked release:
    To go on adding every repository by hand, write [the rule that refuses all](add-a-repository.md) to that file
    instead.
 
-3. In the copy's own tests of `repos/`, add `"on_server": true` to the facts, or the new rule refuses them.
+3. Rewrite the other rules of the copy and their tests, as [the page for 0.8](upgrade-from-0.8.md#the-facts) says, and do its
+   steps on checks and addresses. In the tests of `repos/`, also add `"on_server": true` to the facts, or the new rule
+   refuses them.
 4. Test the copy with the new program:
 
    ```sh

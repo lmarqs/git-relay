@@ -1,10 +1,12 @@
 package gitrepo
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -36,12 +38,34 @@ func (v vetting) mergeFiles(t *testing.T, commit string) []relay.File {
 	t.Helper()
 	main := relaytest.Git(t, v.repo.Path(), "rev-parse", "refs/relay/heads/main")
 	m := relay.Merge{New: commit, Into: main, Upstream: []string{main}}
-	files, err := commits{v.repo}.MergeFiles(context.Background(), m)
+	preview, err := commits{v.repo}.MergeFiles(context.Background(), m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files
+	return preview.Files
 }
+
+// changed is a file of a commit, "" for one that only a merge would change.
+func changed(path, action, commit string, before, after relay.FileState) relay.File {
+	source := relay.FromCommit
+	if commit == "" {
+		source = relay.FromMergePreview
+	}
+	return relay.File{
+		Path: path, Source: source, Action: action, Before: before, After: after, Commit: relay.CommitRef{ID: commit},
+	}
+}
+
+func (v vetting) plain(t *testing.T, content string) relay.FileState {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "content")
+	if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return relay.FileState{Type: "file", ID: v.work.Git(t, "hash-object", file), Size: int64(len(content))}
+}
+
+var noFile relay.FileState
 
 // firstChanged returns the first of paths that files change. A submodule or a link
 // above a path decides what is at it.
@@ -58,8 +82,8 @@ func firstChanged(files []relay.File, paths ...string) string {
 
 func firstOver(files []relay.File, limit int64) string {
 	for _, file := range files {
-		if file.Size > limit {
-			return file.Path
+		if file.After.Size > limit {
+			return cmp.Or(file.Path, file.After.ID)
 		}
 	}
 	return ""
@@ -108,13 +132,14 @@ func TestFilesSizes(t *testing.T) {
 
 	got := v.files(t, toVet(mirrored, workerBranch, second))
 
+	submodule := relay.FileState{Type: "submodule", ID: v.base}
 	want := []relay.File{
-		{Path: "added", Commit: second, Size: 3},
-		{Path: "changed", Commit: second, Size: 5},
-		{Path: "empty", Commit: second},
-		{Path: "submodule", Commit: second},
-		{Path: "deleted", Commit: first},
-		{Path: "submodule", Commit: first},
+		changed("added", "create", second, noFile, v.plain(t, "123")),
+		changed("changed", "update", second, v.plain(t, "1"), v.plain(t, "12345")),
+		changed("empty", "create", second, noFile, v.plain(t, "")),
+		changed("submodule", "delete", second, submodule, noFile),
+		changed("deleted", "delete", first, v.plain(t, "1"), noFile),
+		changed("submodule", "create", first, noFile, submodule),
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Files = %+v, want %+v", got, want)
@@ -154,7 +179,8 @@ func TestFilesHasABlobThatALaterCommitRemoves(t *testing.T) {
 
 	got := v.files(t, toVet(mirrored, workerBranch, tip))
 
-	want := []relay.File{{Path: "big.bin", Commit: tip}, {Path: "big.bin", Commit: added, Size: blobLimit + 1}}
+	big := v.plain(t, zeros(blobLimit+1))
+	want := []relay.File{changed("big.bin", "delete", tip, big, noFile), changed("big.bin", "create", added, noFile, big)}
 	if !slices.Equal(got, want) {
 		t.Errorf("Files = %+v, want %+v", got, want)
 	}
@@ -182,8 +208,11 @@ func TestFilesHasABlobThatOnlyACleanMergeMakes(t *testing.T) {
 	got := v.files(t, r)
 
 	want := []relay.File{
-		{Path: "f", Commit: tip, Size: 1},
-		{Path: blob, Commit: merge, Size: int64(2*len(half) + 14)},
+		changed("f", "create", tip, noFile, v.plain(t, "1")),
+		{
+			Source: relay.FromCleanMerge, After: relay.FileState{ID: blob, Size: int64(2*len(half) + 14)},
+			Commit: relay.CommitRef{ID: merge},
+		},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Files = %+v, want %+v", got, want)
@@ -209,11 +238,22 @@ func TestFilesOfAnOctopus(t *testing.T) {
 	v.checkout(t, main)
 	edited := v.commit(t, map[string]string{".github/x.yml": "evil"})
 
-	for name, tree := range map[string]string{
-		"a change of its own": edited + "^{tree}",
-		"one parent's old":    side + "^{tree}",
+	mains := v.plain(t, "main's")
+	for name, c := range map[string]struct {
+		tree   string
+		action string
+		after  relay.FileState
+	}{
+		"a change of its own": {edited + "^{tree}", "update", v.plain(t, "evil")},
+		"one parent's old":    {side + "^{tree}", "delete", noFile},
+		// Another parent lacks the file, so it is listed.
+		"the first parent's": {main + "^{tree}", "update", mains},
 	} {
-		files := v.files(t, toVet(mirrored, workerBranch, octopus(tree)))
+		commit := octopus(c.tree)
+		files := v.files(t, toVet(mirrored, workerBranch, commit))
+		if want := changed(".github/x.yml", c.action, commit, mains, c.after); !slices.Contains(files, want) {
+			t.Errorf("%s: Files = %+v, want %+v", name, files, want)
+		}
 		if firstChanged(files, ".github") == "" {
 			t.Errorf("%s: Files = %+v, want .github", name, files)
 		}
@@ -239,25 +279,114 @@ func TestMergeFilesSizes(t *testing.T) {
 
 	got := v.mergeFiles(t, v.head(t))
 
+	conflict := func(file relay.File) relay.File { file.Conflict = true; return file }
 	want := []relay.File{
-		{Path: "gone"},
-		{Path: "moved.yml", Size: 8},
-		{Path: "submodule"},
-		// Git marks the two edits in the file: the branch's own size counts, not that.
-		{Path: "text", Size: 6},
-		// Git cannot join the two sides of these: the branch's counts, unless it has none.
-		{Path: "both", Size: 9},
-		{Path: "kept", Size: 6},
+		changed("gone", "delete", "", v.plain(t, "1"), noFile),
+		changed("moved.yml", "update", "", v.plain(t, "a\nb\nc\n"), v.plain(t, "a\nb\nc\nd\n")),
+		changed("submodule", "create", "", noFile, relay.FileState{Type: "submodule", ID: v.base}),
+		// Git marks the two edits in the file: the branch's own version counts, not that.
+		conflict(changed("text", "update", "", v.plain(t, "main's\n"), v.plain(t, "topic\n"))),
+		// Git cannot join the two sides of these.
+		conflict(changed("both", "update", "", v.plain(t, "\x00main"), v.plain(t, "\x00branch's"))),
+		conflict(changed("kept", "delete", "", v.plain(t, "main's"), noFile)),
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("MergeFiles = %+v, want %+v", got, want)
 	}
 }
 
+// Main renamed the file that the branch edited and renamed otherwise. Under main's
+// name Git puts the edit, though the branch has no file there.
+func TestMergeFilesOfAFileThatBothSidesRenamed(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	const text = "a\nb\nc\nd\ne\nf\n"
+	fork := v.commit(t, map[string]string{"old": text})
+	v.work.Git(t, "mv", "old", "mains")
+	v.ref(t, "refs/relay/heads/main", v.commit(t, nil))
+	v.checkout(t, fork)
+	v.work.Git(t, "mv", "old", "topics")
+
+	got := v.mergeFiles(t, v.commit(t, map[string]string{"topics": text + "g\n"}))
+
+	edited := v.plain(t, text+"g\n")
+	want := []relay.File{
+		changed("mains", "update", "", v.plain(t, text), edited),
+		changed("topics", "create", "", noFile, edited),
+		changed("old", "", "", noFile, noFile),
+	}
+	for i := range want {
+		want[i].Conflict = true
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("MergeFiles = %+v, want %+v", got, want)
+	}
+}
+
+func TestPeel(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	object := func(objectType, content string) string {
+		file := filepath.Join(t.TempDir(), "object")
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		id := v.work.Git(t, "hash-object", "-t", objectType, "-w", "--literally", file)
+		v.publish(t, id)
+		return id
+	}
+	tag := func(of, objectType, name, rest string) string {
+		return object("tag", "object "+of+"\ntype "+objectType+"\ntag "+name+"\n"+rest)
+	}
+	inner := tag(v.base, "commit", "v1", "tagger A B <a@example.test> 1700000000 +0000\n\nOne\n\ntagger no <no>\n")
+	outer := tag(inner, "tag", "other\xff", "\n")
+	ofBlob := tag(v.blob(t, v.base, "readme"), "blob", "b", "\nblob\n")
+	annotations := []relay.Annotation{
+		{ID: outer, Name: "other\uFFFD"},
+		{ID: inner, Name: "v1", Tagger: relay.Person{Name: "A B", Email: "a@example.test"}, Message: "One\n\ntagger no <no>"},
+	}
+	for name, c := range map[string]struct {
+		object string
+		tags   []relay.Annotation
+		commit string
+	}{
+		"a commit":        {v.base, nil, v.base},
+		"a tag":           {inner, annotations[1:], v.base},
+		"a tag of a tag":  {outer, annotations, v.base},
+		"a tag of a blob": {ofBlob, []relay.Annotation{{ID: ofBlob, Name: "b", Message: "blob"}}, ""},
+	} {
+		tags, commit, err := v.repo.Commits().Peel(context.Background(), c.object)
+		if err != nil || commit != c.commit || !slices.Equal(tags, c.tags) {
+			t.Errorf("%s: Peel = %+v, %q, %v; want %+v, %q", name, tags, commit, err, c.tags, c.commit)
+		}
+	}
+
+	last := inner
+	for range maxTags - 1 {
+		last = tag(last, "tag", "v", "\n")
+	}
+	if tags, _, err := v.repo.Commits().Peel(context.Background(), last); err != nil || len(tags) != maxTags {
+		t.Errorf("Peel = %d tags, %v; want %d", len(tags), err, maxTags)
+	}
+	if _, _, err := v.repo.Commits().Peel(context.Background(), tag(last, "tag", "v", "\n")); err == nil {
+		t.Errorf("Peel follows more than %d tags", maxTags)
+	}
+	if _, _, err := v.repo.Commits().Peel(context.Background(), absentObject); err == nil {
+		t.Error("Peel gives no error for an object that is missing")
+	}
+}
+
 func TestListCommits(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
-	const author = "Relay Test <relay@example.test>"
+	author := relay.Person{Name: "Relay Test", Email: "relay@example.test"}
+	parents := func(ids ...string) []relay.CommitRef {
+		refs := []relay.CommitRef{}
+		for _, id := range ids {
+			refs = append(refs, relay.CommitRef{ID: id})
+		}
+		return refs
+	}
 	side := v.work.Commit(t, "side", map[string]string{"side": "s"})
 	v.checkout(t, v.base)
 	first := v.work.Commit(t, "first é\n\nA body,\nof two lines.", map[string]string{"f": "1"})
@@ -269,19 +398,19 @@ func TestListCommits(t *testing.T) {
 	got := v.list(t, toVet(mirrored, workerBranch, tip))
 
 	want := []relay.Commit{
-		{ID: tip, Author: "\uFFFD\uFFFD <x@example.test>", Parents: 1},
-		{ID: merge, Author: author, Message: "merge", Parents: 2},
-		{ID: first, Author: author, Message: "first é\n\nA body,\nof two lines.", Parents: 1},
-		{ID: side, Author: author, Message: "side", Parents: 1},
+		{ID: tip, Author: relay.Person{Name: "\uFFFD\uFFFD", Email: "x@example.test"}, Parents: parents(merge)},
+		{ID: merge, Author: author, Message: "merge", Parents: parents(first, side)},
+		{ID: first, Author: author, Message: "first é\n\nA body,\nof two lines.", Parents: parents(v.base)},
+		{ID: side, Author: author, Message: "side", Parents: parents(v.base)},
 	}
 	byID := func(a, b relay.Commit) int { return strings.Compare(a.ID, b.ID) }
-	if len(got) < 2 || got[0] != want[0] || got[1] != want[1] {
+	if len(got) < 2 || !reflect.DeepEqual(got[:2], want[:2]) {
 		t.Errorf("List = %+v, want the newest first: %+v", got, want)
 	}
 	// The two sides of the merge may be of the same second.
 	slices.SortFunc(got, byID)
 	slices.SortFunc(want, byID)
-	if !slices.Equal(got, want) {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("List = %+v, want %+v", got, want)
 	}
 	if none := v.list(t, toVet(mirrored, workerBranch, v.base)); len(none) != 0 {
@@ -297,7 +426,7 @@ func TestListCountsTheParentsOfAnOctopus(t *testing.T) {
 	octopus := v.work.Git(t, "commit-tree", "-m", "octopus", "-p", v.base, "-p", a, "-p", b, b+"^{tree}")
 	v.publish(t, octopus)
 
-	if got := v.list(t, toVet(mirrored, workerBranch, octopus)); got[0].ID != octopus || got[0].Parents != 3 {
+	if got := v.list(t, toVet(mirrored, workerBranch, octopus)); got[0].ID != octopus || len(got[0].Parents) != 3 {
 		t.Errorf("List = %+v, want the octopus with 3 parents first", got)
 	}
 }

@@ -43,7 +43,12 @@ func preReceive(ctx context.Context, s settings) int {
 		say("push refused: %s takes pushes only through git-serve", name)
 		return 1
 	}
-	refusal := relay.AcceptPush(ctx, name, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
+	remote, err := gitrepo.RemoteOf(snapshot.Upstream)
+	if err != nil {
+		say("push refused: %s: %v", name, err)
+		return 1
+	}
+	refusal := relay.AcceptPush(ctx, name, remote, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits:    repo.Commits(),
 		Ask:        askPolicy(s),
 		RunChecks:  runChecks(s, repo.Path()),

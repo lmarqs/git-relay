@@ -591,7 +591,7 @@ func newSilent(t *testing.T) *silent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := &silent{url: "http://" + listener.Addr().String() + "/r.git", connected: make(chan net.Conn, 64)}
+	u := &silent{url: "http://" + listener.Addr().String() + "/o/r.git", connected: make(chan net.Conn, 64)}
 	var open []net.Conn
 	stopped := make(chan struct{})
 	go func() {
@@ -1276,15 +1276,46 @@ func TestServeRefusesWhenTheRefreshFails(t *testing.T) {
 	}
 }
 
+// The policy is asked with the upstream's address, so it is read before a key is
+// admitted. Whoever is refused learns neither the address nor the server's paths.
+func TestAnAddressThatCannotBeToldRefuses(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ config, want string }{
+		"no owner":           {"[remote \"github\"]\n\turl = https://user:secret@github.com/r\n", "the address in remote.github.url names no host, owner and repository"},
+		"a path":             {"[remote \"github\"]\n\turl = /srv/secret/r.git\n", "the address in remote.github.url names no host, owner and repository"},
+		"a config not Git's": {"[secret", "cannot read remote.github.url"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			if err := os.WriteFile(filepath.Join(s.repo, "config"), []byte("[core]\n\tbare = true\n"+c.config), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for command, verb := range map[string]string{"git-upload-pack 'o/r.git'": "fetch", "git-receive-pack 'o/r.git'": "push"} {
+				got := s.serve(command, s.fakeShell(), "GIT_ACTOR=intruder")
+				if want := verb + " refused: o/r: " + c.want + "\n"; got.exit != 1 || got.stdout != "" || got.stderr != want {
+					t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(s.repo, "refs", "relay")); err == nil {
+				t.Error("the repo was refreshed")
+			}
+		})
+	}
+}
+
 func TestServeReportsARefreshThatFailsHere(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	// A config that Git cannot read fails the refresh before the upstream is asked.
-	if err := os.WriteFile(filepath.Join(s.repo, "config"), []byte("[fetch first"), 0o644); err != nil {
+	// The name is a phrase of bd's, which the error holds with the path.
+	repo := s.newRepo("o/behind")
+	relaytest.Git(t, repo, "config", "remote.github.url", "file://"+s.upstream)
+	// The mark of an outage cannot be removed when it is a directory with a file.
+	if err := os.MkdirAll(filepath.Join(repo, "relay-outage", "full"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell())
-	if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "fetch refused: o/r: cannot refresh from the upstream: ") {
+	got := s.serve("git-upload-pack 'o/behind.git'", s.fakeShell())
+	if got.exit != 1 || got.stdout != "" || !strings.HasPrefix(got.stderr, "fetch refused: o/b-ehind: cannot refresh from the upstream: ") {
 		t.Errorf("serve = %+v", got)
 	}
 	if retryPhrases.MatchString(got.stderr) {
@@ -2460,7 +2491,7 @@ func TestCloneChecksOutADefaultBranchBelowThePrefix(t *testing.T) {
 		t.Errorf("the clone is at %q, want %q", got, want)
 	}
 	s.writePolicy("branches/probe.rego",
-		"package relay.branches\n\ndeny contains input.default_branch if input.name == \"probe\"\n")
+		"package relay.branches\n\ndeny contains input.default_branch.name if input.ref.name == \"probe\"\n")
 	c.refused("push refused: probe: bots/trunk", "push", "origin", "HEAD:refs/heads/probe")
 }
 

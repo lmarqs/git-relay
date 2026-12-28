@@ -23,7 +23,7 @@ type call struct {
 
 type question struct {
 	folder string
-	input  map[string]any
+	input  RefInput
 }
 
 // fakePush stands in for every dependency of a push and records what it is asked.
@@ -32,7 +32,10 @@ type fakePush struct {
 	ancestor   bool
 	commits    []Commit
 	files      []File
-	merged     []File
+	tags       []Annotation
+	peeled     map[string]string // the commit a tag leads to; the object itself when not listed
+	brought    []Commit          // what List returns without a branch or a Dolt ref left out; commits when nil
+	merged     Preview
 	reasons    map[string][]string // the policy's, by folder
 	found      map[string][]Finding
 	checkNames []string
@@ -92,7 +95,19 @@ func (f *fakePush) Resolve(_ context.Context, r Range) (Range, error) {
 	return r, f.record("Resolve", r)
 }
 
+func (f *fakePush) Peel(_ context.Context, object string) ([]Annotation, string, error) {
+	commit, listed := f.peeled[object]
+	if !listed {
+		commit = object
+	}
+	return f.tags, commit, f.record("Peel", object)
+}
+
 func (f *fakePush) List(_ context.Context, r Range) ([]Commit, error) {
+	byRef := func(except string) bool { return strings.HasPrefix(except, "refs/") }
+	if f.brought != nil && !slices.ContainsFunc(r.Except, byRef) {
+		return f.brought, f.record("List", r)
+	}
 	return f.commits, f.record("List", r)
 }
 
@@ -100,7 +115,7 @@ func (f *fakePush) Files(_ context.Context, r Range) ([]File, error) {
 	return f.files, f.record("Files", r)
 }
 
-func (f *fakePush) MergeFiles(_ context.Context, m Merge) ([]File, error) {
+func (f *fakePush) MergeFiles(_ context.Context, m Merge) (Preview, error) {
 	return f.merged, f.record("MergeFiles", m)
 }
 
@@ -108,8 +123,8 @@ func (f *fakePush) runChecks(_ context.Context, r Request) (map[string][]Finding
 	return f.found, f.record("RunChecks", r)
 }
 
-func (f *fakePush) ask(_ context.Context, folder string, input map[string]any) ([]string, error) {
-	f.asked = append(f.asked, question{folder, input})
+func (f *fakePush) ask(_ context.Context, folder string, input any) ([]string, error) {
+	f.asked = append(f.asked, question{folder, input.(RefInput)})
 	return f.reasons[folder], f.record("Ask", folder)
 }
 
@@ -135,7 +150,7 @@ func (f *fakePush) deps() PushDeps {
 
 func (f *fakePush) accept(t *testing.T, s Snapshot, us ...Update) string {
 	t.Helper()
-	return AcceptPush(t.Context(), "o/r", "worker-1", s, us, f.deps())
+	return AcceptPush(t.Context(), "o/r", upstreamRemote, "worker-1", s, us, f.deps())
 }
 
 func (f *fakePush) checkNothingPublished(t *testing.T) {
@@ -151,6 +166,8 @@ func checkRefusal(t *testing.T, got, want string) {
 		t.Errorf("refusal = %q, want %q", got, want)
 	}
 }
+
+var upstreamRemote = Remote{Host: "github.com", Repo: RepoNamed("acme/api")}
 
 func pushSnapshot() Snapshot {
 	return Snapshot{
@@ -186,20 +203,28 @@ func TestAcceptPublishesOnce(t *testing.T) {
 }
 
 func TestAcceptFacts(t *testing.T) {
-	commit := Commit{ID: "c1", Author: "A <a@example.com>", Message: "Fix", Parents: 1}
-	file, merged := File{Path: "a", Commit: "c1", Size: 2}, File{Path: ".github/a", Size: 2}
-	finding := Finding{Rule: "r", Message: "m"}
+	added := Commit{ID: "c1", Parents: []CommitRef{{"c0"}}, Author: Person{"A", "a@example.com"}, Message: "Fix"}
+	known := Commit{ID: "c0", Parents: []CommitRef{}}
+	file := File{Path: "a", Source: FromCommit, Commit: CommitRef{"c1"}}
+	merged := Preview{Status: MergeConflict, Files: []File{{Path: ".github/a", Source: FromMergePreview}}}
 	toVet := []string{"new", "--not", "--glob=refs/relay/heads/*"}
 	type facts struct {
 		folder, kind, name, target, action string
 		merged                             bool
 		revisions                          []string
+		listed                             Range
 	}
+	from := func(new string, except ...string) Range { return Range{New: new, Except: except} }
 	noUpstream := Snapshot{Head: "main", BranchPrefix: "agents/"}
 	withMain := noUpstream
 	withMain.LocalHead = "m"
 	noPrefix := pushSnapshot()
 	noPrefix.BranchPrefix = ""
+	belowPrefix := pushSnapshot()
+	belowPrefix.Head = "agents/y"
+	unborn := pushSnapshot()
+	unborn.Head = "unborn"
+	localToVet := []string{"new", "--not", "--glob=refs/heads/*"}
 	for name, c := range map[string]struct {
 		s        Snapshot
 		u        Update
@@ -207,47 +232,63 @@ func TestAcceptFacts(t *testing.T) {
 		want     facts
 	}{
 		"a new branch": {pushSnapshot(), Update{"refs/heads/fix", "", "new"}, true,
-			facts{"branches", "branch", "fix", "agents/fix", "create", true, toVet}},
+			facts{"branches", "branch", "fix", "agents/fix", "create", true, toVet, from("new", "m")}},
 		"an agent's branch": {pushSnapshot(), branchUpdate, true,
-			facts{"branches", "branch", "x", "agents/x", "update", true, toVet}},
+			facts{"branches", "branch", "x", "agents/x", "update", true, toVet, from("new", "old")}},
 		"a branch of the upstream": {pushSnapshot(), Update{"refs/heads/main", "m", "new"}, true,
-			facts{"branches", "branch", "main", "main", "update", true, toVet}},
+			facts{"branches", "branch", "main", "main", "update", true, toVet, from("new", "m")}},
 		"a rewrite": {pushSnapshot(), branchUpdate, false,
-			facts{"branches", "branch", "x", "agents/x", "rewrite", true, toVet}},
+			facts{"branches", "branch", "x", "agents/x", "rewrite", true, toVet, from("new", "old")}},
 		"a branch named like a Dolt ref": {pushSnapshot(), Update{"refs/heads/refs/dolt/data", "", "new"}, true,
-			facts{"branches", "branch", "refs/dolt/data", "agents/refs/dolt/data", "create", true, toVet}},
+			facts{"branches", "branch", "refs/dolt/data", "agents/refs/dolt/data", "create", true, toVet, from("new", "m")}},
 		"no prefix": {noPrefix, Update{"refs/heads/fix", "", "new"}, true,
-			facts{"branches", "branch", "fix", "fix", "create", true, toVet}},
+			facts{"branches", "branch", "fix", "fix", "create", true, toVet, from("new", "m")}},
+		"a default branch below the prefix": {belowPrefix, Update{"refs/heads/fix", "", "new"}, true,
+			facts{"branches", "branch", "fix", "agents/fix", "create", true, toVet, from("new", "old")}},
+		"a default branch without a commit": {unborn, Update{"refs/heads/fix", "", "new"}, true,
+			facts{"branches", "branch", "fix", "agents/fix", "create", false, toVet, from("new")}},
 		"no upstream": {noUpstream, Update{"refs/heads/fix", "", "new"}, true,
-			facts{"branches", "branch", "fix", "fix", "create", false, []string{"new", "--not", "--glob=refs/heads/*"}}},
+			facts{"branches", "branch", "fix", "fix", "create", false, localToVet, from("new")}},
 		"no upstream, and a default branch": {withMain, Update{"refs/heads/fix", "", "new"}, true,
-			facts{"branches", "branch", "fix", "fix", "create", true, []string{"new", "--not", "--glob=refs/heads/*"}}},
+			facts{"branches", "branch", "fix", "fix", "create", true, localToVet, from("new", "m")}},
 		"a tag": {pushSnapshot(), Update{"refs/tags/v1", "", "new"}, true,
-			facts{"tags", "tag", "v1", "v1", "create", false, toVet}},
+			facts{"tags", "tag", "v1", "v1", "create", false, toVet, from("new", "m")}},
 		"a Dolt ref": {pushSnapshot(), doltUpdate, false,
 			facts{"dolt", "dolt", "data", "data", "rewrite", false,
-				[]string{"newdata", "--not", "--glob=refs/relay/heads/*", "refs/relay/dolt/data"}}},
+				[]string{"newdata", "--not", "--glob=refs/relay/heads/*", "refs/relay/dolt/data"}, from("newdata", "olddata")}},
+		"a new Dolt ref": {pushSnapshot(), Update{"refs/dolt/other", "", "new"}, true,
+			facts{"dolt", "dolt", "other", "other", "create", false, toVet, from("new")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := passingPush()
 			f.ancestor = c.ancestor
-			f.commits, f.files, f.merged = []Commit{commit}, []File{file}, []File{merged}
-			f.found = map[string][]Finding{"scan": {finding}}
+			f.commits, f.brought, f.files, f.merged = []Commit{added}, []Commit{added, known}, []File{file}, merged
+			f.found = map[string][]Finding{"scan": {{ID: "i", Rule: "r", Path: "p", Commit: "c1", Message: "m"}}}
 
 			checkRefusal(t, f.accept(t, c.s, c.u), "")
 
-			files := []File{file}
-			if c.want.merged {
-				files = append(files, merged)
+			listed := added
+			listed.New = true
+			want := RefInput{
+				Actor: Named{"worker-1"}, Action: c.want.action, Repo: RepoName{Named{"o"}, "r"}, Remote: upstreamRemote,
+				Ref: Ref{c.want.kind, c.want.name}, Target: Named{c.want.target}, DefaultBranch: Named{c.s.Head},
+				Before: Tip{c.u.Old, CommitRef{c.u.Old}}, After: Tip{c.u.New, CommitRef{c.u.New}},
+				Annotations: []Annotation{}, Commits: []Commit{listed, known}, Files: []File{file},
+				Merge: MergeResult{MergeNone},
+				Checks: map[string]CheckResult{"scan": {[]CheckFinding{
+					{ID: "i", Rule: CheckRule{"r"}, Message: "m", Path: "p", Commit: CommitRef{"c1"}},
+				}}},
 			}
-			want := []question{{c.want.folder, map[string]any{
-				"repo": "o/r", "actor": "worker-1",
-				"name": c.want.name, "target": c.want.target, "action": c.want.action,
-				"on_github": c.s.Upstream != "", "default_branch": "main",
-				"commits": []Commit{commit}, "files": files, "checks": map[string][]Finding{"scan": {finding}},
-			}}}
-			if !reflect.DeepEqual(f.asked, want) {
-				t.Errorf("asked %+v\nwant %+v", f.asked, want)
+			if c.want.merged {
+				want.Files, want.Merge.Status = append(want.Files, merged.Files...), merged.Status
+			}
+			if !reflect.DeepEqual(f.asked, []question{{c.want.folder, want}}) {
+				t.Errorf("asked %+v\nwant %q %+v", f.asked, c.want.folder, want)
+			}
+			if !slices.ContainsFunc(f.calls, func(made call) bool {
+				return reflect.DeepEqual(made, call{"List", []any{c.want.listed}})
+			}) {
+				t.Errorf("calls %+v, want the commits of %+v", f.calls, c.want.listed)
 			}
 			request := Request{
 				Repo: "o/r", Actor: "worker-1", Kind: c.want.kind, Name: c.want.name, Target: c.want.target,
@@ -261,27 +302,86 @@ func TestAcceptFacts(t *testing.T) {
 	}
 }
 
+// No branch holds what either tag leads to, so moving back brings no commit, and
+// leads to a new one all the same.
+func TestAcceptATagThatMovesBack(t *testing.T) {
+	f := passingPush()
+	f.tags = []Annotation{{ID: "tag", Name: "v0"}}
+	f.peeled = map[string]string{"t0": "c1", "tag": "c0"}
+	f.commits, f.brought = []Commit{{ID: "c0"}}, []Commit{}
+
+	checkRefusal(t, f.accept(t, pushSnapshot(), Update{"refs/tags/v0", "t0", "tag"}), "")
+
+	in := f.asked[0].input
+	if want := []Commit{{ID: "c0", New: true}}; !reflect.DeepEqual(in.Commits, want) {
+		t.Errorf("commits = %+v, want %+v", in.Commits, want)
+	}
+	if before, after := (Tip{"t0", CommitRef{"c1"}}), (Tip{"tag", CommitRef{"c0"}}); in.Before != before || in.After != after {
+		t.Errorf("before %+v, after %+v; want %+v, %+v", in.Before, in.After, before, after)
+	}
+	if !reflect.DeepEqual(in.Annotations, f.tags) {
+		t.Errorf("annotations = %+v, want those of the new object, %+v", in.Annotations, f.tags)
+	}
+}
+
+func TestAcceptWithoutAKnownDefaultBranch(t *testing.T) {
+	guessed, detached := pushSnapshot(), Snapshot{BranchPrefix: "agents/"}
+	guessed.HeadGuessed = true
+	for name, s := range map[string]Snapshot{"upstream": guessed, "without an upstream": detached} {
+		for _, ref := range []string{"refs/heads/z", "refs/tags/z"} {
+			f := passingPush()
+
+			checkRefusal(t, f.accept(t, s, Update{ref, "", "new"}), "")
+
+			if in := f.asked[0].input; in.DefaultBranch.Name != "" || in.Merge.Status != MergeNone {
+				t.Errorf("%s, %s: input = %+v, want no name and no merge", name, ref, in)
+			}
+			all := call{"List", []any{Range{New: "new"}}}
+			if !slices.ContainsFunc(f.calls, func(c call) bool { return reflect.DeepEqual(c, all) }) ||
+				slices.Contains(f.methods(), "MergeFiles") {
+				t.Errorf("%s, %s: calls = %+v, want all commits listed and no merge", name, ref, f.calls)
+			}
+		}
+	}
+}
+
+// Whoever refuses rewrites has to see one when what a tag held is gone.
+func TestAcceptATagThatLedToNoCommit(t *testing.T) {
+	for _, c := range []struct{ new, want string }{{"new", "rewrite"}, {"", "delete"}} {
+		f := passingPush()
+		f.peeled = map[string]string{"tree": ""}
+		f.installed["refs/tags/v0"] = "tree"
+
+		checkRefusal(t, f.accept(t, pushSnapshot(), Update{"refs/tags/v0", "tree", c.new}), "")
+
+		if in := f.asked[0].input; in.Action != c.want || in.Before != (Tip{ID: "tree"}) {
+			t.Errorf("to %q: action %q, before %+v; want %q", c.new, in.Action, in.Before, c.want)
+		}
+		if slices.Contains(f.methods(), "IsAncestor") {
+			t.Error("asked whether a tree is an ancestor")
+		}
+	}
+}
+
 // The policy takes no null, so a list with nothing in it is empty.
 func TestAcceptGivesEmptyListsNotNil(t *testing.T) {
 	for name, c := range map[string]struct {
 		checkNames []string
 		found      map[string][]Finding
-		want       map[string][]Finding
+		want       map[string]CheckResult
 	}{
-		"no check configured": {nil, nil, map[string][]Finding{}},
+		"no check configured": {nil, nil, map[string]CheckResult{}},
 		"a check that finds nothing": {[]string{"scan"}, map[string][]Finding{"scan": nil},
-			map[string][]Finding{"scan": {}}},
+			map[string]CheckResult{"scan": {[]CheckFinding{}}}},
 	} {
 		f := passingPush()
 		f.checkNames, f.found = c.checkNames, c.found
 
 		checkRefusal(t, f.accept(t, pushSnapshot(), branchUpdate), "")
 
-		input := f.asked[0].input
-		for fact, want := range map[string]any{"commits": []Commit{}, "files": []File{}, "checks": c.want} {
-			if !reflect.DeepEqual(input[fact], want) {
-				t.Errorf("%s: %s = %#v, want %#v", name, fact, input[fact], want)
-			}
+		in := f.asked[0].input
+		if in.Commits == nil || in.Files == nil || in.Annotations == nil || !reflect.DeepEqual(in.Checks, c.want) {
+			t.Errorf("%s: asked %#v, want empty lists and the checks %#v", name, in, c.want)
 		}
 	}
 }
@@ -293,7 +393,7 @@ func TestAcceptInventsNoResultOfACheck(t *testing.T) {
 
 	f.accept(t, pushSnapshot(), branchUpdate)
 
-	if got := f.asked[0].input["checks"]; !reflect.DeepEqual(got, map[string][]Finding{"scan": {}}) {
+	if got := f.asked[0].input.Checks; !reflect.DeepEqual(got, map[string]CheckResult{"scan": {[]CheckFinding{}}}) {
 		t.Errorf("checks = %#v, want what ran alone", got)
 	}
 }
@@ -308,10 +408,12 @@ func TestAcceptADeletion(t *testing.T) {
 	if got := f.methods(); !slices.Equal(got, []string{"Ask"}) {
 		t.Errorf("calls = %q, want the policy alone", got)
 	}
-	want := map[string]any{
-		"repo": "o/r", "actor": "worker-1", "name": "x", "target": "agents/x", "action": "delete",
-		"on_github": true, "default_branch": "main",
-		"commits": []Commit{}, "files": []File{}, "checks": map[string][]Finding{"a": {}, "b": {}},
+	nothing := CheckResult{[]CheckFinding{}}
+	want := RefInput{
+		Actor: Named{"worker-1"}, Action: "delete", Repo: RepoName{Named{"o"}, "r"}, Remote: upstreamRemote,
+		Ref: Ref{"branch", "x"}, Target: Named{"agents/x"}, DefaultBranch: Named{"main"},
+		Before: Tip{"old", CommitRef{"old"}}, Annotations: []Annotation{}, Commits: []Commit{}, Files: []File{},
+		Merge: MergeResult{MergeNone}, Checks: map[string]CheckResult{"a": nothing, "b": nothing},
 	}
 	if !reflect.DeepEqual(f.asked[0].input, want) {
 		t.Errorf("asked %#v, want %#v", f.asked[0].input, want)
@@ -331,6 +433,7 @@ func TestAcceptSteps(t *testing.T) {
 		{"IsAncestor", []any{"old", "new"}},
 		{"Resolve", []any{toVet}},
 		{"List", []any{resolved}},
+		{"List", []any{Range{New: "new", Except: []string{"old"}}}},
 		{"Files", []any{resolved}},
 		{"MergeFiles", []any{merge}},
 		{"RunChecks", []any{Request{
@@ -553,7 +656,7 @@ func TestAcceptMovedKeepsItsTextWhateverTheRepositoryIsCalled(t *testing.T) {
 	f := passingPush()
 	f.outcome = Outcome{Result: Moved}
 
-	got := AcceptPush(t.Context(), "o/behind", "worker-1", pushSnapshot(), []Update{branchUpdate}, f.deps())
+	got := AcceptPush(t.Context(), "o/behind", upstreamRemote, "worker-1", pushSnapshot(), []Update{branchUpdate}, f.deps())
 
 	checkRefusal(t, got, "push refused: o/b-ehind: the upstream changed (non-fast-forward); fetch, merge and push again")
 }

@@ -9,7 +9,7 @@ import data.relay.lib
 protected := {".github"}
 
 deny contains sprintf("changes %s, which is protected", [file.path]) if {
-	not lib.unrestricted(input.actor, input.on_github)
+	not lib.unrestricted(input.actor.name, input.remote.host)
 	some file in input.files
 	some path in protected
 	lib.inside(file.path, path)

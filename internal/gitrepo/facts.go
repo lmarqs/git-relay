@@ -12,7 +12,7 @@ import (
 
 // List returns the commits of r, the newest first.
 func (c commits) List(ctx context.Context, r relay.Range) ([]relay.Commit, error) {
-	const format = "%H%x00%P%x00%an <%ae>%x00%B"
+	const format = "%H%x00%P%x00%an%x00%ae%x00%B"
 	args := []string{"-c", "log.showSignature=false", "log", "-z", "--encoding=UTF-8", "--format=" + format}
 	out, err := c.repo.git(ctx, append(args, r.Revisions()...)...)
 	if err != nil || out == "" {
@@ -25,11 +25,15 @@ func (c commits) List(ctx context.Context, r relay.Range) ([]relay.Commit, error
 	}
 	var list []relay.Commit
 	for commit := range slices.Chunk(fields, fieldsPerCommit) {
+		parents := []relay.CommitRef{}
+		for _, parent := range strings.Fields(commit[1]) {
+			parents = append(parents, relay.CommitRef{ID: parent})
+		}
 		list = append(list, relay.Commit{
 			ID:      commit[0],
-			Parents: len(strings.Fields(commit[1])),
-			Author:  validUTF8(commit[2]),
-			Message: validUTF8(strings.TrimRight(commit[3], "\n")),
+			Parents: parents,
+			Author:  relay.Person{Name: validUTF8(commit[2]), Email: validUTF8(commit[3])},
+			Message: validUTF8(strings.TrimRight(commit[4], "\n")),
 		})
 	}
 	return list, nil
@@ -37,8 +41,8 @@ func (c commits) List(ctx context.Context, r relay.Range) ([]relay.Commit, error
 
 // Files returns the paths that the commits of r change, a merge only where it
 // differs from a clean one. A blob that r adds in no such place, as when Git joins
-// two edits of a file, has its object's id for a path: its real path would say that
-// the merge changed it.
+// two edits of a file, has no path: its real one would say that the merge changed
+// it.
 func (c commits) Files(ctx context.Context, r relay.Range) ([]relay.File, error) {
 	changes, err := c.logChanges(ctx, r, unlikeCleanMerge...)
 	if err != nil {
@@ -48,7 +52,9 @@ func (c commits) Files(ctx context.Context, r relay.Range) ([]relay.File, error)
 	if err != nil {
 		return nil, err
 	}
-	changes = append(changes, unique(octopuses)...)
+	if changes, err = c.sinceFirstParent(ctx, r, append(changes, octopuses...)); err != nil {
+		return nil, err
+	}
 	objects, err := c.objects(ctx, r)
 	if err != nil {
 		return nil, err
@@ -61,30 +67,66 @@ func (c commits) Files(ctx context.Context, r relay.Range) ([]relay.File, error)
 	if err != nil {
 		return nil, err
 	}
-	return filesOf(append(changes, unlisted...), sizes)
+	files, err := filesOf(changes, relay.FromCommit, sizes)
+	return append(files, unlisted...), err
 }
 
-// MergeFiles returns the paths that m changes in m.Into, except for what comes from
-// the upstream's own commits. A file in conflict has the size it has in m.New.
-func (c commits) MergeFiles(ctx context.Context, m relay.Merge) ([]relay.File, error) {
-	changes, err := c.mergeChanges(ctx, m)
-	if err != nil || len(changes) == 0 {
-		return nil, err
+// sinceFirstParent has the merges among changes start from what their first parent
+// has. What Git compared a merge with may be gone, or be another parent, which
+// gives a path once for each.
+func (c commits) sinceFirstParent(ctx context.Context, r relay.Range, changes []change) ([]change, error) {
+	if !slices.ContainsFunc(changes, func(change change) bool { return change.merge }) {
+		return changes, nil
 	}
-	sizes, err := c.blobSizes(ctx, blobsOf(changes))
+	differ, err := c.logChanges(ctx, r, "--diff-merges=first-parent", "--merges")
 	if err != nil {
 		return nil, err
 	}
-	return filesOf(changes, sizes)
+	type place struct{ commit, path string }
+	before := map[place]side{}
+	for _, change := range differ {
+		before[place{change.commit, change.path}] = change.before
+	}
+	seen := map[place]bool{}
+	var since []change
+	for _, change := range changes {
+		if at := (place{change.commit, change.path}); change.merge {
+			if seen[at] {
+				continue
+			}
+			seen[at] = true
+			var differs bool
+			if change.before, differs = before[at]; !differs {
+				change.before = change.after
+			}
+		}
+		since = append(since, change)
+	}
+	return since, nil
+}
+
+// MergeFiles tries m and returns the paths it changes in m.Into, except for what
+// comes from the upstream's own commits.
+func (c commits) MergeFiles(ctx context.Context, m relay.Merge) (relay.Preview, error) {
+	status, changes, err := c.mergeChanges(ctx, m)
+	if err != nil || len(changes) == 0 {
+		return relay.Preview{Status: status}, err
+	}
+	sizes, err := c.blobSizes(ctx, blobsOf(changes))
+	if err != nil {
+		return relay.Preview{}, err
+	}
+	files, err := filesOf(changes, relay.FromMergePreview, sizes)
+	return relay.Preview{Status: status, Files: files}, err
 }
 
 // unlisted returns the blobs among objects that no change has.
 func (c commits) unlisted(
 	ctx context.Context, r relay.Range, objects []string, changes []change, sizes map[string]int64,
-) ([]change, error) {
+) ([]relay.File, error) {
 	listed := map[string]bool{}
 	for _, change := range changes {
-		listed[change.blob] = true
+		listed[change.after.blob()] = true
 	}
 	blobs := slices.DeleteFunc(objects, func(object string) bool {
 		_, isBlob := sizes[object]
@@ -99,31 +141,27 @@ func (c commits) unlisted(
 	}
 	addedBy := map[string]string{}
 	for _, change := range merges {
-		addedBy[change.blob] = change.commit
+		addedBy[change.after.blob()] = change.commit
 	}
-	var unlisted []change
+	var unlisted []relay.File
 	for _, blob := range blobs {
-		unlisted = append(unlisted, change{commit: addedBy[blob], path: blob, blob: blob})
+		unlisted = append(unlisted, relay.File{
+			Source: relay.FromCleanMerge,
+			After:  relay.FileState{ID: blob, Size: sizes[blob]},
+			Commit: relay.CommitRef{ID: addedBy[blob]},
+		})
 	}
 	return unlisted, nil
 }
 
-// unique leaves out the repeats of a change, which a merge has for each parent.
-func unique(changes []change) []change {
-	seen := map[change]bool{}
-	return slices.DeleteFunc(changes, func(change change) bool {
-		repeated := seen[change]
-		seen[change] = true
-		return repeated
-	})
-}
-
-// blobsOf returns the blobs of changes, one per line.
+// blobsOf returns the blobs of both sides of changes, one per line.
 func blobsOf(changes []change) string {
 	var blobs strings.Builder
 	for _, change := range changes {
-		if change.blob != "" {
-			blobs.WriteString(change.blob + "\n")
+		for _, side := range []side{change.before, change.after} {
+			if blob := side.blob(); blob != "" {
+				blobs.WriteString(blob + "\n")
+			}
 		}
 	}
 	return blobs.String()
@@ -148,16 +186,60 @@ func (c commits) blobSizes(ctx context.Context, objects string) (map[string]int6
 	return sizes, nil
 }
 
-func filesOf(changes []change, sizes map[string]int64) ([]relay.File, error) {
+func filesOf(changes []change, source string, sizes map[string]int64) ([]relay.File, error) {
 	var files []relay.File
 	for _, change := range changes {
-		size, known := sizes[change.blob]
-		if !known && change.blob != "" {
-			return nil, fmt.Errorf("the size of %s is not known", change.blob)
+		before, err := change.before.state(sizes)
+		if err != nil {
+			return nil, err
 		}
-		files = append(files, relay.File{Path: validUTF8(change.path), Commit: change.commit, Size: size})
+		after, err := change.after.state(sizes)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, relay.File{
+			Path: validUTF8(change.path), Source: source, Action: change.action(), Conflict: change.conflict,
+			Before: before, After: after, Commit: relay.CommitRef{ID: change.commit},
+		})
 	}
 	return files, nil
+}
+
+// action is "" for a file that neither side has: a merge can leave out one that
+// only another parent has.
+func (c change) action() string {
+	switch had, has := c.before != (side{}), c.after != (side{}); {
+	case had && has:
+		return "update"
+	case has:
+		return "create"
+	case had:
+		return "delete"
+	}
+	return ""
+}
+
+func (s side) state(sizes map[string]int64) (relay.FileState, error) {
+	state := relay.FileState{ID: s.object}
+	switch s.mode {
+	case "":
+		return state, nil
+	case submoduleMode:
+		state.Type = "submodule"
+		return state, nil
+	case "120000":
+		state.Type = "symlink"
+	case "100644", "100755":
+		state.Type, state.Executable = "file", s.mode == "100755"
+	default:
+		return state, fmt.Errorf("%s has the unknown mode %s", s.object, s.mode)
+	}
+	size, known := sizes[s.object]
+	if !known {
+		return state, fmt.Errorf("the size of %s is not known", s.object)
+	}
+	state.Size = size
+	return state, nil
 }
 
 // validUTF8 replaces each byte that is not UTF-8, where strings.ToValidUTF8

@@ -23,8 +23,8 @@ policy, only [an example](../../examples/policy), and refuses everything on a se
 - **A policy server that git-relay asks over the network.** One place for many servers' rules. It adds a service to run,
   and every fetch and push would fail with it.
 - **Rego files, evaluated in the process** (chosen). A policy is a function of the facts it is given, with tests in the
-  same language, and no service. OPA checks it against the facts when it loads, and can find a misspelled fact
-  there.
+  same language, and no service. OPA checks it against [the definition of the facts](../../internal/policy/openapi.yaml)
+  when it loads, and can find a misspelled fact there.
 
 ## Consequences
 
@@ -32,7 +32,9 @@ policy, only [an example](../../examples/policy), and refuses everything on a se
   policy or its tests is not this repository's responsibility.
 - A new server refuses everything until its owner writes or copies a policy, and upgrading from built-in rules needs one
   first.
-- The facts are [a contract](../interfaces/policy.md#what-is-stable): changing or removing one is a breaking release.
+- The facts are [a contract](../interfaces/policy.md#what-is-stable): changing or removing one is a breaking release. One
+  OpenAPI file defines them, and git-relay refuses a request whose facts do not fit it: Rego skips a rule that reads a
+  missing fact, which would let the push through.
 - What needs a program of its own, such as a secret scan, is [a check](../interfaces/checks.md), whose findings the
   policy judges.
 - git-relay depends on OPA, its one direct dependency.

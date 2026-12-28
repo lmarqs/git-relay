@@ -59,8 +59,16 @@ func serve(ctx context.Context, s settings) int {
 	if strings.HasSuffix(service, "receive-pack") {
 		operation = "push"
 	}
+	remote, err := remoteOf(ctx, repo, found)
+	if err != nil {
+		say("%s refused: %s: %v", operation, found, err)
+		return 1
+	}
 	// Before anything is shown or downloaded.
-	if refusal := relay.Admit(ctx, askPolicy(s), found, os.Getenv("GIT_ACTOR"), operation, onServer); refusal != "" {
+	if refusal := relay.Admit(ctx, askPolicy(s), relay.RepoInput{
+		Actor: relay.Named{Name: os.Getenv("GIT_ACTOR")}, Operation: operation,
+		Repo: relay.RepoNamed(found), Remote: remote, OnServer: onServer,
+	}); refusal != "" {
 		// Admit has filtered it, and say would do no more.
 		fmt.Fprintln(os.Stderr, refusal)
 		return 1
@@ -120,6 +128,21 @@ func serve(ctx context.Context, s settings) int {
 		}
 		return sshcmd.Exec(s.gitShell, service, found+".git", env)
 	})
+}
+
+// remoteOf is where repo is read from or, when it is nil, where name would be added
+// from. Its error is for a client that the policy has not admitted yet, so what
+// Git says of the server's files goes to the log.
+func remoteOf(ctx context.Context, repo *gitrepo.Repo, name string) (relay.Remote, error) {
+	if repo == nil {
+		return gitrepo.RemoteOf(githubapp.Address(name))
+	}
+	remote, err := repo.Remote(ctx)
+	if err != nil && !errors.Is(err, gitrepo.ErrUnknownRemote) {
+		logBriefly("refusing, for the address of " + name + " cannot be read: " + err.Error())
+		return relay.Remote{}, errors.New("cannot read remote.github.url")
+	}
+	return remote, err
 }
 
 // handOver replaces this process with git-shell, as replace does, unless it was

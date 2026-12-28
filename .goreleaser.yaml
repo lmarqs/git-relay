@@ -21,6 +21,7 @@ archives:
       - docs/*/*.md
       - examples/checks/*
       - examples/policy/*/*.rego
+      - internal/policy/openapi.yaml
       - systemd/git-relay-publisher.service
 
 checksum:

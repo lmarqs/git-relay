@@ -22,11 +22,19 @@ func replaceLog(t *testing.T, write func(message string)) {
 	logFault = write
 }
 
+func fetchBy(actor string) relay.RepoInput {
+	repo := relay.RepoNamed("o/r")
+	return relay.RepoInput{
+		Actor: relay.Named{Name: actor}, Operation: "fetch", Repo: repo,
+		Remote: relay.Remote{Host: "github.com", Repo: repo}, OnServer: true,
+	}
+}
+
 func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
 	replaceLog(t, func(string) {})
 	dir := filepath.Join(t.TempDir(), "policy")
 	ask := askPolicy(settings{policy: dir})
-	input := map[string]any{"repo": "o/r", "actor": "intruder", "operation": "fetch", "on_server": true}
+	input := fetchBy("intruder")
 	// Written after askPolicy, so loading then would have failed.
 	if err := os.CopyFS(dir, os.DirFS(examplePolicy)); err != nil {
 		t.Fatal(err)
@@ -138,7 +146,7 @@ func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
 		}, "no file defines deny"},
 		"a rule that fails while it runs": {func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, "repos", "failing.rego"),
-				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor) > 0\n")
+				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor.name) > 0\n")
 		}, "repos/failing.rego"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -147,7 +155,7 @@ func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
 			var logged []string
 			replaceLog(t, func(message string) { logged = append(logged, message) })
 			ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
-			input := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": "fetch", "on_server": true}
+			input := fetchBy("worker-1")
 
 			got, err := ask(context.Background(), "repos", input)
 

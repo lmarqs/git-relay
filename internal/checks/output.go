@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -16,6 +17,9 @@ const (
 	tailBytes   = 2 << 10
 	tailLines   = 5
 )
+
+// A shortened ID would match no commit that a policy compares it with.
+var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 var errExceeded = errors.New("wrote over 1 MiB")
 
@@ -75,6 +79,9 @@ func parse(output []byte) ([]relay.Finding, error) {
 		}
 		if finding.Message == "" {
 			return nil, errors.New(`a finding has no "message"`)
+		}
+		if finding.Commit != "" && !objectID.MatchString(finding.Commit) {
+			return nil, errors.New(`a finding has a "commit" that is not a full object ID`)
 		}
 	}
 	return printed.Findings, nil

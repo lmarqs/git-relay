@@ -3,7 +3,6 @@ package relay
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -30,22 +29,26 @@ func TestAdmit(t *testing.T) {
 			strings.Repeat("fetch refused: o/r: no\n", 20) + "fetch refused: o/r: 2 more reasons were left out"},
 	} {
 		var folder string
-		var input map[string]any
-		ask := func(_ context.Context, f string, in map[string]any) ([]string, error) {
+		var input any
+		ask := func(_ context.Context, f string, in any) ([]string, error) {
 			folder, input = f, in
 			return c.reasons, c.err
 		}
 
 		onServer := c.operation == "fetch"
 
-		got := Admit(t.Context(), ask, "o/r", "worker-1", c.operation, onServer)
+		in := RepoInput{
+			Actor: Named{"worker-1"}, Operation: c.operation, Repo: RepoNamed("o/r"),
+			Remote: Remote{Host: "github.com", Repo: RepoNamed("acme/api")}, OnServer: onServer,
+		}
+
+		got := Admit(t.Context(), ask, in)
 
 		if got != c.want {
 			t.Errorf("%s: Admit = %q, want %q", name, got, c.want)
 		}
-		want := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": c.operation, "on_server": onServer}
-		if folder != "repos" || !reflect.DeepEqual(input, want) {
-			t.Errorf("%s: asked %q %v, want repos %v", name, folder, input, want)
+		if folder != "repos" || input != any(in) {
+			t.Errorf("%s: asked %q %v, want repos %v", name, folder, input, in)
 		}
 	}
 }

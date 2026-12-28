@@ -50,22 +50,55 @@ func ToVet(s Snapshot, u Update) Range {
 	return r
 }
 
+// ToList is what a push brings to its ref: what New reaches and the ref's commit
+// before, "" for none, does not. For a new branch or tag the default branch stands
+// in; a Dolt ref has nothing in common with it.
+func ToList(s Snapshot, u Update, before string) Range {
+	if u.Old == "" && !strings.HasPrefix(u.Ref, doltPrefix) {
+		before = defaultCommit(s)
+	}
+	r := Range{New: u.New}
+	if before != "" {
+		r.Except = []string{before}
+	}
+	return r
+}
+
+// defaultBranch is the name of the default branch, the upstream's or without one the
+// repository's. It is "" when that is not known: what to do then is for the policy.
+func defaultBranch(s Snapshot) string {
+	if s.HeadGuessed {
+		return ""
+	}
+	return s.Head
+}
+
+// defaultCommit is what the default branch holds, "" when it is not known or has no
+// commit.
+func defaultCommit(s Snapshot) string {
+	if s.Upstream == "" {
+		return s.LocalHead
+	}
+	head := defaultBranch(s)
+	if commit, own := s.Heads[head]; own {
+		return commit
+	}
+	if agent, below := strings.CutPrefix(head, s.BranchPrefix); below && s.BranchPrefix != "" {
+		return s.Agents[agent]
+	}
+	return ""
+}
+
 // MergeOf is the merge of u into the default branch, the upstream's or without
 // one the repository's, if it exists.
 func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
+	into := defaultCommit(s)
+	if into == "" {
+		return Merge{}, false
+	}
 	if s.Upstream == "" {
 		// The other branches were pushed here, and vouch for nothing.
-		if s.LocalHead == "" {
-			return Merge{}, false
-		}
-		return Merge{New: u.New, Into: s.LocalHead, Upstream: []string{s.LocalHead}}, true
-	}
-	into, ok := s.Heads[s.Head]
-	if agent, below := strings.CutPrefix(s.Head, s.BranchPrefix); !ok && below && s.BranchPrefix != "" {
-		into, ok = s.Agents[agent]
-	}
-	if !ok {
-		return Merge{}, false
+		return Merge{New: u.New, Into: into, Upstream: []string{into}}, true
 	}
 	m = Merge{New: u.New, Into: into, Upstream: []string{into}}
 	// Not the agents' other branches: one pushed before the upstream moved a file would

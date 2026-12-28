@@ -2,10 +2,10 @@ package relay.branches
 
 import data.relay.lib
 
-# What may not be done to a branch. The other actions are create and update.
-refused_actions := {"delete", "rewrite"}
+# What may be done to a branch. The other actions are rewrite and delete.
+accepted_actions := {"create", "update"}
 
 deny contains sprintf("this policy does not let you %s a branch", [input.action]) if {
-	not lib.unrestricted(input.actor, input.on_github)
-	input.action in refused_actions
+	not lib.unrestricted(input.actor.name, input.remote.host)
+	not input.action in accepted_actions
 }

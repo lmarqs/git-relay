@@ -28,16 +28,20 @@ type Commits interface {
 	// Resolve returns the commits of r as a range that excludes object ids alone,
 	// so that a ref that moves later does not change what it selects.
 	Resolve(ctx context.Context, r Range) (Range, error)
-	// List returns the commits of r.
+	// Peel follows the tag objects from object, the outermost first, to the commit
+	// they lead to, which is "" when they lead to something else.
+	Peel(ctx context.Context, object string) (tags []Annotation, commit string, err error)
+	// List returns the commits of r, each with New false.
 	List(ctx context.Context, r Range) ([]Commit, error)
 	// Files returns the paths that the commits of r change. A merge counts only
-	// where it differs from a clean merge of its parents, and renaming a file away
-	// changes its old path.
+	// where it differs from a clean merge of its parents or, when it has more than
+	// two, from any of them. Renaming a file away changes its old path. A file is
+	// compared with the one in the commit's first parent, also for a merge.
 	Files(ctx context.Context, r Range) ([]File, error)
-	// MergeFiles returns the paths that m changes in m.Into. What the upstream's
-	// commits that New builds on change by themselves does not count, nor does a
-	// merge without common history.
-	MergeFiles(ctx context.Context, m Merge) ([]File, error)
+	// MergeFiles tries m and returns the paths it changes in m.Into. What the
+	// upstream's commits that New builds on change by themselves does not count.
+	// Without common history nothing is merged.
+	MergeFiles(ctx context.Context, m Merge) (Preview, error)
 }
 
 // PushDeps is what AcceptPush needs from outside.
@@ -63,9 +67,11 @@ const MaxRefs = 100
 // AcceptPush asks the policy about every ref of a push, then publishes them
 // together. An empty refusal accepts the push. bd sync retries on the refusal of
 // a ref that moved upstream and on no other, whatever names, paths or messages a
-// refusal carries.
-func AcceptPush(ctx context.Context, repo, actor string, s Snapshot, us []Update, d PushDeps) (refusal string) {
-	p := push{repo: repo, actor: actor, snapshot: s, deps: d}
+// refusal carries. remote is what s.Upstream names.
+func AcceptPush(
+	ctx context.Context, repo string, remote Remote, actor string, s Snapshot, us []Update, d PushDeps,
+) (refusal string) {
+	p := push{repo: repo, remote: remote, actor: actor, snapshot: s, deps: d}
 	// What cannot work is found before any policy or check is asked.
 	reasons := p.impossible(ctx, us)
 	if len(reasons) == 0 {
@@ -80,6 +86,7 @@ func AcceptPush(ctx context.Context, repo, actor string, s Snapshot, us []Update
 // push is one push being decided.
 type push struct {
 	repo, actor string
+	remote      Remote
 	snapshot    Snapshot
 	deps        PushDeps
 }
@@ -197,83 +204,127 @@ func (p push) target(n namespace, u Update) string {
 	return p.snapshot.BranchPrefix + name
 }
 
-func (p push) action(ctx context.Context, u Update) (string, error) {
+func (p push) action(ctx context.Context, before, after Tip) (string, error) {
 	switch {
-	case u.New == "":
+	case after.ID == "":
 		return "delete", nil
-	case u.Old == "":
+	case before.ID == "":
 		return "create", nil
+	case before.Commit.ID == "":
+		// What the ref held is no commit, so no commit can hold it.
+		return "rewrite", nil
 	}
-	ancestor, err := p.deps.Commits.IsAncestor(ctx, u.Old, u.New)
-	switch {
-	case err != nil:
-		return "", uncheckable(err)
-	case ancestor:
-		return "update", nil
+	ancestor, err := p.deps.Commits.IsAncestor(ctx, before.Commit.ID, after.Commit.ID)
+	if err != nil || ancestor {
+		return "update", err
 	}
 	return "rewrite", nil
 }
 
-// facts is what the policy is told of u. Its lists are never nil, which the
-// policy would not take.
-func (p push) facts(ctx context.Context, n namespace, u Update) (map[string]any, error) {
-	action, err := p.action(ctx, u)
-	if err != nil {
-		return nil, err
+// facts is what the policy is told of u.
+func (p push) facts(ctx context.Context, n namespace, u Update) (RefInput, error) {
+	name := strings.TrimPrefix(u.Ref, n.prefix)
+	in := RefInput{
+		Actor: Named{p.actor}, Repo: RepoNamed(p.repo), Remote: p.remote,
+		Ref: Ref{Type: n.kind, Name: name}, Target: Named{p.target(n, u)}, DefaultBranch: Named{defaultBranch(p.snapshot)},
+		Commits: []Commit{}, Files: []File{}, Merge: MergeResult{MergeNone}, Checks: map[string]CheckResult{},
 	}
-	r := Request{
-		Repo: p.repo, Actor: p.actor, Kind: n.kind, Action: action,
-		Name: strings.TrimPrefix(u.Ref, n.prefix), Target: p.target(n, u),
+	var err error
+	if in.Before, _, err = p.tip(ctx, n, u.Old); err != nil {
+		return RefInput{}, uncheckable(err)
 	}
-	commits, files, checks := []Commit{}, []File{}, map[string][]Finding{}
+	if in.After, in.Annotations, err = p.tip(ctx, n, u.New); err != nil {
+		return RefInput{}, uncheckable(err)
+	}
+	if in.Action, err = p.action(ctx, in.Before, in.After); err != nil {
+		return RefInput{}, uncheckable(err)
+	}
 	if u.New == "" {
 		// A deletion brings nothing, so there is nothing for a check to look at.
 		for _, name := range p.deps.CheckNames {
-			checks[name] = []Finding{}
+			in.Checks[name] = checkResult(nil)
 		}
-	} else {
-		// Once: another push may publish these commits while this one is judged.
-		toVet, err := p.deps.Commits.Resolve(ctx, ToVet(p.snapshot, u))
-		if err != nil {
-			return nil, uncheckable(err)
-		}
-		if commits, files, err = p.content(ctx, n, u, toVet); err != nil {
-			return nil, uncheckable(err)
-		}
-		r.Revisions = strings.Join(toVet.Revisions(), " ")
-		ran, err := p.deps.RunChecks(ctx, r)
-		if err != nil {
-			return nil, err
-		}
-		// Only what ran: the policy refuses to answer without a configured check.
-		for name, findings := range ran {
-			checks[name] = append([]Finding{}, findings...)
-		}
+		return in, nil
 	}
-	return map[string]any{
-		"repo": r.Repo, "actor": r.Actor, "name": r.Name, "target": r.Target, "action": r.Action,
-		"on_github": p.snapshot.Upstream != "", "default_branch": p.snapshot.Head,
-		"commits": commits, "files": files, "checks": checks,
-	}, nil
+	// Once: another push may publish these commits while this one is judged.
+	toVet, err := p.deps.Commits.Resolve(ctx, ToVet(p.snapshot, u))
+	if err != nil {
+		return RefInput{}, uncheckable(err)
+	}
+	if err := p.addContent(ctx, &in, n, u, toVet); err != nil {
+		return RefInput{}, uncheckable(err)
+	}
+	ran, err := p.deps.RunChecks(ctx, Request{
+		Repo: p.repo, Actor: p.actor, Kind: n.kind, Name: name, Target: in.Target.Name, Action: in.Action,
+		Revisions: strings.Join(toVet.Revisions(), " "),
+	})
+	if err != nil {
+		return RefInput{}, err
+	}
+	// Only what ran: the policy refuses to answer without a configured check.
+	for name, findings := range ran {
+		in.Checks[name] = checkResult(findings)
+	}
+	return in, nil
 }
 
-// content returns the commits of toVet and the files they change, with what
-// merging a branch would change on top: a merge can carry an edit of a file to
-// where the default branch has moved it.
-func (p push) content(ctx context.Context, n namespace, u Update, toVet Range) ([]Commit, []File, error) {
-	commits, err := p.deps.Commits.List(ctx, toVet)
-	if err != nil {
-		return nil, nil, err
+// tip is what a ref of n that holds object leads to. Git lets only a branch hold
+// nothing but commits; upstream, a Dolt ref can hold what no push here gives one.
+func (p push) tip(ctx context.Context, n namespace, object string) (Tip, []Annotation, error) {
+	if object == "" || n.prefix == branchPrefix {
+		return Tip{ID: object, Commit: CommitRef{object}}, []Annotation{}, nil
 	}
+	tags, commit, err := p.deps.Commits.Peel(ctx, object)
+	return Tip{ID: object, Commit: CommitRef{commit}}, append([]Annotation{}, tags...), err
+}
+
+// addContent adds to in the commits of u, the files that those of toVet change,
+// and what merging a branch would change on top: a merge can carry an edit of a
+// file to where the default branch has moved it.
+func (p push) addContent(ctx context.Context, in *RefInput, n namespace, u Update, toVet Range) error {
+	added, err := p.deps.Commits.List(ctx, toVet)
+	if err != nil {
+		return err
+	}
+	brought, err := p.deps.Commits.List(ctx, ToList(p.snapshot, u, in.Before.Commit.ID))
+	if err != nil {
+		return err
+	}
+	in.Commits = append(in.Commits, allCommits(brought, added)...)
 	files, err := p.deps.Commits.Files(ctx, toVet)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	var merged []File
+	in.Files = append(in.Files, files...)
 	if m, ok := MergeOf(p.snapshot, u); ok && n.prefix == branchPrefix {
-		if merged, err = p.deps.Commits.MergeFiles(ctx, m); err != nil {
-			return nil, nil, err
+		preview, err := p.deps.Commits.MergeFiles(ctx, m)
+		if err != nil {
+			return err
+		}
+		in.Files = append(in.Files, preview.Files...)
+		in.Merge.Status = preview.Status
+	}
+	return nil
+}
+
+// allCommits returns brought and then what added holds besides, which a tag that
+// moves back has. Those of added are new.
+func allCommits(brought, added []Commit) []Commit {
+	left := map[string]bool{}
+	for _, commit := range added {
+		left[commit.ID] = true
+	}
+	var all []Commit
+	for _, commit := range brought {
+		commit.New = left[commit.ID]
+		delete(left, commit.ID)
+		all = append(all, commit)
+	}
+	for _, commit := range added {
+		if left[commit.ID] {
+			commit.New = true
+			all = append(all, commit)
 		}
 	}
-	return append([]Commit{}, commits...), append(append([]File{}, files...), merged...), nil
+	return all
 }

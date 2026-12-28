@@ -28,7 +28,7 @@ git-relay has no rule of its own on it, and refuses everything on a server witho
 |---|---|
 | `internal/relay` | What git-relay itself decides: what cannot be pushed, how refs map to the upstream's, which commits are new, what the policy is told. No I/O |
 | `internal/gitrepo` | One bare repository, through system Git: refs, locks, refresh, the commits and files of a push |
-| `internal/policy` | The owner's Rego files: loaded, tested and asked. The only package that imports OPA |
+| `internal/policy` | The owner's Rego files: loaded, tested and asked. `openapi.yaml`, the definition of the facts. The only package that imports OPA |
 | `internal/checks` | The owner's check programs, run and read |
 | `internal/publisher` | The daemon that pushes upstream, and the client that asks it |
 | `internal/githubapp` | The App's key turned into logins for one repository. The only package that knows GitHub's host and API |
@@ -113,11 +113,14 @@ to the repository's `config`.
 
 The policy directory holds one folder for each question: `repos/` for every fetch and push, `branches/`, `tags/` and
 `dolt/` for each pushed ref of that kind, and `lib/` for what they share. An answer is a set of reasons to refuse.
-[The policy page](interfaces/policy.md) defines the folders, facts and answers.
+[The policy page](interfaces/policy.md) defines the folders and answers, and
+[`openapi.yaml`](../internal/policy/openapi.yaml) the facts. The program holds that file: it loads the policy against it
+and checks each input with it, and refuses the request when one does not fit.
 
-In outline, `repos/` is told the repository, the key's name, whether it fetches or pushes, and whether the server has
-the repository already. The other folders are told the repository and the key's name, what the push does to which ref,
-the new commits and the files they change, and what each [check](interfaces/checks.md) found.
+In outline, `repos/` is told the repository and where its upstream is, the key's name, whether it fetches or pushes, and
+whether the server has the repository already. The other folders are told the same of the repository and the key, what
+the push does to which ref, the commits it brings and which are new, the files the new ones change, and what each
+[check](interfaces/checks.md) found.
 
 New commits are those no branch of the upstream holds; without an upstream, those no branch of the repository holds. An
 update of a Dolt ref also leaves out what that ref already held. Tags and other Dolt refs do not count, so what only

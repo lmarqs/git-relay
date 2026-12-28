@@ -5,5 +5,5 @@ package relay.repos
 # names_test.rego.
 deny contains "only repositories below acme/ are added on first use" if {
 	not input.on_server
-	not startswith(input.repo, "acme/")
+	input.repo.owner.name != "acme"
 }
