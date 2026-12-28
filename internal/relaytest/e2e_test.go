@@ -2221,6 +2221,14 @@ func TestOneNameOneDirectory(t *testing.T) {
 			}
 		}
 	}
+	// Only a repository with an upstream lists refs, which show the one reached.
+	for repo, dir := range dirs {
+		relaytest.Git(t, dir, "config", "remote.github.url", "file://"+s.upstream)
+		want := "differs refs/heads/for-" + filepath.Base(dir) + "\ndiffers refs/heads/main\n"
+		if got := s.relay("repo", "status", repo); got.exit != 0 || !strings.HasSuffix(got.stdout, "\n"+want) {
+			t.Errorf("status %s = %+v, want the refs %q", repo, got, want)
+		}
+	}
 }
 
 // Git reads a path without .git as the directory of that name before the .git one.
