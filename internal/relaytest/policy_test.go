@@ -456,3 +456,29 @@ func TestASymlinkedRepositoryKeepsItsName(t *testing.T) {
 		t.Errorf("the upstream has %q", got)
 	}
 }
+
+// What the upstream has taken must not be refused here.
+func TestTheServersGitRefusesNothingTheUpstreamTook(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.removePolicy("branches/actions.rego")
+	s.removePolicy("branches/branches_test.rego")
+	for _, setting := range []string{"receive.denyNonFastForwards", "receive.denyDeletes"} {
+		relaytest.Git(t, s.repo, "config", setting, "true")
+	}
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+	c.git("commit", "-q", "--amend", "-m", "rewritten")
+	rewritten := c.git("rev-parse", "HEAD")
+	c.git("push", "-q", "-f", "origin", "HEAD:refs/heads/x")
+
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != rewritten {
+		t.Errorf("the upstream has %q, want %q", got, rewritten)
+	}
+	c.git("push", "-q", "origin", ":refs/heads/x")
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
+		t.Errorf("the upstream still has %q", got)
+	}
+}

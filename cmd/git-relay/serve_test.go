@@ -74,7 +74,8 @@ func TestRequestConfig(t *testing.T) {
 	mirrored := append(slices.Clip(local),
 		"transfer.hideRefs=refs/", "transfer.hideRefs=!refs/heads/", "transfer.hideRefs=!refs/tags/",
 		"transfer.hideRefs=!refs/dolt/")
-	pushed := append(slices.Clip(mirrored), "receive.autogc=false")
+	pushed := append(slices.Clip(mirrored), "receive.autogc=false",
+		"receive.denyNonFastForwards=false", "receive.denyDeletes=false", "receive.denyDeleteCurrent=ignore")
 	// What GIT_CONFIG_COUNT and its variables hold after after settings of the environment's.
 	environment := func(after int, settings []string) map[string]string {
 		want := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(after + len(settings))}

@@ -199,7 +199,8 @@ func readRequestConfig(ctx context.Context, service string, repo *gitrepo.Repo) 
 // stores: git-relay's hook. A repository with an upstream also
 // shows no ref but branches, tags and Dolt refs, and its receive-pack starts no
 // auto gc, which, detached, would inherit the lock's descriptor and keep the lock
-// after the push. The fetch of each refresh still runs it.
+// after the push. The fetch of each refresh still runs it. Nor does its
+// receive-pack refuse a rewrite or a deletion.
 func requestConfig(service, hooks, upstream, count string) (map[string]string, error) {
 	var next uint64
 	if count != "" {
@@ -217,7 +218,11 @@ func requestConfig(service, hooks, upstream, count string) (map[string]string, e
 			[2]string{"transfer.hideRefs", "!refs/tags/"},
 			[2]string{"transfer.hideRefs", "!refs/dolt/"})
 		if strings.HasSuffix(service, "receive-pack") {
-			settings = append(settings, [2]string{"receive.autogc", "false"})
+			settings = append(settings, [2]string{"receive.autogc", "false"},
+				// The upstream decides: what it has taken must not be refused here.
+				[2]string{"receive.denyNonFastForwards", "false"},
+				[2]string{"receive.denyDeletes", "false"},
+				[2]string{"receive.denyDeleteCurrent", "ignore"})
 		}
 	}
 	variables := map[string]string{}
