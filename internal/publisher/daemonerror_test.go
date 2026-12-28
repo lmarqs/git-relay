@@ -37,6 +37,11 @@ func TestLocalFailureIsNoOutcome(t *testing.T) {
 			f.mkdir(f.quarantine)
 			return []relay.Publication{{Ref: branch, New: tip}}
 		}, 0, "/elsewhere", ""},
+		"a pushed object in a store outside the root": {func(f *fixture, _ *Server) []relay.Publication {
+			tip := f.quarantined("tip")
+			f.store(f.quarantine, tip[:2], filepath.Join(f.base, "elsewhere"))
+			return []relay.Publication{{Ref: branch, New: tip}}
+		}, 0, "is a symbolic link", ""},
 		"reading the objects runs out of time": {func(f *fixture, _ *Server) []relay.Publication {
 			old := f.shared("old")
 			f.setRef(branch, old)

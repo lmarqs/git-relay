@@ -32,7 +32,8 @@ The daemon does not judge a push: [the policy and the checks](the-owners-policy-
 
 - 1 to 100 refs, each a well-formed branch, tag or `refs/dolt/` ref, listed once, with well-formed object IDs, and none
   that Git could take for another;
-- a repository and pushed objects that lie inside the Git root, and objects it can read;
+- a repository and pushed objects that lie inside the Git root, with no symbolic link among their packs and loose
+  objects or the directories of these, and objects it can read;
 - an `https` address without credentials, or `file` where `publisher.protocols` allows it, and for github.com a token of
   the App for that repository.
 
@@ -47,6 +48,9 @@ GitHub's own rules, such as branch protection, allow:
 - get a token that reads the repository, which GitHub keeps valid for an hour.
 
 They can also keep it busy so that others' pushes and fetches are refused.
+
+The daemon looks for symbolic links just before it runs Git, but Git opens the files itself, so a link made after that
+check is followed. What the `git-relay` user can read may therefore be published by whoever runs code as `git`.
 
 Its tokens ask only for Contents and Metadata, so GitHub refuses it changes to `.github/workflows`.
 
