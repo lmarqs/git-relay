@@ -37,9 +37,8 @@ type settings struct {
 	root, policy, gitShell          string
 	socket, state, appID, protocols string
 	branchPrefix                    string // "" for none
-	// 0 leaves the limit to what is timed. A push holds its repository's lock: one
-	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
-	// makes that request fail.
+	// A push holds its repository's lock: one that holds it longer than a request
+	// waits for it (150 s, internal/gitrepo/lock.go) makes that request fail.
 	fetchTimeout, pushTimeout time.Duration
 	checks                    []checks.Check
 }
@@ -52,6 +51,8 @@ func defaultSettings() settings {
 		gitShell:     "git-shell",
 		socket:       publisher.DefaultSocket,
 		state:        "/var/lib/git-relay",
+		fetchTimeout: gitrepo.DefaultFetchTimeout,
+		pushTimeout:  publisher.DefaultPushTimeout,
 	}
 }
 
@@ -86,33 +87,47 @@ func loadSettings(ctx context.Context) (settings, error) {
 	return s, nil
 }
 
+// settable are the settings of a configuration file, but those of its checks,
+// spelled as docs/interfaces/configuration.md does.
+var settable = []struct {
+	key string
+	set func(*settings, string) error
+}{
+	{"relay.root", func(s *settings, v string) error { return setPath(&s.root, v) }},
+	{"relay.policy", func(s *settings, v string) error { return setPath(&s.policy, v) }},
+	{"relay.branchPrefix", func(s *settings, v string) error { return setBranchPrefix(&s.branchPrefix, v) }},
+	{"relay.gitShell", func(s *settings, v string) error { return setProgram(&s.gitShell, v) }},
+	{"relay.fetchTimeout", func(s *settings, v string) error { return setLimit(&s.fetchTimeout, v) }},
+	{"publisher.socket", func(s *settings, v string) error { return setPath(&s.socket, v) }},
+	{"publisher.state", func(s *settings, v string) error { return setPath(&s.state, v) }},
+	{"publisher.credentials.github.appId", func(s *settings, v string) error { return setText(&s.appID, v) }},
+	{"publisher.pushTimeout", func(s *settings, v string) error { return setLimit(&s.pushTimeout, v) }},
+	{"publisher.protocols", func(s *settings, v string) error { return setText(&s.protocols, v) }},
+}
+
+// checkFields are the settings of one check, check.NAME.key.
+var checkFields = []struct {
+	key string
+	set func(*checks.Check, string) error
+}{
+	{"command", func(c *checks.Check, v string) error { return setCommand(&c.Command, v) }},
+	{"timeout", setCheckTimeout},
+}
+
+// listed is a key as Git lists it: in lower case, but for a subsection.
+func listed(key string) string {
+	first, last := strings.Index(key, "."), strings.LastIndex(key, ".")
+	return strings.ToLower(key[:first]) + key[first:last] + strings.ToLower(key[last:])
+}
+
 func (s *settings) set(key, value string) error {
 	if check, found := strings.CutPrefix(key, "check."); found {
 		return s.setCheck(check, value)
 	}
-	switch key {
-	case "relay.root":
-		return setPath(&s.root, value)
-	case "relay.policy":
-		return setPath(&s.policy, value)
-	case "relay.branchprefix":
-		return setBranchPrefix(&s.branchPrefix, value)
-	case "relay.gitshell":
-		return setProgram(&s.gitShell, value)
-	case "relay.fetchtimeout":
-		return setLimit(&s.fetchTimeout, value)
-	case "publisher.socket":
-		return setPath(&s.socket, value)
-	case "publisher.state":
-		return setPath(&s.state, value)
-	case "publisher.credentials.github.appid":
-		s.appID = value
-		return nil
-	case "publisher.protocols":
-		s.protocols = value
-		return nil
-	case "publisher.pushtimeout":
-		return setLimit(&s.pushTimeout, value)
+	for _, setting := range settable {
+		if key == listed(setting.key) {
+			return setting.set(s, value)
+		}
 	}
 	return errUnknownSetting
 }
@@ -123,21 +138,28 @@ func (s *settings) setCheck(key, value string) error {
 	if dot < 0 {
 		return errUnknownSetting
 	}
-	name, field := key[:dot], key[dot+1:]
+	name, key := key[:dot], key[dot+1:]
 	if !checkName.MatchString(name) {
 		return fmt.Errorf("the name %q does not match [a-z][a-z0-9_]*", name)
 	}
-	check := s.check(name)
-	switch field {
-	case "command":
-		return setCommand(&check.Command, value)
-	case "timeout":
-		if check.Timeout != 0 {
-			return errSetTwice
+	for _, field := range checkFields {
+		if key == field.key {
+			return field.set(s.check(name), value)
 		}
-		return setLimit(&check.Timeout, value)
 	}
 	return errUnknownSetting
+}
+
+func setCheckTimeout(c *checks.Check, value string) error {
+	if c.Timeout != 0 {
+		return errSetTwice
+	}
+	return setLimit(&c.Timeout, value)
+}
+
+func setText(to *string, value string) error {
+	*to = value
+	return nil
 }
 
 // check returns the check of that name, added if it is new.

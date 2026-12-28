@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lmarqs/git-relay/internal/checks"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 func writeConfig(t *testing.T, content string) string {
@@ -124,6 +127,62 @@ func TestLoadSettingsRefuses(t *testing.T) {
 		if _, err := loadSettings(context.Background()); err == nil || !strings.Contains(err.Error(), file) {
 			t.Errorf("with %s=%s: %v, want an error naming it", configVariable, file, err)
 		}
+	}
+}
+
+const configurationPage = "../../docs/interfaces/configuration.md"
+
+// documentedDefaults maps each setting of the page to its default.
+func documentedDefaults(t *testing.T) map[string]string {
+	t.Helper()
+	defaults := map[string]string{}
+	for _, row := range relaytest.DocRows(t, configurationPage, "```ini") {
+		defaults[strings.Trim(row[0], "`")] = strings.Trim(row[1], "`")
+	}
+	return defaults
+}
+
+func TestTheConfigurationPageListsTheSettings(t *testing.T) {
+	var settableKeys []string
+	for _, setting := range settable {
+		settableKeys = append(settableKeys, setting.key)
+	}
+	for _, field := range checkFields {
+		settableKeys = append(settableKeys, "check.NAME."+field.key)
+	}
+	slices.Sort(settableKeys)
+	if documented := slices.Sorted(maps.Keys(documentedDefaults(t))); !slices.Equal(settableKeys, documented) {
+		t.Errorf("one may set %q, the page lists %q", settableKeys, documented)
+	}
+}
+
+// Setting a documented default changes nothing.
+func TestTheConfigurationPageGivesTheDefaults(t *testing.T) {
+	documented := documentedDefaults(t)
+	for _, setting := range settable {
+		value := documented[setting.key]
+		if value == "empty" {
+			value = ""
+		}
+		got := defaultSettings()
+		if err := got.set(listed(setting.key), value); err != nil || !reflect.DeepEqual(got, defaultSettings()) {
+			t.Errorf("%s set to %q: %+v, %v; want the defaults", setting.key, value, got, err)
+		}
+	}
+
+	if got := documented["check.NAME.command"]; got != "none" {
+		t.Errorf("the page says check.NAME.command defaults to %q, it has no default", got)
+	}
+	var check settings
+	if err := check.set("check.a.command", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := check.completeChecks(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := time.ParseDuration(documented["check.NAME.timeout"])
+	if err != nil || check.checks[0].Timeout != want {
+		t.Errorf("a check's time limit is %v, the page says %v, %v", check.checks[0].Timeout, want, err)
 	}
 }
 

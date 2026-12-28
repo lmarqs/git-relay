@@ -38,7 +38,7 @@ const (
 	stopTimeout     = 10 * time.Second
 	maxLogged       = 4 << 10
 	// For a publish, waiting for a slot included.
-	publishTimeout = 120 * time.Second
+	DefaultPushTimeout = 120 * time.Second
 	// Under the 30 s a caller has for a refresh, so that it hears that the
 	// upstream hangs before it gives up.
 	maxTokenWait = 20 * time.Second
@@ -208,7 +208,7 @@ func (s *Server) handler(scratch string) http.Handler {
 			reply(w, report(session.Repo, refused(err.Error())))
 			return
 		}
-		ctx, cancel := limit(r.Context(), cmp.Or(s.PublishTimeout, publishTimeout))
+		ctx, cancel := limit(r.Context(), cmp.Or(s.PublishTimeout, DefaultPushTimeout))
 		defer cancel()
 		var outcome relay.Outcome
 		var failed error

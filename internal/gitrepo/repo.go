@@ -21,7 +21,7 @@ var ErrNotFound = errors.New("no such repository")
 const (
 	branchPrefix = "refs/heads/"
 
-	defaultFetchTimeout = 30 * time.Second
+	DefaultFetchTimeout = 30 * time.Second
 )
 
 var (
@@ -42,7 +42,7 @@ type Repo struct {
 func repoAt(dir string) *Repo {
 	return &Repo{
 		dir: dir, branchPrefix: relay.DefaultBranchPrefix,
-		fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
+		fetchTimeout: DefaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
 	}
 }
 

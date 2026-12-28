@@ -179,6 +179,22 @@ func TestCheckEnvironment(t *testing.T) {
 	}
 }
 
+func TestTheChecksPageListsTheVariables(t *testing.T) {
+	var documented, set []string
+	for _, row := range relaytest.DocRows(t, "../../docs/interfaces/checks.md", "## What it gets") {
+		documented = append(documented, relaytest.DocCode(row[0])...)
+	}
+	for _, variable := range checkEnvironment(relay.Request{}) {
+		name, _, _ := strings.Cut(variable, "=")
+		set = append(set, name)
+	}
+	slices.Sort(documented)
+	slices.Sort(set)
+	if !slices.Equal(set, documented) {
+		t.Errorf("a check gets %q, the page lists %q", set, documented)
+	}
+}
+
 func TestRunChecks(t *testing.T) {
 	repo := relaytest.NewBare(t, filepath.Join(t.TempDir(), "o", "r.git"))
 	ran := filepath.Join(t.TempDir(), "ran")

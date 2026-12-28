@@ -93,7 +93,7 @@ func TestList(t *testing.T) {
 	var paths []string
 	for _, r := range repos {
 		paths = append(paths, r.Path())
-		if r.fetchTimeout != defaultFetchTimeout || r.lockWait != defaultLockWait {
+		if r.fetchTimeout != DefaultFetchTimeout || r.lockWait != defaultLockWait {
 			t.Errorf("%s has limits %v and %v", r.Path(), r.fetchTimeout, r.lockWait)
 		}
 	}

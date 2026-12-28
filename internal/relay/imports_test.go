@@ -27,6 +27,27 @@ func TestImports(t *testing.T) {
 	}
 }
 
+func TestOnlyPolicyImportsOPA(t *testing.T) {
+	const opa = "github.com/open-policy-agent/opa"
+	format := `{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`
+	found := false
+	for _, line := range goList(t, "-f", format, module+"/...") {
+		fields := strings.Fields(line)
+		pkg, imports := fields[0], fields[1:]
+		uses := slices.ContainsFunc(imports, func(imported string) bool {
+			return imported == opa || strings.HasPrefix(imported, opa+"/")
+		})
+		if pkg == module+"/internal/policy" {
+			found = uses
+		} else if uses {
+			t.Errorf("%s imports OPA; only internal/policy does", pkg)
+		}
+	}
+	if !found {
+		t.Error("internal/policy was not seen to import OPA")
+	}
+}
+
 func TestOnlyCmdImportsConnections(t *testing.T) {
 	for _, line := range goList(t, "-f", `{{.ImportPath}} {{join .Imports " "}}`, module+"/...") {
 		fields := strings.Fields(line)
