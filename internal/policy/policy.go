@@ -58,6 +58,9 @@ func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery
 	if compiler.Compile(files); compiler.Failed() {
 		return rego.PreparedEvalQuery{}, compiler.Errors
 	}
+	if err := checkReferences(compiler); err != nil {
+		return rego.PreparedEvalQuery{}, err
+	}
 	return rego.New(
 		rego.Query("data.relay."+folder+".deny"),
 		rego.Compiler(compiler),

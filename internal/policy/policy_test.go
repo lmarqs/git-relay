@@ -86,6 +86,43 @@ deny contains file.path if {
 	checkAnswer(t, p, "branches", map[string]any{"files": changed}, "a/b")
 }
 
+func TestAPolicyReadsWhatItsFilesDefine(t *testing.T) {
+	p := load(t, files{
+		"lib/a.rego": `package relay.lib
+
+owners := {"acme/api": {"user-1"}}
+
+limits["agents/fix"] := 1
+
+even(n) if n % 2 == 0
+`,
+		"tags/a.rego": `package relay.tags
+
+import data.relay.lib
+
+deny contains "not an owner" if not input.actor in lib.owners[input.repo]
+
+deny contains "no owners" if not lib.owners["acme/api"]
+
+deny contains "limited" if lib.limits[input.target] == 1
+
+deny contains sprintf("odd %s", [key]) if {
+	some key, n in data.relay.tags.counts
+	not lib.even(n)
+}
+
+deny contains sprintf("found %s", [name]) if {
+	some name
+	data.relay.lib[name]["agents/fix"] == 1
+}
+
+counts := {"a": 1, "b": 2}
+`,
+	})
+	checkAnswer(t, p, "tags", nil, "found limits", "limited", "not an owner", "odd a")
+	checkAnswer(t, p, "tags", map[string]any{"actor": "user-1", "target": "x"}, "found limits", "odd a")
+}
+
 func TestAMissingFolderRefuses(t *testing.T) {
 	p := load(t, files{"repos/a.rego": "package relay.repos\n\ndeny contains \"x\" if false\n"})
 	checkAnswer(t, p, "tags", nil, "no policy for tags")
@@ -138,6 +175,16 @@ func TestLoadRefuses(t *testing.T) {
 			files{"tags/a.rego": "package relay.tags\n\ndeny contains file.pth if some file in input.files\n"}, []string{"tags/a.rego:3", "pth"}},
 		"an unknown function": {
 			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if startwith(input.name, \"v\")\n"}, []string{"tags/a.rego:3", "startwith"}},
+		"a helper that lib does not define": {
+			files{
+				"tags/a.rego": "package relay.tags\n\nimport data.relay.lib\n\ndeny contains \"x\" if input.name in lib.nope\n",
+				"lib/a.rego":  "package relay.lib\n\nnames := {\"x\"}\n",
+			}, []string{"tags/a.rego:5", "data.relay.lib.nope"}},
+		"a rule of another folder": {
+			files{
+				"tags/a.rego":     "package relay.tags\n\ndeny contains why if some why in data.relay.branches.deny\n",
+				"branches/a.rego": "package relay.branches\n\n" + allowsAll,
+			}, []string{"tags/a.rego:3", "data.relay.branches.deny"}},
 		"an unknown folder": {
 			files{"tag/a.rego": "package relay.tags\n\n" + allowsAll}, []string{"tag: ", "unknown folder"}},
 		"a file outside the folders": {
