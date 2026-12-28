@@ -104,10 +104,11 @@ Prepare everything with the new program before you replace the old one, as root 
 1. Save what the old program says of each repository. Its `allow` lines name the Dolt refs you opted in, and its
    `protect` lines the paths a push may not change. The new program prints neither and has no `git-relay policy` command,
    so this is your record of the rules to write. The loop stops at the first repository that fails, and then writes no
-   `git-relay-status.txt`. With another `relay.root`, put it in place of `/srv/git`:
+   `git-relay-status.txt`. It needs bash, for `shopt`. With another `relay.root`, put it in place of `/srv/git`:
 
    ```sh
-   (for dir in /srv/git/*/*.git; do
+   (shopt -s dotglob # for OWNER/.github and its like; no owner's name begins with a dot
+   for dir in /srv/git/[!.]*/*.git; do
      repo=${dir#/srv/git/} repo=${repo%.git}
      echo "== $repo"
      runuser -u git -- git-relay status "$repo" || exit 1
