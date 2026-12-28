@@ -103,14 +103,15 @@ Prepare everything with the new program before you replace the old one, as root 
 
 1. Save what the old program says of each repository. Its `allow` lines name the Dolt refs you opted in, and its
    `protect` lines the paths a push may not change. The new program prints neither and has no `git-relay policy` command,
-   so this is your record of the rules to write. With another `relay.root`, put it in place of `/srv/git`:
+   so this is your record of the rules to write. The loop stops at the first repository that fails, and then writes no
+   `git-relay-status.txt`. With another `relay.root`, put it in place of `/srv/git`:
 
    ```sh
-   for dir in /srv/git/*/*.git; do
+   (for dir in /srv/git/*/*.git; do
      repo=${dir#/srv/git/} repo=${repo%.git}
      echo "== $repo"
-     runuser -u git -- git-relay status "$repo"
-   done > git-relay-status.txt
+     runuser -u git -- git-relay status "$repo" || exit 1
+   done) > git-relay-status.tmp && mv git-relay-status.tmp git-relay-status.txt
    ```
 
 2. Copy the configuration file, and delete `hooks` and `gitleaks` from the copy, `config.new`. A file must set
