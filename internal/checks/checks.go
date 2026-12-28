@@ -82,16 +82,19 @@ func environment(dir string, added []string) []string {
 	return slices.Concat(inherited, added, []string{"GIT_DIR=" + dir, "GIT_NO_REPLACE_OBJECTS=1"})
 }
 
-// run leaves nothing of the check's process group running.
+// run leaves nothing of the check's process group running, and holds the limit
+// of ctx until the output is complete.
 func run(ctx context.Context, cmd *exec.Cmd) error {
-	err := cmd.Run()
-	if cmd.Process != nil {
+	err := cmd.Start()
+	if err == nil {
+		// Wait stops watching ctx once the shell has exited.
+		stop := context.AfterFunc(ctx, func() { _ = killGroup(cmd) })
+		err = cmd.Wait()
+		stop()
 		// ESRCH, the usual answer, means nothing outlived the check.
 		_ = killGroup(cmd)
 	}
 	switch {
-	case err == nil:
-		return nil
 	case ctx.Err() != nil:
 		return context.Cause(ctx)
 	case errors.Is(err, exec.ErrWaitDelay):

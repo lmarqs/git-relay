@@ -181,6 +181,22 @@ func TestRunKillsWhatItStarted(t *testing.T) {
 	}
 }
 
+// The shell has exited, so nothing but the limit itself stops what it left.
+func TestRunRefusesAResultThatArrivesAfterTheTimeLimit(t *testing.T) {
+	arrived := filepath.Join(t.TempDir(), "arrived")
+	late := Check{
+		Name: "sample", Timeout: 500 * time.Millisecond,
+		Command: `(sleep 1; : > "$ARRIVED"; ` + clean + `) & exit 0`,
+	}
+
+	findings, err := Run(t.Context(), late, t.TempDir(), []string{"ARRIVED=" + arrived})
+
+	wantRefusal(t, findings, err, "did not finish in 500ms")
+	if _, err := os.Stat(arrived); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the program went on past the time limit: %v", err)
+	}
+}
+
 func TestRunCancelled(t *testing.T) {
 	pid := filepath.Join(t.TempDir(), "pid")
 	ctx, cancel := context.WithCancel(t.Context())
