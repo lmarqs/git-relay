@@ -115,32 +115,49 @@ func TestALogThatNeverReturnsChangesNoAnswer(t *testing.T) {
 	}
 }
 
-// A policy that is there but broken says why, and is not taken for none.
+// A policy that is there but broken is not taken for none. The log says why, with
+// the server's paths; the client learns neither.
 func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
-	replaceLog(t, func(message string) { t.Errorf("logged %q", message) })
-	for name, spoil := range map[string]func(t *testing.T, dir string){
-		"a syntax error": func(t *testing.T, dir string) {
-			write(t, filepath.Join(dir, "branches", "broken.rego"), "package relay.branches\n\ndeny contains")
-		},
-		"a link that lost its target": func(t *testing.T, dir string) {
+	for name, c := range map[string]struct {
+		spoil  func(t *testing.T, dir string)
+		logged string
+	}{
+		"a syntax error": {func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "repos", "broken.rego"), "package relay.repos\n\ndeny contains")
+		}, "repos/broken.rego"},
+		"a link that lost its target": {func(t *testing.T, dir string) {
 			if err := os.Symlink("gone", filepath.Join(dir, "branches", "gone.rego")); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"an empty repos folder beside rules": func(t *testing.T, dir string) {
+		}, "branches/gone.rego"},
+		"an empty repos folder beside rules": {func(t *testing.T, dir string) {
 			remove(t, filepath.Join(dir, "repos"))
 			if err := os.Mkdir(filepath.Join(dir, "repos"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-		},
+		}, "no file defines deny"},
+		"a rule that fails while it runs": {func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, "repos", "failing.rego"),
+				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor) > 0\n")
+		}, "repos/failing.rego"},
 	} {
-		dir := copyOfExample(t)
-		spoil(t, dir)
-		ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
+		t.Run(name, func(t *testing.T) {
+			dir := copyOfExample(t)
+			c.spoil(t, dir)
+			var logged []string
+			replaceLog(t, func(message string) { logged = append(logged, message) })
+			ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
+			input := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": "fetch"}
 
-		if got, err := ask(context.Background(), "repos", nil); err == nil {
-			t.Errorf("%s: answered %q", name, got)
-		}
+			got, err := ask(context.Background(), "repos", input)
+
+			if got != nil || err == nil || err.Error() != brokenPolicy {
+				t.Errorf("answered %q, %v; want the error %q", got, err, brokenPolicy)
+			}
+			if len(logged) != 1 || !strings.Contains(logged[0], c.logged) {
+				t.Errorf("logged %q, want one line holding %q", logged, c.logged)
+			}
+		})
 	}
 }
 

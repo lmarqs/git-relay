@@ -26,6 +26,10 @@ func checkNames(s settings) []string {
 // noPolicy is all a client is told of a server that has no policy.
 const noPolicy = "no policy on this server allows this"
 
+// brokenPolicy is all a client is told of a policy that cannot answer: why holds
+// the server's paths.
+const brokenPolicy = "the policy on this server is broken or cannot be read"
+
 // logFault writes what only the server's owner may read, to syslog: serve's
 // standard error goes to the client. A syslog that cannot be reached changes no
 // answer.
@@ -74,9 +78,22 @@ func loadPolicy(s settings) relay.Ask {
 		return func(context.Context, string, map[string]any) ([]string, error) { return []string{noPolicy}, nil }
 	}
 	if err != nil {
-		return func(context.Context, string, map[string]any) ([]string, error) { return nil, err }
+		unusable := cannotAnswer(err)
+		return func(context.Context, string, map[string]any) ([]string, error) { return nil, unusable }
 	}
-	return loaded.Ask
+	return func(ctx context.Context, folder string, input map[string]any) ([]string, error) {
+		reasons, err := loaded.Ask(ctx, folder, input)
+		if err != nil {
+			return nil, cannotAnswer(err)
+		}
+		return reasons, nil
+	}
+}
+
+// cannotAnswer logs why the policy cannot, and returns what the client is told.
+func cannotAnswer(why error) error {
+	logBriefly("refusing, for the policy cannot answer: " + why.Error())
+	return errors.New(brokenPolicy)
 }
 
 // missingPolicy says what is not there of the policy in dir, as Load found it.

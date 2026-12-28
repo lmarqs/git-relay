@@ -356,33 +356,34 @@ func TestAPolicyThatCannotAnswerRefuses(t *testing.T) {
 	for name, c := range map[string]struct {
 		spoil func(*server)
 		verbs []string
+		why   string
 	}{
 		"missing": {func(s *server) {
 			if err := os.RemoveAll(s.path("policy")); err != nil {
 				s.t.Fatal(err)
 			}
-		}, []string{"fetch", "push"}},
+		}, []string{"fetch", "push"}, "no policy on this server allows this"},
 		"broken": {func(s *server) {
 			s.writePolicy("branches/broken.rego", "package relay.branches\n\ndeny contains")
-		}, []string{"fetch", "push"}},
+		}, []string{"fetch", "push"}, "the policy on this server is broken or cannot be read"},
 		"no repos folder": {func(s *server) {
 			if err := os.RemoveAll(s.path("policy", "repos")); err != nil {
 				s.t.Fatal(err)
 			}
-		}, []string{"fetch", "push"}},
+		}, []string{"fetch", "push"}, "no policy on this server allows this"},
 		"a rule of repos failing": {func(s *server) {
 			s.writePolicy("repos/failing.rego",
 				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor) > 0\n")
-		}, []string{"fetch", "push"}},
+		}, []string{"fetch", "push"}, "the policy on this server is broken or cannot be read"},
 		"a rule of branches failing": {func(s *server) {
 			s.writePolicy("branches/failing.rego",
 				"package relay.branches\n\ndeny contains \"big\" if units.parse_bytes(input.name) > 0\n")
-		}, []string{"push"}},
+		}, []string{"push"}, "the policy on this server is broken or cannot be read"},
 		"no branches folder": {func(s *server) {
 			if err := os.RemoveAll(s.path("policy", "branches")); err != nil {
 				s.t.Fatal(err)
 			}
-		}, []string{"push"}},
+		}, []string{"push"}, "no policy for branches"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -401,7 +402,7 @@ func TestAPolicyThatCannotAnswerRefuses(t *testing.T) {
 				if !slices.Contains(c.verbs, "fetch") {
 					subject = "x"
 				}
-				client.refused(verb+" refused: "+subject+": ", args...)
+				client.refused(verb+" refused: "+subject+": "+c.why, args...)
 			}
 
 			if got := allRefs(t, s.upstream); got != upstream {

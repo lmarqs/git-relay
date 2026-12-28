@@ -66,8 +66,8 @@ The copy replaces files of the same name. In a checkout, `mise run build` writes
 
 The `git` user must be able to read the directory. Let only root write it: whoever writes it decides what is pushed.
 
-A server without a policy tells its clients only that no policy allows the request, and writes to syslog, tagged
-`git-relay`, what is missing.
+A server without a policy tells its clients only that no policy allows the request, and one whose policy is broken or
+cannot be read says only that. Both write to syslog, tagged `git-relay`, what is missing or wrong.
 
 ## Add a check
 
