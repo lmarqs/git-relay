@@ -169,3 +169,53 @@ func TestCheckHook(t *testing.T) {
 		}
 	}
 }
+
+// The program can stop being one this user runs while it serves, as when an
+// upgrade installs it with other permissions. Git would then take the push
+// without asking anyone.
+func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(self, info.Mode()); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Chmod(self, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	relaytest.NewBare(t, filepath.Join(root, "o", "r.git"))
+	policy, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := os.Create(filepath.Join(t.TempDir(), "written"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer written.Close()
+	stderr := os.Stderr
+	os.Stderr = written
+	defer func() { os.Stderr = stderr }()
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+
+	// No git-shell is there: a push let through would replace the test.
+	code := serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
+
+	got, err := os.ReadFile(written.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "push refused: o/r: the server's pre-receive hook is not git-relay's: "
+	if code != 1 || !strings.HasPrefix(string(got), want) {
+		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+}
