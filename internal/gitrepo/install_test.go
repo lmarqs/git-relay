@@ -134,7 +134,6 @@ func TestFetchKeepsEachUpstreamRefOnce(t *testing.T) {
 	nested := u.work.Commit(t, "three", map[string]string{"a": "3"})
 	u.push(t, main+":refs/heads/main", fix+":refs/heads/agents/fix", nested+":refs/heads/agents/agents/fix",
 		main+":refs/tags/v1", main+":refs/dolt/data")
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 
 	s := fetch(t, r)
 

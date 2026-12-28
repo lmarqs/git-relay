@@ -34,12 +34,6 @@ func serve(ctx context.Context, s settings) int {
 		say("git-serve: %v: %s", err, command)
 		return 1
 	}
-	// Before the first setting is read, and until the request ends.
-	held, err := gitrepo.ShareSettings(ctx, s.root)
-	if err != nil {
-		say("git-serve: %v", err)
-		return 1
-	}
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
 	repo, err := gitrepo.Find(s.root, name)
 	if err != nil {
@@ -84,7 +78,7 @@ func serve(ctx context.Context, s settings) int {
 		say("git-serve: %v", err)
 		return 1
 	}
-	return handOver(ctx, held, func() error {
+	return handOver(ctx, func() error {
 		for name, value := range config {
 			if err := os.Setenv(name, value); err != nil {
 				return err
@@ -109,15 +103,9 @@ func serve(ctx context.Context, s settings) int {
 }
 
 // handOver replaces this process with git-shell, as replace does, unless it was
-// told to stop. The program it becomes keeps the settings lock of held.
-func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() error) int {
+// told to stop.
+func handOver(ctx context.Context, replace func() error) int {
 	if err := ctx.Err(); err != nil {
-		say("git-serve: %v", err)
-		return 1
-	}
-	// Last before exec: whatever serve starts after this, such as the refresh's
-	// auto gc, detached, would keep the lock.
-	if err := held.HandOn(); err != nil {
 		say("git-serve: %v", err)
 		return 1
 	}

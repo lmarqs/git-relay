@@ -108,3 +108,9 @@ func gitEnvironment() []string {
 	})
 	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "LC_ALL=C")
 }
+
+// saidNo reports whether Git's answer was "no", which it gives as exit code 1.
+func saidNo(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1
+}

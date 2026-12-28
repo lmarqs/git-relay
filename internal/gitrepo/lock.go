@@ -1,16 +1,12 @@
 package gitrepo
 
-// Processes of git-relay keep out of each other with flock(2) on two files.
-// <root>/.relay-settings.lock stands for the settings of every repository:
-// shared to serve or sync one, held alone to change one. <repo>/git-sync.lock
-// stands for one repository: held alone to change it. Take the settings lock
-// first, never while holding a repository's.
+// Processes of git-relay keep out of each other with flock(2) on
+// <repo>/git-sync.lock, held alone to change a repository.
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,20 +19,14 @@ import (
 // ErrLocked says that a lock did not come free in time.
 var ErrLocked = errors.New("locked by another operation")
 
-// SettingsWait is how long a change of settings waits for the requests under
-// way.
-const SettingsWait = 5 * time.Minute
-
 const (
-	repoLockFile     = "git-sync.lock"
-	settingsLockFile = ".relay-settings.lock"
+	repoLockFile = "git-sync.lock"
 	// lockVariable tells the pre-receive hook which descriptor holds the
 	// repository's lock file.
 	lockVariable = "GIT_RELAY_LOCK_FD"
 
 	defaultLockWait = 150 * time.Second
 	lockPoll        = 50 * time.Millisecond
-	noLimit         = time.Duration(math.MaxInt64)
 )
 
 // RepoLock is the open file of a repository's lock, locked or not.
@@ -46,8 +36,7 @@ type RepoLock struct {
 }
 
 // Lock holds the repository's lock alone. It waits until ctx ends, and gives up
-// with ErrLocked after 150 s, or what LimitLock set. Whoever takes the settings
-// lock too takes that one first.
+// with ErrLocked after 150 s, or what LimitLock set.
 func (r *Repo) Lock(ctx context.Context) (*RepoLock, error) {
 	file, err := os.OpenFile(filepath.Join(r.dir, repoLockFile), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
@@ -97,7 +86,7 @@ func (r *Repo) LimitLock(d time.Duration) {
 
 // Lock locks the open file again, or for the first time, as Repo.Lock does.
 func (l *RepoLock) Lock(ctx context.Context) error {
-	return flock(ctx, l.file, syscall.LOCK_EX, l.wait, lockPoll)
+	return flock(ctx, l.file, l.wait, lockPoll)
 }
 
 // Unlock releases the lock and keeps the file open.
@@ -120,63 +109,17 @@ func (l *RepoLock) HandOn(environ []string) ([]string, error) {
 	return append(env, lockVariable+"="+strconv.Itoa(descriptor)), nil
 }
 
-// SettingsLock is the lock on the settings of every repository under a root.
-type SettingsLock struct{ file *os.File }
-
-// ShareSettings keeps the settings under root as they are, beside others that
-// do, until the lock is closed: take it before reading one, and before any
-// repository's lock. It waits for a change under way until ctx ends.
-func ShareSettings(ctx context.Context, root string) (*SettingsLock, error) {
-	return lockSettings(ctx, root, syscall.LOCK_SH, noLimit)
-}
-
-// ChangeSettings waits at most wait for the requests under way to end, and holds
-// others back until the lock is closed. Take it before a repository's lock.
-func ChangeSettings(ctx context.Context, root string, wait time.Duration) (*SettingsLock, error) {
-	lock, err := lockSettings(ctx, root, syscall.LOCK_EX, wait)
-	if errors.Is(err, ErrLocked) {
-		err = fmt.Errorf("requests are still under way after %v, so nothing changed: %w", wait, err)
-	}
-	return lock, err
-}
-
-func lockSettings(ctx context.Context, root string, how int, limit time.Duration) (*SettingsLock, error) {
-	// A lock needs no write access, which the publisher does not have there.
-	file, err := os.OpenFile(filepath.Join(root, settingsLockFile), os.O_RDONLY|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	if err := flock(ctx, file, how, limit, lockPoll); err != nil {
-		file.Close()
-		return nil, err
-	}
-	return &SettingsLock{file}, nil
-}
-
-// Close releases the lock unless HandOn passed it on.
-func (l *SettingsLock) Close() error { return l.file.Close() }
-
-// HandOn keeps the lock held by the program this process becomes and by what
-// that starts.
-func (l *SettingsLock) HandOn() error {
-	// The duplicate, unlike l's own descriptor, outlives exec.
-	if _, err := syscall.Dup(int(l.file.Fd())); err != nil {
-		return fmt.Errorf("pass on %s: %w", l.file.Name(), err)
-	}
-	return nil
-}
-
-// flock waits for how, LOCK_SH or LOCK_EX, on f. It tries at least once unless
+// flock waits to hold f alone. It tries at least once unless
 // ctx has ended, gives up with ErrLocked after limit and with ctx.Err() when
 // ctx ends. It never blocks in the kernel, so the caller may close f whatever it
 // returns.
-func flock(ctx context.Context, f *os.File, how int, limit, poll time.Duration) error {
+func flock(ctx context.Context, f *os.File, limit, poll time.Duration) error {
 	deadline := time.Now().Add(limit)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		switch {
 		case err == nil:
 			return nil

@@ -49,13 +49,3 @@ func (c Config) Entries(ctx context.Context) ([]ConfigEntry, error) {
 	}
 	return entries, nil
 }
-
-func valuesOf(entries []ConfigEntry, key string) []string {
-	var values []string
-	for _, entry := range entries {
-		if strings.EqualFold(entry.Key, key) {
-			values = append(values, entry.Value)
-		}
-	}
-	return values
-}

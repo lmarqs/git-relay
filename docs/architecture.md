@@ -50,7 +50,7 @@ on standard input, from a file systemd opens for it, and `git` never reads it.
 ```
 git push, over SSH
  sshd -> git-serve                                         user git
-   1. share the settings lock
+   1. ask the policy whether the key may push here
    2. lock the repository, refresh it from the upstream, unlock
         upstream unreachable -> "cannot reach the upstream; try again later"
    3. git-shell -> git receive-pack: objects go to quarantine
@@ -204,16 +204,12 @@ In each repository:
 | `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
 | `git-sync.lock` | The repository lock |
 
-Outside them: `<root>/.relay-settings.lock`, and the daemon's state directory, where each push is staged.
+Outside them: the daemon's state directory, where each push is staged.
 
-## Two locks keep requests and changes apart
+## One lock keeps the changes of a repository apart
 
-Both are `flock` locks. Take the settings lock first, never while holding a repository's.
-
-| Lock | Held shared | Held alone |
-|---|---|---|
-| Settings, `<root>/.relay-settings.lock`, one for the server | To serve, sync or print status. `serve` passes it to `git-shell`, so it lasts until the request and what it started have ended | By `policy`, which waits up to 5 minutes for every request on the server to end, then gives up, changing nothing |
-| Repository, `<repo>/git-sync.lock` | Never | To refresh, publish, edit the policy or compare in `status`. Waits up to 150 s |
+`<repo>/git-sync.lock` is a `flock` lock. It is held alone to refresh, publish or compare in `status`, and waited for up
+to 150 s.
 
 For a push, `serve` passes the open lock file on to `receive-pack` and the hook. The hook locks it just before
 publishing, and it stays locked until `receive-pack` has updated the refs and ended, so no refresh runs between the

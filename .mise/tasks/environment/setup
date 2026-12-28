@@ -3,7 +3,6 @@
 set -euo pipefail
 
 mkdir -p .data/git .data/state
-touch .data/git/.relay-settings.lock
 
 [ ! -e .data/config ] || exit 0
 cp config.example .data/config.new

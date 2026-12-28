@@ -618,3 +618,12 @@ func TestALoginIsOfferedToItsHostOnly(t *testing.T) {
 		t.Errorf("github.com got the login of another host: %q", out)
 	}
 }
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
