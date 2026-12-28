@@ -13,6 +13,13 @@ runs:
         key: ${{ runner.os }}-go-build-${{ github.job }}-${{ hashFiles('go.mod', '**/*.go') }}
         restore-keys: ${{ runner.os }}-go-build-${{ github.job }}-
 
+    - name: Cache the Go modules
+      uses: actions/cache@v6
+      with:
+        path: ~/go/pkg/mod
+        key: ${{ runner.os }}-go-mod-${{ hashFiles('go.sum') }}
+        restore-keys: ${{ runner.os }}-go-mod-
+
     - name: Get the pnpm store directory
       id: pnpm-store
       shell: bash
