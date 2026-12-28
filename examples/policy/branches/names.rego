@@ -17,3 +17,10 @@ deny contains "this is the default branch; push a new branch" if {
 	not lib.unrestricted(input.actor.name, input.remote.host)
 	input.target.name == input.default_branch.name
 }
+
+# The rule above cannot tell which branch that is when HEAD names none.
+deny contains "the default branch is not known" if {
+	input.remote.host == ""
+	not lib.unrestricted(input.actor.name, input.remote.host)
+	input.default_branch.name == ""
+}

@@ -90,6 +90,12 @@ test_a_worker_does_not_push_the_default_branch_elsewhere if {
 	count(branches.deny) == 1 with input as object.union(local, pushes("main"))
 }
 
+test_a_worker_pushes_nothing_elsewhere_without_a_known_default_branch if {
+	branches.deny == {"the default branch is not known"} with input as object.union(local, {"default_branch": {"name": ""}})
+}
+
+test_the_first_push_to_an_empty_upstream_is_accepted if accepts(mirrored, {"default_branch": {"name": ""}})
+
 test_a_user_pushes_the_default_branch_elsewhere if accepts(unrestricted, pushes("main"))
 
 test_protected_files_are_refused if {

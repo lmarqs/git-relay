@@ -35,8 +35,8 @@ type Commits interface {
 	List(ctx context.Context, r Range) ([]Commit, error)
 	// Files returns the paths that the commits of r change. A merge counts only
 	// where it differs from a clean merge of its parents or, when it has more than
-	// two, from any of them. Renaming a file away changes its old path. A file is compared with the one in the commit's first
-	// parent, also for a merge.
+	// two, from any of them. Renaming a file away changes its old path. A file is
+	// compared with the one in the commit's first parent, also for a merge.
 	Files(ctx context.Context, r Range) ([]File, error)
 	// MergeFiles tries m and returns the paths it changes in m.Into. What the
 	// upstream's commits that New builds on change by themselves does not count.
@@ -98,9 +98,6 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 	if len(us) > MaxRefs {
 		return []reason{{p.repo, fmt.Sprintf("pushes %d refs; %d at most", len(us), MaxRefs)}}
 	}
-	if why := unknownDefault(p.snapshot); why != "" {
-		return []reason{{p.repo, why}}
-	}
 	taken := refsBeside(p.snapshot, us)
 	var found []reason
 	for _, u := range us {
@@ -116,18 +113,6 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 		}
 	}
 	return found
-}
-
-// unknownDefault says why the default branch cannot be told, which a policy has to
-// know. An upstream without a branch has none to take another for.
-func unknownDefault(s Snapshot) string {
-	switch {
-	case s.Head == "":
-		return "cannot tell the default branch: HEAD names none"
-	case s.HeadGuessed && len(s.Heads)+len(s.Agents) > 0:
-		return "the upstream has branches and names none of them as its default; set its default branch"
-	}
-	return ""
 }
 
 // refsBeside are the refs that a new one of a push has to be stored beside. Those
@@ -241,7 +226,7 @@ func (p push) facts(ctx context.Context, n namespace, u Update) (RefInput, error
 	name := strings.TrimPrefix(u.Ref, n.prefix)
 	in := RefInput{
 		Actor: Named{p.actor}, Repo: RepoNamed(p.repo), Remote: p.remote,
-		Ref: Ref{Type: n.kind, Name: name}, Target: Named{p.target(n, u)}, DefaultBranch: Named{p.snapshot.Head},
+		Ref: Ref{Type: n.kind, Name: name}, Target: Named{p.target(n, u)}, DefaultBranch: Named{defaultBranch(p.snapshot)},
 		Commits: []Commit{}, Files: []File{}, Merge: MergeResult{MergeNone}, Checks: map[string]CheckResult{},
 	}
 	var err error

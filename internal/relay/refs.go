@@ -64,16 +64,26 @@ func ToList(s Snapshot, u Update, before string) Range {
 	return r
 }
 
-// defaultCommit is what the default branch holds, the upstream's or without one
-// the repository's, "" when it has no commit.
+// defaultBranch is the name of the default branch, the upstream's or without one the
+// repository's. It is "" when that is not known: what to do then is for the policy.
+func defaultBranch(s Snapshot) string {
+	if s.HeadGuessed {
+		return ""
+	}
+	return s.Head
+}
+
+// defaultCommit is what the default branch holds, "" when it is not known or has no
+// commit.
 func defaultCommit(s Snapshot) string {
 	if s.Upstream == "" {
 		return s.LocalHead
 	}
-	if commit, own := s.Heads[s.Head]; own {
+	head := defaultBranch(s)
+	if commit, own := s.Heads[head]; own {
 		return commit
 	}
-	if agent, below := strings.CutPrefix(s.Head, s.BranchPrefix); below && s.BranchPrefix != "" {
+	if agent, below := strings.CutPrefix(head, s.BranchPrefix); below && s.BranchPrefix != "" {
 		return s.Agents[agent]
 	}
 	return ""

@@ -488,6 +488,14 @@ func TestInputWithoutAnUpstream(t *testing.T) {
 	c.checkCommits(got, map[string]bool{head: true})
 	checkFiles(t, got, relay.FromMergePreview, c.inPreview("work", "create", base, head))
 	checkMerge(t, got, relay.MergeClean)
+
+	relaytest.Git(t, plain, "update-ref", "--no-deref", "HEAD", base)
+	got = c.pushed(head + ":refs/heads/fix")
+	if got.DefaultBranch.Name != "" {
+		t.Errorf("a HEAD that names no branch: input = %+v", got)
+	}
+	c.checkCommits(got, map[string]bool{base: false, head: true})
+	checkMerge(t, got, relay.MergeNone)
 	if objects := relaytest.Git(t, plain, "for-each-ref", "refs/heads/fix"); objects != "" {
 		t.Errorf("the relay has %s", objects)
 	}
@@ -496,28 +504,37 @@ func TestInputWithoutAnUpstream(t *testing.T) {
 func TestInputWithoutADefaultBranchUpstream(t *testing.T) {
 	t.Parallel()
 	s, c, base := inputServer(t)
-
+	head := c.commit("work", "work\n")
 	relaytest.Git(t, s.upstream, "symbolic-ref", "HEAD", "refs/heads/trunk")
-	const want = "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"
-	if _, stderr := c.refused("push refused: ", "push", "origin", base+":refs/heads/fix"); !strings.Contains(stderr, want) {
-		t.Errorf("push = %q, want %q", stderr, want)
+	check := func(commits map[string]bool) {
+		t.Helper()
+		got := c.pushed(head + ":refs/heads/fix")
+		if got.DefaultBranch.Name != "" || got.Target.Name != "agents/fix" {
+			t.Errorf("input = %+v, want no default branch", got)
+		}
+		c.checkCommits(got, commits)
+		checkMerge(t, got, relay.MergeNone)
+		checkFiles(t, got, relay.FromMergePreview)
 	}
+
+	// The upstream has main, and names a branch that is not there.
+	check(map[string]bool{base: false, head: true})
 	if got := c.git("ls-remote", "origin", "refs/heads/main"); !strings.HasPrefix(got, base) {
 		t.Errorf("a fetch shows main at %q, want %s", got, base)
 	}
 
 	relaytest.Git(t, s.upstream, "update-ref", "-d", "refs/heads/main")
-	got := c.pushed(base + ":refs/heads/fix")
-	if got.DefaultBranch.Name != "main" || got.Target.Name != "agents/fix" {
-		t.Errorf("an upstream without a branch: input = %+v", got)
-	}
-	c.checkCommits(got, map[string]bool{base: true})
-	checkMerge(t, got, relay.MergeNone)
+	check(map[string]bool{base: true, head: true})
 
-	s.writePolicy("branches/show.rego", "package relay.branches\n\ndeny contains \"no\" if input.default_branch.name != \"main\"\n")
-	c.git("push", "-q", "origin", base+":refs/heads/fix")
-	if held := relaytest.Git(t, s.upstream, "rev-parse", "refs/heads/agents/fix"); held != base {
-		t.Errorf("the upstream has %s, want %s", held, base)
+	// The rule of docs/interfaces/policy.md.
+	s.writePolicy("branches/show.rego",
+		"package relay.branches\n\ndeny contains \"the default branch is not known\" if input.default_branch.name == \"\"\n")
+	c.refused("push refused: fix: the default branch is not known", "push", "origin", head+":refs/heads/fix")
+
+	s.writePolicy("branches/show.rego", "package relay.branches\n\ndeny contains \"no\" if false\n")
+	c.git("push", "-q", "origin", head+":refs/heads/fix")
+	if held := relaytest.Git(t, s.upstream, "rev-parse", "refs/heads/agents/fix"); held != head {
+		t.Errorf("the upstream has %s, want %s", held, head)
 	}
 }
 

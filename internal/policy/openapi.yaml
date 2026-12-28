@@ -65,8 +65,8 @@ components:
         actor: { $ref: "#/components/schemas/Actor" }
         action:
           description: |
-            What happens to `target`. A rewrite is an update that drops commits, or what a tag or Dolt ref held that led to
-            no commit: `before.id` is then there, and `before.commit.id` empty.
+            What happens to `target`. A rewrite is an update that drops commits, or what a tag or Dolt ref held that
+            led to no commit: `before.id` is then there, and `before.commit.id` empty.
           type: string
           enum: [create, update, rewrite, delete]
         repo: { $ref: "#/components/schemas/Repo" }
@@ -84,9 +84,10 @@ components:
         default_branch:
           description: |
             The destination's default branch, under the name it has there, even when it has no commit yet. Compare its
-            name with that of `target`, not `ref`. A destination without any branch does not tell the name, so it is
-            then the one of this server's own HEAD. One that has branches and names no default refuses the push.
-          $ref: "#/components/schemas/RefName"
+            name with that of `target`, not `ref`. The name is empty when the destination does not tell it, as when it
+            has no branch yet. A rule that compares `target` with it does not fire then, so a policy that relies on one
+            also refuses an empty name.
+          $ref: "#/components/schemas/OptionalRefName"
         before:
           description: What `target` holds before the push. Its ids are empty when `action` is `create`.
           $ref: "#/components/schemas/Tip"
@@ -102,7 +103,8 @@ components:
         commits:
           description: |
             The commits that `after` holds and `before` does not, and any other `new` one. For a created branch or tag,
-            `default_branch` takes the place of `before`; a created Dolt ref lists all its commits. Empty for a
+            `default_branch` takes the place of `before`; when that is not known or has no commit, all commits are
+            listed. A created Dolt ref lists all its commits. Empty for a
             deletion, and when a ref goes back to an older commit that is not `new`: a rule on what `target` may point
             to reads `after`.
           type: array
@@ -193,6 +195,14 @@ components:
           minLength: 1
           examples: [main]
 
+    OptionalRefName:
+      description: As `RefName`, or empty when it is not known.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, examples: [main] }
+
     Merge:
       type: object
       additionalProperties: false
@@ -201,7 +211,7 @@ components:
         status:
           description: |
             `none` when nothing was merged, so that `files` has no `merge_preview`: for a tag, a Dolt ref and a
-            deletion, when `default_branch` has no commit, and when the two share no history.
+            deletion, when `default_branch` is not known or has no commit, and when the two share no history.
           type: string
           enum: [clean, conflict, none]
 

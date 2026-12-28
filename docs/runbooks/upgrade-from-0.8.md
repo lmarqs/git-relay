@@ -32,23 +32,24 @@ As root in an unpacked release:
 
 5. Have each [check](../interfaces/checks.md#what-it-prints) write full object IDs in `commit`, or leave it out. A shortened one
    now refuses the push. The example gitleaks check writes full ones.
-6. Find the repositories whose address does not say its host, owner and name, such as a plain path. The new program
-   refuses every request for them. This lists their directories, and never the address, which can hold a password. It
-   needs bash. With another `relay.root`, put it in place of `/srv/git`:
+6. Look at the address of each repository by hand unless it is plainly `https://github.com/OWNER/REPO`. The new program
+   refuses every request for a repository whose address does not say its host, owner and name. This lists the directories
+   to look at, and never an address, which can hold a password. It lists some that are fine, and none without an address.
+   It needs bash. With another `relay.root`, put it in place of `/srv/git`:
 
    ```sh
    (shopt -s dotglob nullglob # for OWNER/.github and its like
-   part='([^/:@?#%]|%[0-9A-Fa-f]{2})+'
-   host='([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])'
-   names="^((https?|ssh|git)://([^/]*@)?$host(:[0-9]*)?/|file:///|([^@:/]+@)?[A-Za-z0-9._-]+:/?)$part(/$part)+/?$"
+   plain='^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9._-]*$'
    for dir in /srv/git/[!.]*/*.git; do
-     address=$(runuser -u git -- git -C "$dir" config --get remote.github.url) && code=0 || code=$?
-     [[ $code == 1 || $code$address == 0 ]] && continue # no address
-     [[ $code == 0 && $address =~ $names && ! $address/ =~ /(\.\.?|\.git)/|%2[Ff] ]] || echo "$dir"
+     address=$(runuser -u git -- git -C "$dir" config --get remote.github.url) || [[ $? == 1 ]] || address=unreadable
+     [[ -z $address || $address =~ $plain ]] || echo "$dir"
    done)
    ```
 
-   Correct each address with `git config remote.github.url`, as the `git` user in that directory.
+   `git -C DIRECTORY config remote.github.url`, as the `git` user, shows an address, with any password in it. It must
+   have a host, an owner and a repository's name, as `https://HOST/OWNER/REPO` and `git@HOST:OWNER/REPO` do. A plain
+   path, a `?`, a `#`, or a part that is empty, `.` or `..` is refused. Correct such an address with the same command,
+   giving it the new address as a last argument.
 
 7. Put the copy in place of the policy, then replace the program, and restart the publisher. Between the first two, the
    old program cannot load the policy and refuses everything. The old policy stays in `policy.old`:
@@ -77,7 +78,7 @@ In `branches/`, `tags/` and `dolt/`:
 | `input.target` | `input.target.name` |
 | `input.on_github` | `input.remote.host != ""`, or `input.remote.host == "github.com"` |
 | `not input.on_github` | `input.remote.host == ""` |
-| `input.default_branch` | `input.default_branch.name` |
+| `input.default_branch` | `input.default_branch.name`. [Empty when GitHub does not tell it](../interfaces/policy.md#the-default-branch), where it was the name in the server's own HEAD |
 | `some commit in input.commits` | The same, with `commit.new` as a further condition |
 | `commit.author`, as `Name <email>` | `commit.author.name` and `commit.author.email` |
 | `commit.parents`, a number | `count(commit.parents)` |

@@ -324,37 +324,24 @@ func TestAcceptATagThatMovesBack(t *testing.T) {
 	}
 }
 
-func TestAcceptWithoutADefaultBranchRefuses(t *testing.T) {
-	f := passingPush()
-	s := pushSnapshot()
-	s.Head = ""
-
-	checkRefusal(t, f.accept(t, s, branchUpdate), "push refused: o/r: cannot tell the default branch: HEAD names none")
-
-	f.checkNothingPublished(t)
-}
-
-func TestAcceptWithoutADefaultBranchUpstream(t *testing.T) {
-	commit := map[string]string{"b": "c"}
-	for name, c := range map[string]struct {
-		heads, agents map[string]string
-		want          string
-	}{
-		"an upstream without a branch": {nil, nil, ""},
-		"with one of its own":          {commit, nil, "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"},
-		"with one below the prefix":    {nil, commit, "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"},
-	} {
-		t.Run(name, func(t *testing.T) {
+func TestAcceptWithoutAKnownDefaultBranch(t *testing.T) {
+	guessed, detached := pushSnapshot(), Snapshot{BranchPrefix: "agents/"}
+	guessed.HeadGuessed = true
+	for name, s := range map[string]Snapshot{"upstream": guessed, "without an upstream": detached} {
+		for _, ref := range []string{"refs/heads/z", "refs/tags/z"} {
 			f := passingPush()
-			s := pushSnapshot()
-			s.HeadGuessed, s.Heads, s.Agents = true, c.heads, c.agents
 
-			checkRefusal(t, f.accept(t, s, Update{"refs/heads/z", "", "new"}), c.want)
+			checkRefusal(t, f.accept(t, s, Update{ref, "", "new"}), "")
 
-			if asked := slices.Contains(f.methods(), "Ask"); asked != (c.want == "") {
-				t.Errorf("calls = %q", f.methods())
+			if in := f.asked[0].input; in.DefaultBranch.Name != "" || in.Merge.Status != MergeNone {
+				t.Errorf("%s, %s: input = %+v, want no name and no merge", name, ref, in)
 			}
-		})
+			all := call{"List", []any{Range{New: "new"}}}
+			if !slices.ContainsFunc(f.calls, func(c call) bool { return reflect.DeepEqual(c, all) }) ||
+				slices.Contains(f.methods(), "MergeFiles") {
+				t.Errorf("%s, %s: calls = %+v, want all commits listed and no merge", name, ref, f.calls)
+			}
+		}
 	}
 }
 

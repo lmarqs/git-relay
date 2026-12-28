@@ -65,6 +65,19 @@ be added.
 `input.remote` comes from the address in `remote.github.url`. When that address does not say its host, owner and name,
 every request for the repository is refused before the policy is asked, and the message does not show the address.
 
+### The default branch
+
+`input.default_branch.name` is empty when GitHub does not tell its default branch: a repository there without any
+branch does not, nor one whose HEAD names a branch that is gone. git-relay does not guess, and does not refuse the push.
+A rule that compares `target` with the name does not fire then, and `files` does not hold what merging the branch would
+change. If your rules rely on either, refuse that push too:
+
+```rego
+deny contains "the default branch is not known" if input.default_branch.name == ""
+```
+
+With this rule, the first push to an empty repository on GitHub is refused as well.
+
 ### New commits
 
 `input.commits` lists what the push brings to the ref, which can be commits that GitHub has on another branch. Only
