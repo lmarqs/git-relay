@@ -43,6 +43,9 @@ check's output open refuses the push too.
 The path in a finding is only as good as the tool: for a secret typed into a merge conflict, gitleaks 8.30.1 reports
 `b/file` instead of `file`. A rule that lets a directory through then refuses it.
 
+gitleaks also does not say when the Git it runs is killed without a word, as when memory runs out. The example then
+finds nothing, and the push goes on unscanned.
+
 ## What is stable
 
 The variables, the JSON fields and what refuses a push. A new variable may come in any release; anything else is a
