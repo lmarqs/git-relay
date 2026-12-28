@@ -118,11 +118,21 @@ func hooksDir(repo *gitrepo.Repo) string {
 	return filepath.Join(repo.Path(), "relay-hooks")
 }
 
+// thisProgram is the file this process runs. macOS names the link it was started
+// by, git-serve, where Linux names the file.
+func thisProgram() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // linkHook makes the pre-receive hook in hooks a link to this program. A new link
 // is renamed into place, so that another push never finds the hook missing.
 func linkHook(hooks string) error {
 	path := filepath.Join(hooks, "pre-receive")
-	self, err := os.Executable()
+	self, err := thisProgram()
 	if err != nil {
 		return err
 	}
@@ -151,7 +161,7 @@ func linkHook(hooks string) error {
 // push.
 func checkHook(hooks string) error {
 	path := filepath.Join(hooks, "pre-receive")
-	self, err := os.Executable()
+	self, err := thisProgram()
 	if err != nil {
 		return err
 	}
