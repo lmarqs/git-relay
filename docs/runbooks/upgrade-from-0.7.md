@@ -18,8 +18,9 @@ As root in an unpacked release:
    cp -a /etc/git-relay/policy /etc/git-relay/policy.new
    ```
 
-2. Add a rule on `input.on_server` to `repos/` in the copy. To add the repositories of one owner, copy the example's,
-   then put the owner's name, in lower case, in place of `acme` in it:
+2. Add a rule on `input.on_server` to `repos/` in the copy, in a new file, `names.rego` below. If the folder has a file
+   of that name already, take another. To add the repositories of one owner, copy the example's, then put the owner's
+   name, in lower case, in place of `acme` in it:
 
    ```sh
    cp examples/policy/repos/names.rego /etc/git-relay/policy.new/repos/names.rego
