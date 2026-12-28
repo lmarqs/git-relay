@@ -86,6 +86,168 @@ func (f *fixture) pack(tip, base string) string {
 	return prefix + "-" + name
 }
 
+// store moves dir/name, which git reads, to elsewhere and leaves a link to it.
+func (f *fixture) store(dir, name, elsewhere string) {
+	f.t.Helper()
+	from, to := filepath.Join(dir, name), filepath.Join(elsewhere, name)
+	f.mkdir(filepath.Dir(to))
+	if err := os.Rename(from, to); err != nil {
+		f.t.Fatal(err)
+	}
+	f.relink(from, to)
+}
+
+// Every push here can be read through its link, so only the check stops it.
+func TestPublishRefusesLinkedObjects(t *testing.T) {
+	t.Parallel()
+	holders := map[string]struct {
+		dir    func(f *fixture) string
+		commit func(f *fixture, base string) string
+		pack   func(f *fixture, tip, base string)
+	}{
+		"the quarantine": {
+			func(f *fixture) string { return f.quarantine },
+			func(f *fixture, base string) string { return f.quarantined("tip", base) },
+			func(f *fixture, tip, base string) { f.pack(tip, base) },
+		},
+		"the repository's objects": {
+			func(f *fixture) string { return filepath.Join(f.relayRepo, "objects") },
+			func(f *fixture, base string) string { return f.commit(f.relayRepo, nil, "tip", []string{base}) },
+			func(f *fixture, tip, _ string) {
+				f.git(f.relayRepo, "update-ref", "refs/heads/tip", tip)
+				f.git(f.relayRepo, "repack", "-adq")
+			},
+		},
+	}
+	stores := map[string]func(f *fixture) string{
+		"outside the root": func(f *fixture) string { return filepath.Join(f.base, "elsewhere", "objects") },
+		"inside the root":  func(f *fixture) string { return filepath.Join(f.root, "Owner", "Other.git", "objects") },
+	}
+	for holderName, holder := range holders {
+		for storeName, store := range stores {
+			for _, child := range []string{"pack", "a two-digit directory"} {
+				for _, linked := range []string{"the directory", "a file in it"} {
+					t.Run(strings.Join([]string{holderName, child, linked, storeName}, ", "), func(t *testing.T) {
+						t.Parallel()
+						f := newFixture(t)
+						base := f.shared("base")
+						f.setRef(branch, base)
+						tip := holder.commit(f, base)
+						dir, name := holder.dir(f), tip[:2]
+						if child == "pack" {
+							holder.pack(f, tip, base)
+							name = "pack"
+						}
+						if linked == "a file in it" {
+							found, err := filepath.Glob(filepath.Join(dir, "pack", "*.pack"))
+							if child == "pack" && (err != nil || len(found) != 1) {
+								t.Fatalf("packs = %q, %v", found, err)
+							}
+							name = filepath.Join(name, tip[2:])
+							if child == "pack" {
+								name = filepath.Join("pack", filepath.Base(found[0]))
+							}
+						}
+						elsewhere := store(f)
+						f.store(dir, name, elsewhere)
+
+						f.wantLinkRefused(relay.Publication{Ref: branch, Old: base, New: tip}, elsewhere)
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestPublishRefusesALinkThePushDoesNotNeed(t *testing.T) {
+	t.Parallel()
+	for name, at := range map[string]string{
+		"a directory of no pushed object": "",
+		"a file of no pushed object":      "stray",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			base := f.shared("base")
+			f.setRef(branch, base)
+			tip := f.quarantined("tip", base)
+			unused := 0
+			for exists := true; exists; {
+				unused++
+				_, err := os.Lstat(filepath.Join(f.quarantine, fmt.Sprintf("%02x", unused)))
+				exists = err == nil
+			}
+			nowhere := filepath.Join(f.base, "nowhere")
+			f.relink(filepath.Join(f.quarantine, fmt.Sprintf("%02x", unused), at), nowhere)
+
+			f.wantLinkRefused(relay.Publication{Ref: branch, Old: base, New: tip}, nowhere)
+		})
+	}
+}
+
+// wantLinkRefused publishes pub and wants an error, before git or a token, that
+// does not say that the link leads to target.
+func (f *fixture) wantLinkRefused(pub relay.Publication, target string) {
+	f.t.Helper()
+	ran := filepath.Join(f.base, "ran")
+	shadowGit(f, ": > '"+ran+"'")
+	p := f.pusher()
+	asked := false
+	p.logIn = func(context.Context, string) (relay.Login, error) {
+		asked = true
+		return relay.Login{}, nil
+	}
+
+	got, err := p.publish(context.Background(), f.session(), []relay.Publication{pub})
+
+	if got != (relay.Outcome{}) || err == nil || !strings.Contains(err.Error(), "is a symbolic link") {
+		f.t.Errorf("publish = %+v, %v, want no outcome and an error about a symbolic link", got, err)
+	}
+	if err != nil && strings.Contains(err.Error(), target) {
+		f.t.Errorf("the error says where the link leads: %v", err)
+	}
+	if asked {
+		f.t.Error("a token was asked for")
+	}
+	if _, err := os.Stat(ran); err == nil {
+		f.t.Error("git ran")
+	}
+	if at := f.ref(branch); at != pub.Old {
+		f.t.Errorf("upstream has %s at %q, want %q", branch, at, pub.Old)
+	}
+}
+
+func TestPublishIgnoresWhatGitIsNotShown(t *testing.T) {
+	t.Parallel()
+	for name, add := range map[string]func(f *fixture, objects, nowhere string){
+		"a link in info": func(f *fixture, objects, nowhere string) {
+			f.relink(filepath.Join(objects, "info", "packs"), nowhere)
+		},
+		"a link beside the objects": func(f *fixture, objects, nowhere string) {
+			f.relink(filepath.Join(objects, "zz"), nowhere)
+		},
+		"a file in the place of pack": func(f *fixture, objects, _ string) {
+			if err := os.RemoveAll(filepath.Join(objects, "pack")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.write(filepath.Join(objects, "pack"), nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tip := f.quarantined("tip")
+			for _, objects := range []string{f.quarantine, filepath.Join(f.relayRepo, "objects")} {
+				add(f, objects, filepath.Join(f.base, "nowhere"))
+			}
+
+			wantResult(t, f.publish(relay.Publication{Ref: branch, New: tip}), relay.Accepted)
+		})
+	}
+}
+
+// A link made before the check is refused; one made while git runs reaches what
+// keeps git's messages about it from the answer.
 func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 	t.Parallel()
 	var compressed bytes.Buffer
@@ -99,62 +261,82 @@ func TestPublishShowsNothingOfALinkedFile(t *testing.T) {
 		"a bitmap's magic": linkedPayload([]byte("BITM")),
 		"compressed text":  compressed.Bytes(),
 	}
-	targets := map[string]func(f *fixture, tip, base, secret string){
-		"a pack": func(f *fixture, tip, base, secret string) {
-			f.relink(f.pack(tip, base)+".pack", secret)
+	// Each returns what to replace with a link, and with a link to what.
+	targets := map[string]func(f *fixture, tip, base, secret string) (path, target string){
+		"a pack": func(f *fixture, tip, base, secret string) (string, string) {
+			return f.pack(tip, base) + ".pack", secret
 		},
-		"a pack's index": func(f *fixture, tip, base, secret string) {
-			f.relink(f.pack(tip, base)+".idx", secret)
+		"a pack's index": func(f *fixture, tip, base, secret string) (string, string) {
+			return f.pack(tip, base) + ".idx", secret
 		},
-		"a pack's bitmap": func(f *fixture, _, base, secret string) {
+		"a pack's bitmap": func(f *fixture, _, base, secret string) (string, string) {
 			f.git(f.relayRepo, "update-ref", "refs/heads/base", base)
 			f.git(f.relayRepo, "repack", "-adfq", "--write-bitmap-index")
 			bitmaps, err := filepath.Glob(filepath.Join(f.relayRepo, "objects", "pack", "*.bitmap"))
 			if err != nil || len(bitmaps) != 1 {
 				f.t.Fatalf("bitmaps = %q, %v", bitmaps, err)
 			}
-			f.relink(bitmaps[0], secret)
 			// Git does without a broken bitmap, and a push that succeeds says
 			// nothing.
 			f.hook(f.upstream, "pre-receive", "exit 1")
+			return bitmaps[0], secret
 		},
-		"a fan-out directory": func(f *fixture, tip, _, secret string) {
+		"a fan-out directory": func(f *fixture, tip, _, secret string) (string, string) {
 			elsewhere := filepath.Join(f.base, "elsewhere")
 			f.mkdir(elsewhere)
 			f.relink(filepath.Join(elsewhere, tip[2:]), secret)
-			f.relink(filepath.Join(f.quarantine, tip[:2]), elsewhere)
+			return filepath.Join(f.quarantine, tip[:2]), elsewhere
 		},
-		"a loose object": func(f *fixture, tip, _, secret string) {
-			f.relink(filepath.Join(f.quarantine, tip[:2], tip[2:]), secret)
+		"a loose object": func(f *fixture, tip, _, secret string) (string, string) {
+			return filepath.Join(f.quarantine, tip[:2], tip[2:]), secret
 		},
 	}
-	for targetName, link := range targets {
+	// The git subcommand that runs once the link is there.
+	moments := map[string]string{
+		"before the check": "", "before the objects are read": " cat-file ", "before the push": " push ",
+	}
+	for targetName, prepare := range targets {
 		for payloadName, payload := range payloads {
 			for _, kind := range []string{"new branch", "fast-forward"} {
-				t.Run(targetName+", "+payloadName+", "+kind, func(t *testing.T) {
-					t.Parallel()
-					f := newFixture(t)
-					base := f.shared("base")
-					tip := f.quarantined("tip", base)
-					pub := relay.Publication{Ref: branch, New: tip}
-					if kind == "fast-forward" {
-						f.setRef(branch, base)
-						pub.Old = base
-					}
-					secret, elsewhere := filepath.Join(f.base, "secret"), f.shared("elsewhere", base)
-					f.write(secret, payload)
-					link(f, tip, base, secret)
-					shadowGit(f, movesOnceListed(f, elsewhere))
-					p := f.pusher()
-					p.logIn = fixedLogin(linkedToken)
+				for moment, command := range moments {
+					t.Run(strings.Join([]string{targetName, payloadName, kind, moment}, ", "), func(t *testing.T) {
+						t.Parallel()
+						f := newFixture(t)
+						base := f.shared("base")
+						tip := f.quarantined("tip", base)
+						pub := relay.Publication{Ref: branch, New: tip}
+						if kind == "fast-forward" {
+							f.setRef(branch, base)
+							pub.Old = base
+						}
+						secret, elsewhere := filepath.Join(f.base, "secret"), f.shared("elsewhere", base)
+						f.write(secret, payload)
+						path, target := prepare(f, tip, base, secret)
+						linked, script := filepath.Join(f.base, "linked"), movesOnceListed(f, elsewhere)
+						if command == "" {
+							f.relink(path, target)
+						} else {
+							script += `case " $* " in *'` + command + `'*) rm -rf '` + path + `' && ln -s '` + target + `' '` + path +
+								`' && : > '` + linked + `' ;; esac`
+						}
+						shadowGit(f, script)
+						p := f.pusher()
+						p.logIn = fixedLogin(linkedToken)
 
-					got, err := p.publish(context.Background(), f.session(), []relay.Publication{pub})
+						got, err := p.publish(context.Background(), f.session(), []relay.Publication{pub})
 
-					if got.Result == relay.Accepted {
-						t.Error("accepted a push whose objects cannot be read")
-					}
-					wantNothingLinked(t, got, err)
-				})
+						if got.Result == relay.Accepted {
+							t.Error("accepted a push whose objects cannot be read")
+						}
+						if command == "" && (err == nil || !strings.Contains(err.Error(), "is a symbolic link")) {
+							t.Errorf("publish = %+v, %v, want an error about a symbolic link", got, err)
+						}
+						if _, err := os.Stat(linked); command != "" && err != nil {
+							t.Fatalf("nothing was linked: %v", err)
+						}
+						wantNothingLinked(t, got, err)
+					})
+				}
 			}
 		}
 	}

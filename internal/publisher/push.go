@@ -93,6 +93,12 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		env = append(env, borrowed.variable+"="+view)
 	}
 
+	// Last before git runs: the git user can still make a link after it.
+	for _, dir := range []string{quarantine, objects} {
+		if err := refuseLinks(dir); err != nil {
+			return relay.Outcome{}, fmt.Errorf("cannot lend git the pushed objects: %w", err)
+		}
+	}
 	if err := readable(ctx, p.gitPath, env, pubs); err != nil {
 		return relay.Outcome{}, err
 	}
