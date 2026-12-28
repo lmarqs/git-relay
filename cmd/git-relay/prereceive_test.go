@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/relay"
+	"github.com/lmarqs/git-relay/internal/relaytest"
 )
 
 // The daemon is another user of the group, which no other test has: they all run
@@ -97,5 +103,106 @@ func TestTheHookNamesARepositoryItCannotOpen(t *testing.T) {
 		if len(logged) != 1 || !strings.Contains(logged[0], dir) {
 			t.Errorf("served as %q: logged %q, want one message that names %s", served, logged, dir)
 		}
+	}
+}
+
+// daemonAnswering serves answer in the daemon's place, and returns its socket.
+func daemonAnswering(t *testing.T, answer http.HandlerFunc) (socket string) {
+	t.Helper()
+	// Not t.TempDir: a Unix socket's path may hold little more than 100 bytes.
+	dir, err := os.MkdirTemp("", "gr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket = filepath.Join(dir, "s.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: answer}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+	return socket
+}
+
+func openBare(t *testing.T) *gitrepo.Repo {
+	t.Helper()
+	repo, err := gitrepo.Open(relaytest.NewBare(t, filepath.Join(t.TempDir(), "o", "r.git")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func TestPublishTellsAnAnswerOfTheDaemonFromNone(t *testing.T) {
+	const noAnswer = "push refused: o/r: the publisher daemon gave no answer; ask the server's owner\n"
+	running, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	canceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	missing := filepath.Join(t.TempDir(), "none.sock")
+	for name, c := range map[string]struct {
+		ctx    context.Context
+		socket string
+		want   string
+		logged string // "" for nothing
+	}{
+		"no daemon": {running, missing, noAnswer, missing},
+		"a connection that broke": {running, daemonAnswering(t, func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		}), noAnswer, "EOF"},
+		"a reply that cannot be read": {running, daemonAnswering(t, func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, "no JSON")
+		}), noAnswer, "invalid character"},
+		"an answer": {running, daemonAnswering(t, func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "the publisher is busy", http.StatusServiceUnavailable)
+		}), "push refused: o/r: publisher daemon: the publisher is busy\n", ""},
+		"a cancelled push": {canceled, missing, "push refused: o/r: " + cancelledRequest + "\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged []string
+			replaceLog(t, func(message string) { logged = append(logged, message) })
+			send := publish(settings{socket: c.socket}, openBare(t), "o/r", "https://github.com/o/r.git")
+			// It brings no object, so there is none to lend.
+			deletion := []relay.Publication{{Ref: "refs/heads/gone", Old: strings.Repeat("1", 40)}}
+
+			var err error
+			_, got := said(t, func() int {
+				_, err = send(c.ctx, deletion)
+				return 0
+			})
+
+			// ErrNotSent would hide that the push may have gone out.
+			if err == nil || errors.Is(err, relay.ErrNotSent) || got != c.want {
+				t.Errorf("publish = %v, wrote %q; want an error and %q", err, got, c.want)
+			}
+			if c.logged == "" && len(logged) != 0 ||
+				c.logged != "" && (len(logged) != 1 || !strings.Contains(logged[0], "o/r") || !strings.Contains(logged[0], c.logged)) {
+				t.Errorf("logged %q, want %q", logged, c.logged)
+			}
+		})
+	}
+}
+
+func TestAnOutageThatCannotBeRecordedIsOnlyLogged(t *testing.T) {
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	repo := openBare(t)
+	mark := filepath.Join(repo.Path(), "relay-outage")
+	if err := os.Mkdir(mark, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, got := said(t, func() int {
+		markOutage(repo, "o/r")
+		return 0
+	})
+
+	if got != "" {
+		t.Errorf("the client reads %q", got)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "o/r") || !strings.Contains(logged[0], mark) {
+		t.Errorf("logged %q, want one message that names o/r and %s", logged, mark)
 	}
 }

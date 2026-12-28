@@ -67,12 +67,8 @@ func preReceive(ctx context.Context, s settings) int {
 			}
 			return installed, nil
 		},
-		Publish: publish(s, repo, name, snapshot.Upstream),
-		MarkOutage: func() {
-			if err := repo.MarkOutage(time.Now()); err != nil {
-				say("warning: %s: %v", name, err)
-			}
-		},
+		Publish:    publish(s, repo, name, snapshot.Upstream),
+		MarkOutage: func() { markOutage(repo, name) },
 	})
 	if refusal != "" {
 		// AcceptPush has filtered it, and alone may say that a ref moved.
@@ -156,9 +152,21 @@ func publish(s settings, repo *gitrepo.Repo, name, upstream string) relay.Publis
 		session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
 		outcome, err := publisher.Client{Socket: s.socket}.Publish(session)(ctx, publications)
 		if err != nil {
-			refuse("push", name, err.Error())
+			why := err.Error()
+			if !errors.As(err, new(publisher.AnswerError)) {
+				why = fault(ctx, name, "the publisher daemon gave no answer", err)
+			}
+			refuse("push", name, why)
 		}
 		return outcome, err
+	}
+}
+
+// markOutage remembers that the upstream could not be reached. The client, whose
+// push is refused anyway, is not told when it cannot.
+func markOutage(repo *gitrepo.Repo, name string) {
+	if err := repo.MarkOutage(time.Now()); err != nil {
+		logBriefly("cannot record the outage of " + name + ": " + err.Error())
 	}
 }
 

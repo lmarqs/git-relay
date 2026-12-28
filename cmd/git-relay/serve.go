@@ -94,10 +94,9 @@ func serve(ctx context.Context, s settings) int {
 	}
 	config, err := readRequestConfig(ctx, service, repo)
 	if err != nil {
-		say("git-serve: %v", err)
-		return 1
+		return refuse(operation, found, fault(ctx, found, "cannot read the repository", err))
 	}
-	return handOver(ctx, func() error {
+	return handOver(ctx, operation, found, func() error {
 		for name, value := range config {
 			if err := os.Setenv(name, value); err != nil {
 				return err
@@ -136,13 +135,12 @@ func remoteOf(ctx context.Context, repo *gitrepo.Repo, name string) (relay.Remot
 
 // handOver replaces this process with git-shell, as replace does, unless it was
 // told to stop.
-func handOver(ctx context.Context, replace func() error) int {
-	if err := ctx.Err(); err != nil {
-		say("git-serve: %v", err)
-		return 1
+func handOver(ctx context.Context, operation, repo string, replace func() error) int {
+	err := ctx.Err()
+	if err == nil {
+		err = replace()
 	}
-	say("git-serve: %v", replace())
-	return 1
+	return refuse(operation, repo, fault(ctx, repo, "cannot start git-shell", err))
 }
 
 // hooksDir is where Git looks for the hooks of a request on repo.
