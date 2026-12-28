@@ -13,8 +13,9 @@ type change struct {
 	commit string // "" for trees that are not those of a commit and its parent
 	path   string
 	blob   string // what is there after the change, "" for no file
-	// Of a conflict: the side merged in has the path, and blob is that side's.
-	mergedIn bool
+	// Of a conflict: the "<mode> <object>" of the side merged in, "" when it has
+	// no such path. Otherwise blob is that side's.
+	mergedIn string
 }
 
 // unlikeCleanMerge has logChanges show a merge only where it differs from a clean

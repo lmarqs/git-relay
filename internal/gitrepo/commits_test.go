@@ -743,6 +743,110 @@ func TestMergeFiles(t *testing.T) {
 	}
 }
 
+// main and develop, both the upstream's, conflict, and the pushed branch builds on
+// develop.
+func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
+	t.Parallel()
+	const main, develop, release = "refs/relay/heads/main", "refs/relay/heads/develop", "refs/relay/heads/release"
+	const job = "a\nb\nc\nd\ne\nf\n"
+	// conflicting has main and develop change readme, each its own way, and
+	// leaves develop checked out.
+	conflicting := func(t *testing.T, v vetting) {
+		t.Helper()
+		v.ref(t, main, v.commit(t, map[string]string{"readme": "main's"}))
+		v.checkout(t, v.base)
+		v.ref(t, develop, v.commit(t, map[string]string{"readme": "develop's"}))
+	}
+	// movedApart is the same for tools/x, which main has also moved to .github/x.
+	movedApart := func(t *testing.T, v vetting) {
+		t.Helper()
+		before := v.commit(t, map[string]string{"tools/x": job})
+		if err := os.Mkdir(filepath.Join(v.work.Dir, ".github"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.work.Git(t, "mv", "tools/x", ".github/x")
+		v.ref(t, main, v.commit(t, map[string]string{".github/x": "main's\n" + job}))
+		v.checkout(t, before)
+		v.ref(t, develop, v.commit(t, map[string]string{"tools/x": "develop's\n" + job}))
+	}
+	// picked merges develop and release, which changed path too, and takes
+	// develop's side.
+	picked := func(t *testing.T, v vetting, path, content string) string {
+		t.Helper()
+		ours := v.work.Git(t, "rev-parse", "HEAD")
+		v.checkout(t, ours+"~")
+		theirs := v.commit(t, map[string]string{path: content})
+		v.ref(t, release, theirs)
+		v.checkout(t, ours)
+		v.work.Git(t, "merge", "--quiet", "--no-ff", "-X", "ours", "-m", "merge", theirs)
+		return v.head(t)
+	}
+	cases := map[string]struct {
+		tip  func(*testing.T, vetting) string
+		want []relay.File
+	}{
+		"an edit of another file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, []relay.File{{Path: "f", Size: 1}}},
+		"an edit of the file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return v.commit(t, map[string]string{"readme": "the topic's own"})
+		}, []relay.File{{Path: "readme", Size: 15}}},
+		// Git keeps main's file, so its size is the one listed.
+		"a deletion of the file": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			v.work.Git(t, "rm", "--quiet", "readme")
+			return v.commit(t, nil)
+		}, []relay.File{{Path: "readme", Size: 6}}},
+		"a change of its mode alone": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			v.work.Git(t, "update-index", "--chmod=+x", "readme")
+			v.work.Git(t, "commit", "--quiet", "-m", "mode")
+			return v.head(t)
+		}, []relay.File{{Path: "readme", Size: 9}}},
+		"an edit of a file that main moved": {func(t *testing.T, v vetting) string {
+			movedApart(t, v)
+			return v.commit(t, map[string]string{"tools/x": "the topic's\n" + job})
+		}, []relay.File{{Path: ".github/x", Size: 24}}},
+		"a merge of two upstream branches that conflict": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			return picked(t, v, "readme", "release's")
+		}, nil},
+		"a merge of two upstream branches that conflict in a file main moved": {func(t *testing.T, v vetting) string {
+			movedApart(t, v)
+			return picked(t, v, "tools/x", "release's\n"+job)
+		}, nil},
+		"an edit on top of such a merge": {func(t *testing.T, v vetting) string {
+			conflicting(t, v)
+			picked(t, v, "readme", "release's")
+			return v.commit(t, map[string]string{"readme": "the topic's own"})
+		}, []relay.File{{Path: "readme", Size: 15}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVetting(t)
+			relaytest.Git(t, v.repo.Path(), "config", "remote.github.url", mirrored.Upstream)
+			tip := c.tip(t, v)
+			s, err := v.repo.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			merge, ok := relay.MergeOf(s, relay.Update{Ref: workerBranch, New: tip})
+			if !ok {
+				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
+			}
+
+			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
+
+			if err != nil || !slices.Equal(files, c.want) {
+				t.Errorf("MergeFiles = %+v, %v; want %+v", files, err, c.want)
+			}
+		})
+	}
+}
+
 func TestUpstreamBasesLeavesOutWhatTheDefaultBranchHas(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)

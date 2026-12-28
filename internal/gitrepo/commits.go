@@ -2,7 +2,6 @@ package gitrepo
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"strings"
 
@@ -76,7 +75,8 @@ func (c commits) boundary(ctx context.Context, stdin string, revisions ...string
 }
 
 // mergeChanges returns what m changes in m.Into, except what comes from the
-// upstream's own commits.
+// upstream's own commits. A conflict comes from them when the side merged in is
+// that of one of their merges.
 func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, error) {
 	merged, ok, err := c.merge(ctx, m.Into, m.New)
 	if err != nil || !ok {
@@ -90,7 +90,7 @@ func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, err
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	upstream, err := c.mergeUpstream(ctx, m)
+	upstream, inherited, err := c.mergeUpstream(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -104,8 +104,12 @@ func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, err
 	}
 	return slices.DeleteFunc(changes, func(change change) bool {
 		// The markers of a conflict may name the commit, so its two files differ.
-		if conflict := withoutCommit(change.path, m.New); merged.conflicted[conflict] {
-			return upstream.conflicted[conflict]
+		conflict := withoutCommit(change.path, m.New)
+		if side, ok := merged.conflicted[conflict]; ok {
+			return slices.ContainsFunc(inherited, func(theirs merge) bool {
+				their, ok := theirs.conflicted[conflict]
+				return ok && their == side
+			})
 		}
 		return !differs[change.path]
 	}), nil
@@ -121,7 +125,7 @@ func withConflicts(changes, conflicts []change) []change {
 	for _, conflict := range conflicts {
 		if i, ok := changed[conflict.path]; !ok {
 			changes = append(changes, conflict)
-		} else if conflict.mergedIn {
+		} else if conflict.mergedIn != "" {
 			changes[i].blob = conflict.blob
 		}
 	}
@@ -131,49 +135,64 @@ func withConflicts(changes, conflicts []change) []change {
 // mergeUpstream merges into m.Into only the upstream's commits that m.New builds
 // on. As in m.New, they come together first: one alone may change a file so much
 // that Git no longer sees where the next one's edit of it belongs.
-func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (merge, error) {
+//
+// inherited adds to that merge one of each commit alone: where two of them
+// conflict, what they come to together has markers, which no pushed side has.
+func (c commits) mergeUpstream(ctx context.Context, m relay.Merge) (upstream merge, inherited []merge, err error) {
 	bases, err := c.upstreamBases(ctx, m)
 	if err != nil {
-		return merge{}, err
+		return merge{}, nil, err
 	}
+	unchanged := merge{tree: m.Into + "^{tree}"}
 	if len(bases) == 0 {
-		return merge{tree: m.Into + "^{tree}"}, nil
+		return unchanged, nil, nil
 	}
 	together := bases[0]
-	conflicted := map[string]bool{}
 	for _, base := range bases[1:] {
 		both, ok, err := c.merge(ctx, together, base)
 		if err != nil {
-			return merge{}, err
+			return merge{}, nil, err
 		}
 		if !ok {
 			continue
 		}
-		maps.Copy(conflicted, both.conflicted)
 		commit, err := c.repo.git(ctx, "-c", "user.name=git-relay", "-c", "user.email=git-relay@localhost",
 			"commit-tree", "-p", together, "-p", base, "-m", "merge", both.tree)
 		if err != nil {
-			return merge{}, err
+			return merge{}, nil, err
 		}
 		together = strings.TrimSpace(commit)
 	}
 	upstream, ok, err := c.merge(ctx, m.Into, together)
 	if err != nil {
-		return merge{}, err
+		return merge{}, nil, err
 	}
 	if !ok {
-		return merge{tree: m.Into + "^{tree}"}, nil
+		return unchanged, nil, nil
 	}
-	maps.Copy(upstream.conflicted, conflicted)
-	return upstream, nil
+	inherited = []merge{upstream}
+	if len(bases) > 1 {
+		for _, base := range bases {
+			alone, ok, err := c.merge(ctx, m.Into, base)
+			if err != nil {
+				return merge{}, nil, err
+			}
+			if ok {
+				inherited = append(inherited, alone)
+			}
+		}
+	}
+	return upstream, inherited, nil
 }
 
 // merge is what Git makes of merging one commit into another. tree holds the files
 // in conflict too, with or without conflict markers.
 type merge struct {
-	tree       string
-	conflicts  []change
-	conflicted map[string]bool // the paths of conflicts, withoutCommit
+	tree      string
+	conflicts []change
+	// conflicted holds, for the path of each conflict, withoutCommit, what the
+	// side merged in has there.
+	conflicted map[string]string
 }
 
 // merge is not ok when the two commits share no history.
@@ -193,9 +212,9 @@ func (c commits) merge(ctx context.Context, into, commit string) (merged merge, 
 		return merge{}, false, err
 	}
 	fields := strings.Split(strings.TrimRight(out, "\x00"), "\x00")
-	merged = merge{tree: fields[0], conflicts: parseConflicts(fields[1:]), conflicted: map[string]bool{}}
+	merged = merge{tree: fields[0], conflicts: parseConflicts(fields[1:]), conflicted: map[string]string{}}
 	for _, conflict := range merged.conflicts {
-		merged.conflicted[withoutCommit(conflict.path, commit)] = true
+		merged.conflicted[withoutCommit(conflict.path, commit)] = conflict.mergedIn
 	}
 	return merged, true, nil
 }
@@ -208,9 +227,12 @@ func parseConflicts(sides []string) []change {
 	for _, side := range sides {
 		entry, path, _ := strings.Cut(side, "\t")
 		fields := strings.Fields(entry)
-		conflict := change{path: path, mergedIn: fields[2] == mergedInStage}
+		conflict := change{path: path}
 		if fields[2] != baseStage {
 			conflict.blob = blobOf(fields[0], fields[1])
+		}
+		if fields[2] == mergedInStage {
+			conflict.mergedIn = fields[0] + " " + fields[1]
 		}
 		if last := len(conflicts) - 1; last >= 0 && conflicts[last].path == path {
 			conflicts[last] = conflict

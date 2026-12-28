@@ -529,6 +529,34 @@ func TestACommitPublishedOutsideABranchIsVettedForOne(t *testing.T) {
 	}
 }
 
+// The commits name only tools/x: what merging them changes names .github/x.
+func TestAnEditOfAFileAlreadyInConflictIsVettedWhereMainHasIt(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	const job = "a\nb\nc\nd\ne\nf\n"
+	work := relaytest.NewWork(t)
+	before := work.Commit(t, "tools", map[string]string{"tools/x": job})
+	work.Git(t, "checkout", "-q", "-b", "develop")
+	work.Commit(t, "develop", map[string]string{"tools/x": "develop's\n" + job})
+	work.Git(t, "checkout", "-q", "main")
+	if err := os.Mkdir(filepath.Join(work.Dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	work.Git(t, "mv", "tools/x", ".github/x")
+	work.Commit(t, "move", map[string]string{".github/x": "main's\n" + job})
+	work.Git(t, "push", "-q", "-f", s.upstream, "main", "develop", before+":refs/heads/before")
+	c := s.clone("worker-1")
+	c.git("checkout", "-q", "-b", "topic", "origin/develop")
+	c.commit("tools/x", "the topic's\n"+job)
+	upstream := allRefs(t, s.upstream)
+
+	c.refused("push refused: topic: changes .github/x, which is protected", "push", "origin", "topic")
+
+	if got := allRefs(t, s.upstream); got != upstream {
+		t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+	}
+}
+
 func TestAShallowCloneHidesNoCommit(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
