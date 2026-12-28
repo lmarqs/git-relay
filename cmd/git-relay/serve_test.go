@@ -125,3 +125,46 @@ func TestLinkHookKeepsALinkToThisProgram(t *testing.T) {
 		t.Error("a link to this program was replaced")
 	}
 }
+
+// Git runs no hook where it finds none, and then takes every push.
+func TestCheckHook(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(mode os.FileMode) func(string) error {
+		return func(hook string) error { return os.WriteFile(hook, []byte("#!/bin/sh\n"), mode) }
+	}
+	ours := func(hook string) error { return os.Symlink(self, hook) }
+	for _, test := range []struct {
+		name    string
+		make    func(hook string) error
+		refused bool
+	}{
+		{"a link to this program", ours, false},
+		{"missing", func(string) error { return nil }, true},
+		{"a directory", func(hook string) error { return os.Mkdir(hook, 0o755) }, true},
+		{"another program", write(0o755), true},
+		{"a file that does not run", write(0o644), true},
+		{"this program, which does not run", func(hook string) error {
+			info, err := os.Stat(self)
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() {
+				if err := os.Chmod(self, info.Mode()); err != nil {
+					t.Error(err)
+				}
+			})
+			return errors.Join(os.Chmod(self, 0o644), ours(hook))
+		}, true},
+	} {
+		hooks := t.TempDir()
+		if err := test.make(filepath.Join(hooks, "pre-receive")); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkHook(hooks); (err != nil) != test.refused {
+			t.Errorf("%s: checkHook = %v, want refused %v", test.name, err, test.refused)
+		}
+	}
+}
