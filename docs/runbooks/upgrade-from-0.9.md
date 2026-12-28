@@ -39,17 +39,22 @@ release, with another `relay.root` in place of `/srv/git`:
 
 4. Move what each of the other links leads to into the place of the link, while nobody fetches or pushes. Move every
    linked repository first, those inside a linked owner included, and the linked owners last. For an owner, set `link`
-   to `/srv/git/OWNER`: all its repositories move together. `git` has to own what is moved, and its group, which the
-   publisher daemon is in, has to be able to read it:
+   to `/srv/git/OWNER`: all its repositories move together. Set `target` to what `git-relay-links.txt` has after the
+   arrow. Do not look it up again: a link that led there through one you have deleted now leads nowhere. `git` has to
+   own what is moved, and its group, which the publisher daemon is in, has to be able to read it:
 
    ```sh
    link=/srv/git/OWNER/REPO.git
-   target=$(readlink -f "$link") &&
+   target=/path/from/git-relay-links.txt
+   if test -d "$target"; then
      mv -T "$target" /srv/git/.moving &&
-     chown -hR git:git /srv/git/.moving &&
-     chmod -R u+rwX,g+rX /srv/git/.moving &&
-     rm "$link" &&
-     mv -T /srv/git/.moving "$link"
+       chown -hR git:git /srv/git/.moving &&
+       chmod -R u+rwX,g+rX /srv/git/.moving &&
+       rm "$link" &&
+       mv -T /srv/git/.moving "$link"
+   else
+     echo "nothing moved: $target is not a directory"
+   fi
    ```
 
    git-relay serves nothing in `.moving`, so no client sees half a copy when the target is on another disk. To keep the
