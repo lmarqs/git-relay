@@ -71,8 +71,8 @@ them. The changes below that link here begin with these steps:
    find /srv/git/OWNER/REPO.git -exec fuser -v {} +
    ```
 
-3. Copy the repository out of the Git root, under a name without `.git`, which git-relay never serves. Only a copy that
-   is reported as whole is one:
+3. Copy the repository, under a name without `.git`, which git-relay never serves. Only a copy that is reported as whole
+   is one:
 
    ```sh
    ! find /srv/git/OWNER/REPO.git/objects '(' -type l -o -name alternates ')' | grep . &&
@@ -85,8 +85,8 @@ them. The changes below that link here begin with these steps:
    If it prints a path under `objects` and stops, the repository borrows objects from the store that this link or file
    names. Keep that store as well, and then copy without the first line.
 
-   What `fsck` finds broken is broken in the repository too. A damaged repository is moved instead, and a store that it
-   borrows from is kept as well:
+   What `fsck` finds broken is broken in the repository too, unless that one borrows objects by a relative path. A
+   damaged repository is moved instead, and a store that it borrows from is kept as well:
 
    ```sh
    mkdir -p -m 755 /var/backups && kept=$(mktemp -d /var/backups/REPO.XXXXXX) &&
@@ -196,8 +196,7 @@ has the error. For one that names the socket, do as for
 The daemon runs and did not begin the push:
 
 - `the publisher is busy`: it publishes four pushes at a time, and this one waited for longer than
-  `publisher.pushTimeout`, or more than 16 came at once. The client can push again. See in the daemon's log which pushes
-  take so long.
+  `publisher.pushTimeout`, or more than 16 came at once. See in the daemon's log which pushes take so long.
 - `the publisher could not start the push`: its log has the error, after `publish "/srv/git/OWNER/REPO.git": `. For
   `cannot make the repository to push from`, see that `/var/lib/git-relay` exists and its disk has room, and restart the
   daemon, which makes its directory in there anew. For an error about the pushed objects, see that the group `git` can
@@ -227,7 +226,8 @@ runuser -u git -- git -C /srv/git/OWNER/REPO.git config --replace-all remote.git
 runuser -u git -- git -C /srv/git/OWNER/REPO.git config --show-origin --get remote.github.url
 ```
 
-The second command has to print the new address. If it prints another, correct it in the file that it names.
+The second command has to print `file:config` and the new address. If it names another file, change nothing there, for
+other repositories may read it: take the include out of `REPO.git/config`, and run both commands again.
 
 ### `cannot open the repository; ask the server's owner`
 
