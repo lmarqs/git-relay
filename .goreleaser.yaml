@@ -12,10 +12,13 @@ builds:
 archives:
   - formats: [tar.gz]
     files:
+      # What the Markdown links to ships too, so that the links work where the archive is unpacked.
       - LICENSE
       - README.md
-      - docs/architecture.md
-      - docs/decisions/*.md
+      - AGENTS.md
+      - config.example
+      - docs/*.md
+      - docs/*/*.md
       - examples/checks/*
       - examples/policy/*/*.rego
       - systemd/git-relay-publisher.service
