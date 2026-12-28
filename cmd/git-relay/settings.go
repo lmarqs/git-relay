@@ -31,7 +31,7 @@ type settings struct {
 func defaultSettings() settings {
 	return settings{
 		root:     "/srv/git",
-		hooks:    "/usr/local/share/git-relay-hooks",
+		hooks:    "/usr/local/lib/git-relay/hooks",
 		gitleaks: "/usr/local/bin/gitleaks",
 		gitShell: "git-shell",
 		socket:   publisher.DefaultSocket,

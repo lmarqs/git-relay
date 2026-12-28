@@ -119,6 +119,12 @@ of a Dolt ref also leaves out what that ref already holds upstream. In those com
 - no commit has more than two parents;
 - no protected path changes, a merge counting only where it differs from a clean merge of its parents. `git-relay
   policy` sets these for each repository; until it does, `.github` is the only one;
+- merged into the upstream's default branch, the pushed branch changes no protected path either. This finds an edit to
+  a file at its old path that the default branch has since moved into `.github/`. What the merge takes from the
+  upstream's own branches does not count, though a branch that merges several of them can still be refused when Git
+  merges them differently in another order. A Dolt ref, and a branch that shares no history with the default one, are not
+  checked. The default branch is the one of the last fetch: when a file moves after the push, nothing checks the pushed
+  branch again until its next push;
 - no blob that Git's object walk lists as new is over 5 MiB, or 100 MiB on a Dolt ref, so a new path that reuses a
   large file of the commit it builds on passes;
 - gitleaks finds no secret, ignoring `gitleaks:allow` marks. A scanner that is missing, fails or takes over 5 minutes
@@ -162,7 +168,7 @@ own config:
 | Setting | Default | Meaning |
 |---|---|---|
 | `relay.root` | `/srv/git` | Where the repositories are |
-| `relay.hooks` | `/usr/local/share/git-relay-hooks` | Directory of the `pre-receive` link |
+| `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Directory of the `pre-receive` link |
 | `relay.gitleaks` | `/usr/local/bin/gitleaks` | The secret scanner: a path, or a name on `PATH` |
 | `relay.gitShell` | `git-shell` | What `serve` hands a request to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Limit of a refresh's fetch |
@@ -213,7 +219,7 @@ upstream's change and the server's.
 
 ## What a server needs
 
-- Git with `git-shell` and `git log --diff-merges=remerge`, and OpenSSH.
+- Git 2.38 or later with `git-shell`, and OpenSSH.
 - gitleaks with its `git` subcommand, at `/usr/local/bin/gitleaks` or where `relay.gitleaks` says.
 - A user `git` whose shell is `git-shell` and whose home is `relay.root`, and a user `git-relay` in group `git`, which
   must be able to read the repositories.

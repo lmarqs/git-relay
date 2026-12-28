@@ -94,6 +94,26 @@ func ToVet(s Snapshot, u Update) Range {
 	return r
 }
 
+// MergeOf is the merge of u into the upstream's default branch, if it has one.
+func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
+	into, ok := s.Heads[s.Head]
+	if agent, isAgents := strings.CutPrefix(branchPrefix+s.Head, agentBranchPrefix); isAgents {
+		into, ok = s.Agents[agent]
+	}
+	if !ok {
+		return Merge{}, false
+	}
+	m = Merge{New: u.New, Into: into, Upstream: []string{into}}
+	// Not the agents' other branches: one pushed before the upstream moved a file would
+	// pass on what it carries.
+	for _, object := range s.Heads {
+		m.Upstream = append(m.Upstream, object)
+	}
+	slices.Sort(m.Upstream)
+	m.Upstream = slices.Compact(m.Upstream)
+	return m, true
+}
+
 // Publishable limits what may be written upstream. The publisher daemon trusts
 // nothing the git user sends, so ref must not be able to split or widen a refspec.
 func Publishable(ref string) bool {

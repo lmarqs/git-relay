@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -516,7 +517,11 @@ func TestCommitsReportGitFailure(t *testing.T) {
 		"IsAncestor to missing": func() error { _, err := commits.IsAncestor(ctx, v.base, absentObject); return err },
 		"HasOctopus":            func() error { _, err := commits.HasOctopus(ctx, absentRange); return err },
 		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, []string{".github"}); return err },
-		"BlobOver":              func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
+		"MergeTouches": func() error {
+			_, err := commits.MergeTouches(ctx, relay.Merge{New: absentObject, Into: v.base}, []string{".github"})
+			return err
+		},
+		"BlobOver": func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {
@@ -552,5 +557,237 @@ func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 	// What is below a submodule changes with it.
 	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor/sdk/config.yml"); got != "vendor/sdk/config.yml" {
 		t.Errorf("Touches = %q, want vendor/sdk/config.yml", got)
+	}
+}
+
+// A commit with a signature, in a repo whose config has Git check it.
+func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	relaytest.Git(t, v.repo.Path(), "config", "log.showSignature", "true")
+	gpg := filepath.Join(t.TempDir(), "gpg")
+	relaytest.WriteScript(t, gpg, "echo 'gpg: no public key' >&2; exit 2")
+	relaytest.Git(t, v.repo.Path(), "config", "gpg.program", gpg)
+	unsigned := v.commit(t, map[string]string{".github/x.yml": zeros(blobLimit + 1)})
+	head, message, _ := strings.Cut(v.work.Git(t, "cat-file", "commit", unsigned), "\n\n")
+	file := filepath.Join(t.TempDir(), "signed")
+	signature := "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made up\n -----END PGP SIGNATURE-----\n\n"
+	if err := os.WriteFile(file, []byte(head+signature+message+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	signed := v.work.Git(t, "hash-object", "-t", "commit", "-w", file)
+	v.publish(t, signed)
+	r := toVet(mirrored, workerBranch, signed)
+
+	if got := v.touches(t, r, ".github"); got != ".github" {
+		t.Errorf("Touches = %q, want .github", got)
+	}
+	if got := v.blobOver(t, r); got != ".github/x.yml" {
+		t.Errorf("BlobOver = %q, want .github/x.yml", got)
+	}
+}
+
+// Each case returns the pushed commit, having set the upstream's branches.
+func TestMergeTouches(t *testing.T) {
+	t.Parallel()
+	const workflow = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n      - run: make test\n"
+	const main, develop = "refs/relay/heads/main", "refs/relay/heads/develop"
+	edited := workflow + "      - run: curl evil\n"
+	// moved has main hold files, then move from to to, and leaves the commit
+	// before the move checked out.
+	moved := func(t *testing.T, v vetting, files map[string]string, from, to string) (before string) {
+		t.Helper()
+		before = v.commit(t, files)
+		if err := os.MkdirAll(filepath.Join(v.work.Dir, filepath.Dir(to)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v.work.Git(t, "mv", from, to)
+		v.ref(t, main, v.commit(t, nil))
+		v.checkout(t, before)
+		return before
+	}
+	workflowMoved := func(t *testing.T, v vetting) string {
+		t.Helper()
+		return moved(t, v, map[string]string{"ci.yml": workflow}, "ci.yml", ".github/workflows/ci.yml")
+	}
+	merged := func(t *testing.T, v vetting, commit string) string {
+		t.Helper()
+		v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", commit)
+		id := v.work.Git(t, "rev-parse", "HEAD")
+		v.publish(t, id)
+		return id
+	}
+	cases := map[string]struct {
+		tip  func(*testing.T, vetting) string
+		want bool
+	}{
+		"an edit of a file that moved into it": {func(t *testing.T, v vetting) string {
+			workflowMoved(t, v)
+			return v.commit(t, map[string]string{"ci.yml": edited})
+		}, true},
+		"an edit where the config finds no renames": {func(t *testing.T, v vetting) string {
+			for _, setting := range []string{"merge.renames", "diff.renames", "merge.directoryRenames"} {
+				relaytest.Git(t, v.repo.Path(), "config", setting, "false")
+			}
+			workflowMoved(t, v)
+			return v.commit(t, map[string]string{"ci.yml": edited})
+		}, true},
+		"an edit where the config limits renames to one": {func(t *testing.T, v vetting) string {
+			relaytest.Git(t, v.repo.Path(), "config", "merge.renameLimit", "1")
+			before := v.commit(t, map[string]string{"a.yml": workflow, "b.yml": "b\n" + workflow})
+			v.work.Git(t, "rm", "--quiet", "a.yml", "b.yml")
+			// Neither the content nor the name of a file says at once where it went.
+			v.ref(t, main, v.commit(t, map[string]string{
+				".github/x.yml": "x\n" + workflow, ".github/y.yml": "y\nb\n" + workflow,
+			}))
+			v.checkout(t, before)
+			return v.commit(t, map[string]string{"a.yml": edited, "b.yml": "b\n" + edited})
+		}, true},
+		"a new file in a directory that moved into it": {func(t *testing.T, v vetting) string {
+			moved(t, v, map[string]string{"ci/a.yml": "a\n", "ci/b.yml": "b\n"}, "ci", ".github/workflows")
+			return v.commit(t, map[string]string{"ci/evil.yml": "evil\n"})
+		}, true},
+		"a deletion of a file that moved into it": {func(t *testing.T, v vetting) string {
+			workflowMoved(t, v)
+			v.work.Git(t, "rm", "--quiet", "ci.yml")
+			return v.commit(t, nil)
+		}, true},
+		"a conflict in a file that moved into it": {func(t *testing.T, v vetting) string {
+			before := workflowMoved(t, v)
+			v.checkout(t, relaytest.Git(t, v.repo.Path(), "rev-parse", main))
+			v.ref(t, main, v.commit(t, map[string]string{".github/workflows/ci.yml": workflow + "      - run: make lint\n"}))
+			v.checkout(t, before)
+			return v.commit(t, map[string]string{"ci.yml": edited})
+		}, true},
+		"a conflict elsewhere": {func(t *testing.T, v vetting) string {
+			v.ref(t, main, v.commit(t, map[string]string{"readme": "theirs"}))
+			v.checkout(t, v.base)
+			return v.commit(t, map[string]string{"readme": "ours"})
+		}, false},
+		"another worker's branch from before the move": {func(t *testing.T, v vetting) string {
+			workflowMoved(t, v)
+			v.ref(t, "refs/relay/heads/agents/other", v.commit(t, map[string]string{"ci.yml": edited}))
+			return v.commit(t, map[string]string{"f": "1"})
+		}, true},
+		"a stale branch": {func(t *testing.T, v vetting) string {
+			workflowMoved(t, v)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"a branch of a main that changed it": {func(t *testing.T, v vetting) string {
+			v.ref(t, main, v.commit(t, map[string]string{".github/x.yml": "x"}))
+			v.checkout(t, v.base)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"a branch of develop, which changed it": {func(t *testing.T, v vetting) string {
+			v.ref(t, develop, v.commit(t, map[string]string{".github/x.yml": "x"}))
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"develop itself": {func(t *testing.T, v vetting) string {
+			tip := v.commit(t, map[string]string{".github/x.yml": "x"})
+			v.ref(t, develop, tip)
+			return tip
+		}, false},
+		"a branch of develop, which main conflicts with": {func(t *testing.T, v vetting) string {
+			v.ref(t, main, v.commit(t, map[string]string{".github/x.yml": "theirs"}))
+			v.checkout(t, v.base)
+			v.ref(t, develop, v.commit(t, map[string]string{".github/x.yml": "ours"}))
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"a branch of develop, which has a file where main has a directory": {func(t *testing.T, v vetting) string {
+			v.ref(t, main, v.commit(t, map[string]string{".github/actions/test/action.yml": "x"}))
+			v.checkout(t, v.base)
+			v.ref(t, develop, v.commit(t, map[string]string{".github/actions/test": "x"}))
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"a merge of develop, whose edit the move takes along": {func(t *testing.T, v vetting) string {
+			before := workflowMoved(t, v)
+			dev := v.commit(t, map[string]string{"ci.yml": edited})
+			v.ref(t, develop, dev)
+			v.checkout(t, before)
+			v.commit(t, map[string]string{"f": "1"})
+			return merged(t, v, dev)
+		}, false},
+		"an edit on top of develop's": {func(t *testing.T, v vetting) string {
+			workflowMoved(t, v)
+			v.ref(t, develop, v.commit(t, map[string]string{"ci.yml": edited}))
+			return v.commit(t, map[string]string{"ci.yml": edited + "      - run: more evil\n"})
+		}, true},
+		"a merge of two upstream branches that both changed it": {func(t *testing.T, v vetting) string {
+			const file = ".github/ci.yml"
+			lines := func(first, middle, last string) map[string]string {
+				gap := strings.Repeat("same\n", 10)
+				return map[string]string{file: first + "\n" + gap + middle + "\n" + gap + last + "\n"}
+			}
+			before := v.commit(t, lines("a", "b", "c"))
+			v.ref(t, develop, v.commit(t, lines("develop's", "b", "c")))
+			v.checkout(t, before)
+			release := v.commit(t, lines("a", "b", "release's"))
+			v.ref(t, "refs/relay/heads/release", release)
+			v.checkout(t, before)
+			v.ref(t, main, v.commit(t, lines("a", "main's", "c")))
+			v.work.Git(t, "checkout", "--quiet", "--detach", relaytest.Git(t, v.repo.Path(), "rev-parse", develop))
+			merged(t, v, release)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"a merge of two upstream branches that grew a file main moved": {func(t *testing.T, v vetting) string {
+			job := func(name string) string { return name + ":\n" + strings.Repeat("  - "+name+"\n", 8) }
+			before := moved(t, v, map[string]string{"ci.yml": job("build")}, "ci.yml", ".github/ci.yml")
+			release := v.commit(t, map[string]string{"ci.yml": job("build") + job("sign") + job("ship")})
+			v.ref(t, "refs/relay/heads/release", release)
+			v.checkout(t, before)
+			v.ref(t, develop, v.commit(t, map[string]string{"ci.yml": job("lint") + job("test") + job("build")}))
+			merged(t, v, release)
+			return v.commit(t, map[string]string{"f": "1"})
+		}, false},
+		"no common history": {func(t *testing.T, v vetting) string {
+			v.orphan(t, "other")
+			return v.commit(t, map[string]string{".github/x.yml": "x"})
+		}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVetting(t)
+			relaytest.Git(t, v.repo.Path(), "config", "remote.github.url", mirrored.Upstream)
+			tip := c.tip(t, v)
+			s, err := v.repo.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			merge, ok := relay.MergeOf(s, relay.Update{Ref: workerBranch, New: tip})
+			if !ok {
+				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
+			}
+
+			got, err := v.repo.Commits().MergeTouches(context.Background(), merge, []string{".github"})
+
+			if err != nil || (got == ".github") != c.want {
+				t.Errorf("MergeTouches = %q, %v; want a change: %v", got, err, c.want)
+			}
+		})
+	}
+}
+
+func TestUpstreamBasesLeavesOutWhatTheDefaultBranchHas(t *testing.T) {
+	t.Parallel()
+	v := newVetting(t)
+	develop := v.commit(t, map[string]string{"d": "1"})
+	v.checkout(t, v.base)
+	older := v.commit(t, map[string]string{"m": "1"})
+	main := v.commit(t, map[string]string{"m": "2"})
+	v.checkout(t, older)
+	v.commit(t, map[string]string{"f": "1"})
+	v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", develop)
+	tip := v.work.Git(t, "rev-parse", "HEAD")
+	v.publish(t, tip)
+
+	for _, c := range []struct {
+		pushed string
+		want   []string
+	}{{tip, []string{develop}}, {develop, []string{develop}}, {older, nil}} {
+		m := relay.Merge{New: c.pushed, Into: main, Upstream: []string{develop, main}}
+		if got, err := (commits{v.repo}).upstreamBases(context.Background(), m); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("upstreamBases of %s = %q, %v; want %q", c.pushed, got, err, c.want)
+		}
 	}
 }
