@@ -19,8 +19,8 @@ see the new commits.
 | `GIT_RELAY_REPO` | `OWNER/REPO` |
 | `GIT_RELAY_ACTOR` | The key's name |
 | `GIT_RELAY_KIND` | `branch`, `tag` or `dolt` |
-| `GIT_RELAY_NAME` | As `input.name` in the [policy](policy.md#the-facts) |
-| `GIT_RELAY_TARGET` | As `input.target` |
+| `GIT_RELAY_NAME` | As `input.ref.name` in the [policy](policy.md#the-facts) |
+| `GIT_RELAY_TARGET` | As `input.target.name` |
 | `GIT_RELAY_ACTION` | As `input.action` |
 | `GIT_RELAY_REVISIONS` | Arguments for `git log` or `git rev-list` that select the new commits: object IDs and `--not`. Split them at spaces |
 
@@ -31,13 +31,18 @@ A push whose revisions are too long for a variable is refused.
 One JSON object, on standard output, with exit code 0:
 
 ```json
-{"findings": [{"rule": "gpl-3.0", "message": "GPL license", "path": "lib/x.go", "commit": "9f2c", "id": "a1"}]}
+{"findings": [{"rule": "gpl-3.0", "message": "GPL license", "path": "lib/x.go", "id": "a1",
+  "commit": "3b18e512dba79e4c8300dd08aeb37f8e728b8dad"}]}
 ```
 
-Every field is text. `rule` and `message` are required; `path`, `commit` and `id` are empty when left out. With nothing
-found, the list is empty.
+Every field is text. `rule` and `message` are required; `path`, `commit` and `id` are empty when left out. `commit` is a
+full object ID, since a shortened one would equal no commit that a policy compares it with. With nothing found, the list
+is empty.
 
-Anything else refuses the push: another exit code, other output, a field that is not listed, over 1 MiB, or no end
+The policy reads these as `input.checks.NAME.findings`, where `rule` and `commit` are objects:
+`found.rule.id`, `found.commit.id`.
+
+Anything else refuses the push: another exit code, other output, a field that is not listed, a shortened `commit`, over 1 MiB, or no end
 within the time limit. A check that broke has not looked. The pusher sees the last 5 lines of the last 2 KiB of its
 standard error, joined into one line, so it must not print secrets there. Programs it leaves running are stopped, and
 one that still holds the check's output open refuses the push too.

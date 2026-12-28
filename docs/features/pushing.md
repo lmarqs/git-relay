@@ -32,6 +32,7 @@ These are not rules but things that cannot work:
 
 - a ref that is not a branch, a tag or below `refs/dolt/`;
 - a branch or tag that leads to no commit, and a Dolt ref that holds no Dolt data;
+- a tag that leads to its commit over more than 100 other tags;
 - a name Git cannot store beside another, such as `a` and `a/b`;
 - more than 100 refs in one push;
 - a ref that changed on GitHub meanwhile: fetch, merge and push again.

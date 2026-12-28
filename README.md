@@ -30,6 +30,9 @@ otherwise it refuses every fetch and push.
 To upgrade from 0.7, follow [these steps](docs/runbooks/upgrade-from-0.7.md): otherwise a key can add any repository that
 your policy admits.
 
+To upgrade from 0.8, follow [these steps](docs/runbooks/upgrade-from-0.8.md): otherwise the program does not load your
+policy, and refuses every fetch and push.
+
 [The documentation](docs/README.md) has the rest: commands, settings, what happens to a push, and why.
 
 ## Develop

@@ -12,7 +12,8 @@ MUST, SHOULD and MAY are used as in [BCP 14](https://www.rfc-editor.org/info/bcp
 ## Agree first
 
 - A new or changed command, setting, fact, check field or message format MUST be written on its
-  [interface page](../README.md#interfaces) and agreed with the owner before it is built.
+  [interface page](../README.md#interfaces), a fact in [`openapi.yaml`](../../internal/policy/openapi.yaml), and agreed
+  with the owner before it is built.
 - The page and the code MUST change in the same pull request. Tests compare the tables with the code, so neither can
   move alone.
 - Changing something a page calls stable MUST be a breaking release, whose note says what to do before upgrading.

@@ -11,7 +11,7 @@ Clients use plain Git, with an address such as `git@relay.example:OWNER/REPO.git
 ## Keys
 
 Each key's line in `authorized_keys` names who uses it, in `GIT_ACTOR`. The [policy](policy.md) gets that name as
-`input.actor`, and gives it whatever meaning it likes: the example policy treats `worker-*` as agents and `user-*` as
+`input.actor.name`, and gives it whatever meaning it likes: the example policy treats `worker-*` as agents and `user-*` as
 people.
 
 ## Messages

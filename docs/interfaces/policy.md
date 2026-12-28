@@ -25,7 +25,7 @@ files of a folder add to the same `deny`.
 ```rego
 package relay.tags
 
-deny contains "only people push tags" if startswith(input.actor, "worker-")
+deny contains "only people push tags" if startswith(input.actor.name, "worker-")
 ```
 
 A reason says what is wrong, without naming the branch: git-relay [puts that in front](git.md#messages).
@@ -35,14 +35,24 @@ that fails while it runs.
 
 ## The facts
 
-`repos/` gets four:
+[`openapi.yaml`](../../internal/policy/openapi.yaml) defines every field of `input`: its meaning, type and values.
+`repos/` gets its `RepoInput`; `branches/`, `tags/` and `dolt/` get its `RefInput`. The program holds that file, loads
+the policy against it and checks each input with it. An input that does not fit refuses the request.
 
-| Fact | Value |
+This is what some rules read:
+
+| Rule on | Fact |
 | --- | --- |
-| `input.repo` | `OWNER/REPO` |
-| `input.actor` | The [key's name](git.md#keys) |
-| `input.operation` | `fetch` or `push` |
-| `input.on_server` | Whether the server has the repository already |
+| Whose key it is | `input.actor.name`, the [key's name](git.md#keys) |
+| The repository, as the client names it | `input.repo.owner.name` and `input.repo.name` |
+| Whether the push goes on to another host | `input.remote.host`, empty when it does not |
+| The name on GitHub, such as `agents/fix` | `input.target.name` |
+| Whether it is the default branch | `input.target.name == input.default_branch.name` |
+| What new commits hold | `some commit in input.commits`, then `commit.new` |
+| The size of a file | `some file in input.files`, then `file.after.size` |
+| What a [check](checks.md) found | `some found in input.checks.NAME.findings`, then `found.message` |
+
+### Repositories
 
 A symbolic link to a repository is another repository to the policy: `input.repo` is the name the client used, not that
 of the link's target. Upper and lower case are as the server's directories have them. A repository that is not on the
@@ -52,39 +62,33 @@ Admitting a request for a repository that is not on the server
 [adds it](../features/fetching.md#a-repository-that-is-not-on-the-server), so a rule on `input.on_server` says what may
 be added.
 
-`branches/`, `tags/` and `dolt/` get:
+`input.remote` comes from the address in `remote.github.url`. When that address does not say its host, owner and name,
+every request for the repository is refused before the policy is asked, and the message does not show the address.
 
-| Fact | Value |
-| --- | --- |
-| `input.repo` | `OWNER/REPO` |
-| `input.actor` | The key's name |
-| `input.name` | The name pushed, such as `fix`, without `refs/heads/`, `refs/tags/` or `refs/dolt/` |
-| `input.target` | The name on GitHub, such as `agents/fix`. Without a GitHub address, the same as `name` |
-| `input.action` | `create`, `update`, `rewrite` or `delete`. A rewrite is an update that drops commits already pushed |
-| `input.on_github` | Whether the repository has a GitHub address |
-| `input.default_branch` | The name of the main branch |
-| `input.commits` | The commits that are new: `id`, `author` as `Name <email>`, `message` and `parents`, the number of its parents |
-| `input.files` | The files those commits change: `path`, `size` in bytes and `commit` |
-| `input.checks` | What each configured [check](checks.md) found, by its name. With no check configured, a policy that reads it does not load |
+### New commits
 
-A file that is deleted has size 0. `input.files` also holds what merging the branch into the main branch would change,
-with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
-Where that merge conflicts, `size` is that of the branch's version, or of main's for a file the branch deleted.
-For a deletion, `commits`, `files` and every check are empty.
+`input.commits` lists what the push brings to the ref, which can be commits that GitHub has on another branch. Only
+those with `new` true are on no branch there, or of the server for a repository without a GitHub address. `input.files`
+and the checks look at the new ones alone.
 
-A tag's own message and author are not among the facts, and no check is shown them: `commits` holds what the tag leads
-to, as `git log` of a check's revisions does. Whoever lets agents push tags has to know that this text reaches GitHub
-unseen.
+A commit that an agent pushed to a branch is therefore not new when it is pushed again, to another branch or a tag. It
+is in `commits`, but its files and findings are not shown a second time. For a branch, `files` still holds what merging
+it into the default branch would change, unless the commit is on a branch outside
+[the prefix](../features/pushing.md#names-on-github); for a tag nothing does. Whoever lets agents push the default branch
+or tags has to know this.
 
-A commit is new when it is on no branch of GitHub, or of the server for a repository without a GitHub address. An update
-of a Dolt ref also leaves out what that same ref already held. A commit that an agent pushed to a branch is therefore
-not new when it is pushed again, to another branch or a tag. For a branch, `files` still holds what merging it into the
-main branch would change, unless the commit is on a branch outside [the prefix](../features/pushing.md#names-on-github);
-for a tag nothing does. Whoever lets agents push `main` or tags has to know this.
+No check is shown the text of a tag object. A rule can read it in `input.annotations`.
+
+### Files
+
+A file can be listed more than once: for each new commit that changes it, and for the merge into the default branch.
+The merge counts because a branch can edit a file at an old path that the default branch has since moved into a
+protected directory.
 
 Git can join two edits of one file without anybody's help. No commit shows that result as a change, so it is listed for
-its size, with the ID of its content as `path`. A policy that names the only paths a push may change has to let those
-through. A path that is not UTF-8 has U+FFFD in place of each wrong byte.
+its size, with an empty `path`. A policy that names the only paths a push may change has to let those through.
+
+A path that is not UTF-8 has U+FFFD in place of each wrong byte.
 
 ## Tests and loading
 
@@ -92,7 +96,8 @@ Tests are in files named `*_test.rego`, in the package `relay.<folder>_test`. Th
 [`git-relay policy test`](command-line.md) and are not part of the policy.
 
 Loading fails, naming the file and line, on what OPA finds wrong, a misspelled fact among it. OPA does not look
-everywhere, not inside `every` for one. Whether the rules say what their owner means is for the owner's tests to show: a
+everywhere, not inside `every` for one, nor at `!=` between an object and a text, which is always true. It does not
+compare the `input` that a test makes up with the definition either. Whether the rules say what their owner means is for the owner's tests to show: a
 misspelled value, such as `"rewrit"`, loads. A policy depends on its facts alone, so Rego's functions for the network,
 the clock and random numbers are left out.
 
@@ -100,5 +105,5 @@ An edit applies from the next request.
 
 ## What is stable
 
-Folders, packages, `deny`, fact names and their values. A new fact may come in any release; changing or removing one is
-a breaking release.
+Folders, packages, `deny`, fact names and their values. A new fact may come in any release, so compare objects field by
+field. Changing or removing a fact, or adding a value to a fixed set of them, is a breaking release.

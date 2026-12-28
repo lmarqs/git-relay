@@ -8,7 +8,8 @@ A fetch from git-relay shows what GitHub has at that moment. Someone may have pu
 that builds on old commits makes work that has to be redone.
 
 1. The policy's `repos/` folder says whether this key may read this repository. Someone who may not sees none of its
-   branches.
+   branches. The policy is told where the repository is read from, so an address in `remote.github.url` that does not
+   say its host, owner and name refuses the request.
 2. A repository that is not on the server yet [is added](#a-repository-that-is-not-on-the-server).
 3. git-relay fetches from GitHub and makes its own refs equal to GitHub's.
 4. Git answers from the server's copy.
