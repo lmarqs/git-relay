@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -110,24 +111,6 @@ func TestRequestConfig(t *testing.T) {
 	}
 }
 
-func TestLinkHookKeepsALinkToThisProgram(t *testing.T) {
-	hooks := filepath.Join(t.TempDir(), "relay-hooks")
-	link := func() os.FileInfo {
-		t.Helper()
-		if err := linkHook(hooks); err != nil {
-			t.Fatal(err)
-		}
-		info, err := os.Lstat(filepath.Join(hooks, "pre-receive"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return info
-	}
-	if first, second := link(), link(); !os.SameFile(first, second) {
-		t.Error("a link to this program was replaced")
-	}
-}
-
 // Git runs no hook where it finds none, and then takes every push.
 func TestCheckHook(t *testing.T) {
 	self, err := os.Executable()
@@ -191,24 +174,91 @@ func TestServeRefusesAPushWhoseHookWouldNotRun(t *testing.T) {
 	if err := os.Chmod(self, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root, hooks := t.TempDir(), t.TempDir()
+	if err := os.Symlink(self, filepath.Join(hooks, "pre-receive")); err != nil {
+		t.Fatal(err)
+	}
 	relaytest.NewBare(t, filepath.Join(root, "o", "r.git"))
 	policy, err := filepath.Abs(examplePolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaceLog(t, func(string) {})
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
 	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
 	t.Setenv("GIT_ACTOR", "user-1")
 
 	// No git-shell is there: a push let through would replace the test.
 	code, got := said(t, func() int {
-		return serve(context.Background(), settings{root: root, policy: policy, gitShell: filepath.Join(root, "no-shell")})
+		return serve(context.Background(),
+			settings{root: root, policy: policy, hooks: hooks, gitShell: filepath.Join(root, "no-shell")})
 	})
 
 	const want = "push refused: o/r: the server's pre-receive hook is not git-relay's; ask the server's owner\n"
 	if code != 1 || got != want {
 		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+	if repair := "; as root, run: chmod 755 '" + self + "'"; len(logged) != 1 || !strings.HasSuffix(logged[0], repair) {
+		t.Errorf("logged %q, want one message that ends with %q", logged, repair)
+	}
+}
+
+func TestServeLogsHowToRepairTheHook(t *testing.T) {
+	self, err := thisProgram()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := filepath.Abs(examplePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	relaytest.NewBare(t, filepath.Join(root, "o", "r.git"))
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-receive-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+	for name, test := range map[string]struct {
+		target string
+		reason func(hook string) string
+	}{
+		"no link":                   {"", func(hook string) string { return "stat " + hook + ": no such file or directory" }},
+		"a link that leads away":    {"/nowhere/git-relay", func(hook string) string { return "stat " + hook + ": no such file or directory" }},
+		"a link to another program": {"/bin/sh", func(hook string) string { return hook + " is not " + self }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hooks := filepath.Join(t.TempDir(), "git-relay", "hooks")
+			hook := filepath.Join(hooks, "pre-receive")
+			if test.target != "" {
+				if err := errors.Join(os.MkdirAll(hooks, 0o755), os.Symlink(test.target, hook)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logged []string
+			replaceLog(t, func(message string) { logged = append(logged, message) })
+
+			code, got := said(t, func() int {
+				return serve(context.Background(),
+					settings{root: root, policy: policy, hooks: hooks, gitShell: filepath.Join(root, "no-shell")})
+			})
+
+			const want = "push refused: o/r: the server's pre-receive hook is not git-relay's; ask the server's owner\n"
+			if code != 1 || got != want {
+				t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+			}
+			begins := "refusing o/r: the server's pre-receive hook is not git-relay's: " + test.reason(hook) + "; as root, run: "
+			if len(logged) != 1 || !strings.HasPrefix(logged[0], begins) {
+				t.Fatalf("logged %q, want one message that begins with %q", logged, begins)
+			}
+			if runtime.GOOS != "linux" {
+				t.Skip("the command is for a server, which has GNU's ln")
+			}
+			repair := strings.TrimPrefix(logged[0], begins)
+			if out, err := exec.Command("sh", "-c", repair).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v: %s", repair, err, out)
+			}
+			if err := checkHook(hooks); err != nil {
+				t.Errorf("after %s: %v", repair, err)
+			}
+		})
 	}
 }
 

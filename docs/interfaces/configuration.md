@@ -20,6 +20,7 @@ of Git's own config:
 | --- | --- | --- |
 | `relay.root` | `/srv/git` | Where the repositories are |
 | `relay.policy` | `/etc/git-relay/policy` | Where the [policy](policy.md) is |
+| `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Where the `pre-receive` link to git-relay is |
 | `relay.branchPrefix` | `agents/` | Put before a branch's name on GitHub, when GitHub does not have the branch itself. Empty leaves names as they are |
 | `relay.gitShell` | `git-shell` | What a request is handed to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Time limit of a refresh's fetch. One that fails may take up to 5 s more, to put back the refs it dropped |
