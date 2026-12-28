@@ -42,7 +42,7 @@ func Test(ctx context.Context, dir string, checks []string, out io.Writer) error
 
 func runFolder(ctx context.Context, facts schema, files modules) ([]*tester.Result, error) {
 	// The runner does not look at what the references name.
-	if _, err := compile(testCompiler(facts), files); err != nil {
+	if _, err := compile(testCompiler, facts, files); err != nil {
 		return nil, err
 	}
 	running, err := tester.NewRunner().

@@ -56,6 +56,7 @@ func TestTestRefuses(t *testing.T) {
 	for name, test := range map[string]struct{ file, want string }{
 		"a broken test":                 {"broken", "branches/a_test.rego:1"},
 		"an unknown fact":               {"package relay.branches_test\n\ntest_a if input.knd == \"x\"\n", "input.knd"},
+		"an unknown field inside every": {"package relay.branches_test\n\ntest_a if every f in input.files { f.szie == 0 }\n", "szie"},
 		"a test that joins the policy":  {"package relay.branches\n\ndeny contains \"more\"\n", "relay.branches_test"},
 		"a test of a folder's neighbor": {"package relay.tags_test\n\ntest_a if true\n", "relay.branches_test"},
 	} {

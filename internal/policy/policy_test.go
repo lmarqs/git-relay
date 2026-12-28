@@ -173,6 +173,21 @@ func TestLoadRefuses(t *testing.T) {
 			files{"tags/a.rego": "package relay.tags\n\ndeny contains found.pth if some found in input.checks.gitleaks\n"}, []string{"tags/a.rego:3", "pth"}},
 		"an unknown field of a file": {
 			files{"tags/a.rego": "package relay.tags\n\ndeny contains file.pth if some file in input.files\n"}, []string{"tags/a.rego:3", "pth"}},
+		"an unknown field of a file inside every": {
+			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if every f in input.files { f.szie == 0 }\n"}, []string{"tags/a.rego:3", "szie"}},
+		"an unknown field of a commit inside every": {
+			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if every i, c in input.commits { i >= 0; c.athor != \"\" }\n"}, []string{"tags/a.rego:3", "athor"}},
+		"an unknown field of a finding inside nested every": {
+			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if {\n\tevery f in input.files {\n\t\tevery found in input.checks.gitleaks { found.pth == f.path }\n\t}\n}\n"}, []string{"tags/a.rego:5", "pth"}},
+		"an unknown field inside every of a comprehension under not": {
+			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if not count([1 | every f in input.files { f.szie == 0 }]) > 0\n"}, []string{"tags/a.rego:3", "szie"}},
+		"an unknown field inside every of lib": {
+			files{
+				"tags/a.rego": "package relay.tags\n\nimport data.relay.lib\n\ndeny contains \"x\" if lib.empty\n",
+				"lib/a.rego":  "package relay.lib\n\nempty if every f in input.files { f.szie == 0 }\n",
+			}, []string{"lib/a.rego:3", "szie"}},
+		"every over a text, which never holds": {
+			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if every c in input.name { c == \"a\" }\n"}, []string{"tags/a.rego:3", "string"}},
 		"an unknown function": {
 			files{"tags/a.rego": "package relay.tags\n\ndeny contains \"x\" if startwith(input.name, \"v\")\n"}, []string{"tags/a.rego:3", "startwith"}},
 		"a helper that lib does not define": {
@@ -206,6 +221,49 @@ func TestLoadRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEveryStillLoadsAndDecides(t *testing.T) {
+	p := load(t, files{"branches/a.rego": `package relay.branches
+
+deny contains "small" if {
+	every f in input.files { f.size < 10 }
+	every f in input.files { f.path != "" }
+}
+
+deny contains "keyed" if {
+	f := "outer"
+	every i, f in input.files {
+		x := f.size
+		x > i
+	}
+	f == "outer"
+}
+
+deny contains "set" if every a in {input.actor} { a == "worker-1" }
+
+deny contains "object" if every k, v in {"a": input.action} {
+	k == "a"
+	v == "create"
+}
+
+deny contains "comprehension" if count([1 | every n in [input.name] { n == "fix" }]) == 1
+
+deny contains "not" if not count([1 | every n in [input.name] { n == "other" }]) > 0
+
+deny contains "unused" if every _, _ in input.files { true }
+
+deny contains "with" if {
+	every f in input.files { f.size == 2 } with input.files as [{"path": "a", "size": 2, "commit": ""}]
+}
+
+deny contains "own domain" if {
+	files := input.files
+	every files in files { files.size == 1 }
+}
+`})
+	checkAnswer(t, p, "branches", map[string]any{"files": []any{file("a")}},
+		"comprehension", "keyed", "not", "object", "own domain", "set", "small", "unused", "with")
 }
 
 func TestLoadRefusesAMissingDirectory(t *testing.T) {
