@@ -39,6 +39,9 @@ These are not rules but things that cannot work:
 
 - **An unconfirmed push may have arrived.** When the connection to GitHub breaks at the end, git-relay cannot tell and
   refuses. Fetch, and see whether it is there.
+- **GitHub may have a push that Git reports as failed**, when the server's own refs cannot be updated after GitHub
+  accepted it, as with a stale lock file. A fetch shows it once the cause is gone
+  ([how](../architecture.md#a-push-reaches-github-before-the-server-accepts-it)).
 - **Nothing looks at a branch again after its push.** When main later moves a file into a protected directory, a branch
   that edits the file at its old path is caught at its next push only. Use branch protection on GitHub as well.
 - **Without a GitHub address**, a push stays on the server. Such a repository has no other copy.
