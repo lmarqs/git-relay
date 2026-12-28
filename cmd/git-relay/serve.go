@@ -41,8 +41,11 @@ func serve(ctx context.Context, s settings) int {
 	name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(path, s.root+"/"), "/"), ".git")
 	var found string
 	repo, err := gitrepo.Find(s.root, name)
+	linked := errors.Is(err, gitrepo.ErrLinked)
 	if err == nil {
 		found = fullName(repo)
+	} else if linked {
+		found = name
 	} else if unadded, ok := gitrepo.Unadded(name); ok {
 		found = unadded
 	} else {
@@ -58,6 +61,10 @@ func serve(ctx context.Context, s settings) int {
 	operation := "fetch"
 	if strings.HasSuffix(service, "receive-pack") {
 		operation = "push"
+	}
+	// Before the policy, which would have to be told what the link leads to.
+	if linked {
+		return refuse(operation, found, fault(ctx, found, "cannot open the repository", err))
 	}
 	remote, err := remoteOf(ctx, repo, found)
 	if err != nil {
@@ -108,7 +115,7 @@ func serve(ctx context.Context, s settings) int {
 		}
 		// The directory that was checked, not the client's spelling of it, which
 		// Git could read as another.
-		// The hook resolves symbolic links, and would give the policy another name.
+		// The hook names it even when it cannot open the repository.
 		if err := os.Setenv(servedRepo, found); err != nil {
 			return err
 		}

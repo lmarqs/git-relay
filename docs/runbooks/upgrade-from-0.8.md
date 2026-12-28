@@ -8,6 +8,9 @@ The new program tells the policy [other facts](../interfaces/policy.md#the-facts
 one of the old names, and then refuses every fetch and push. A few old expressions load and
 [mean something else](#what-loads-and-means-something-else).
 
+If `relay.root` holds symbolic links to repositories or owners, first do
+[steps 1 to 4 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them.
+
 As root in an unpacked release:
 
 1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of

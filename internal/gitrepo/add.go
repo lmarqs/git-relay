@@ -3,6 +3,7 @@ package gitrepo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,7 +29,8 @@ func Unadded(name string) (string, bool) {
 // Add makes the repository <root>/name.git that mirrors url, name being what
 // Unadded returned. fill brings it up to date where neither Find nor List sees
 // it. Nothing is left when fill fails or ctx ends. When another Add was first,
-// Add returns that one's repository.
+// Add returns that one's repository. Where the owner or the repository is a
+// symbolic link, it fails with ErrLinked.
 func Add(ctx context.Context, root, name, url string, fill func(*Repo) error) (added *Repo, err error) {
 	// No owner's name begins with a dot.
 	temporary, err := os.MkdirTemp(root, ".adding-*")
@@ -63,16 +65,30 @@ func place(dir, root, name string) (*Repo, error) {
 	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
+	// Only the git user could put a link there between this and the rename.
+	entry, err := os.Lstat(owner)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Mode()&fs.ModeSymlink != 0 {
+		return nil, ErrLinked
+	}
+	// It replaces no link at final: rename(2) follows none, and puts no directory
+	// in the place of one.
 	err = os.Rename(dir, final)
 	if err == nil {
 		return repoAt(final), nil
 	}
-	if first, missing := Find(root, name); missing == nil {
+	first, missing := Find(root, name)
+	if missing == nil {
 		return first, nil
 	}
 	if made {
 		// It stays when another request has put something in it.
 		_ = os.Remove(owner)
+	}
+	if errors.Is(missing, ErrLinked) {
+		return nil, fmt.Errorf("%w: %w", missing, err)
 	}
 	return nil, err
 }

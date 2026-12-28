@@ -266,6 +266,29 @@ func TestServeLogsWhatOnlyTheOwnerMayRead(t *testing.T) {
 	}
 }
 
+func TestServeLogsThatARepositoryIsALink(t *testing.T) {
+	relaytest.Isolate(t)
+	root, outside := t.TempDir(), t.TempDir()
+	relaytest.NewBare(t, filepath.Join(outside, "r.git"))
+	if err := os.Symlink(outside, filepath.Join(root, "o")); err != nil {
+		t.Fatal(err)
+	}
+	var logged []string
+	replaceLog(t, func(message string) { logged = append(logged, message) })
+	t.Setenv("SSH_ORIGINAL_COMMAND", "git-upload-pack 'o/r.git'")
+	t.Setenv("GIT_ACTOR", "user-1")
+
+	code, got := said(t, func() int { return serve(context.Background(), settings{root: root}) })
+
+	const want = "fetch refused: o/r: cannot open the repository; ask the server's owner\n"
+	if code != 1 || got != want {
+		t.Errorf("serve = %d, wrote %q; want 1 and %q", code, got, want)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "o/r") || !strings.Contains(logged[0], "symbolic link") {
+		t.Errorf("logged %q, want one message that names o/r and the link", logged)
+	}
+}
+
 func TestACancelledRequestIsNoFault(t *testing.T) {
 	var logged []string
 	replaceLog(t, func(message string) { logged = append(logged, message) })

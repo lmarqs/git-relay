@@ -41,9 +41,8 @@ func TestFind(t *testing.T) {
 	}
 
 	found := map[string]string{
-		"acme/app":    app,
-		"ACME/APP":    app,
-		"linked/tool": filepath.Join(root, "linked", "tool.git"),
+		"acme/app": app,
+		"ACME/APP": app,
 	}
 	for name, path := range found {
 		r, err := Find(root, name)
@@ -54,6 +53,10 @@ func TestFind(t *testing.T) {
 		if r.Path() != path {
 			t.Errorf("Find(%q).Path() = %q, want %q", name, r.Path(), path)
 		}
+	}
+
+	if r, err := Find(root, "linked/tool"); !errors.Is(err, ErrLinked) {
+		t.Errorf("Find below a linked owner = %v, %v; want ErrLinked", r, err)
 	}
 
 	missing := []string{

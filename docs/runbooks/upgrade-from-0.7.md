@@ -13,6 +13,9 @@ The new program also gives the policy other facts than 0.7 did, and does not loa
 have you rewrite the copy with [the tables for 0.8](upgrade-from-0.8.md#the-facts), whose facts are those of 0.7 and
 `input.on_server`.
 
+If `relay.root` holds symbolic links to repositories or owners, first do
+[steps 1 to 4 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them.
+
 As root in an unpacked release:
 
 1. Copy the policy directory. With another [`relay.policy`](../interfaces/configuration.md), put it in place of

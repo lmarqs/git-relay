@@ -41,6 +41,7 @@ without it, and links to the pages that explain.
 - [Upgrade from 0.6 or older](runbooks/upgrade-from-0.6.md)
 - [Upgrade from 0.7](runbooks/upgrade-from-0.7.md)
 - [Upgrade from 0.8](runbooks/upgrade-from-0.8.md)
+- [Upgrade from 0.9](runbooks/upgrade-from-0.9.md)
 
 ## Standards
 
