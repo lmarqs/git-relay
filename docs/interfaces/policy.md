@@ -6,7 +6,8 @@ keywords: [rego, opa, deny, input]
 # Policy
 
 The owner's Rego files decide every fetch and push. git-relay has no rule of its own on who may do what, and ships no
-policy: without a policy, everything is refused. The [example policy](../../examples/policy) shows one way.
+policy: without a policy, everything over SSH is refused. [`git-relay repo status` and `repo sync`](command-line.md),
+which the owner runs on the server, still work. The [example policy](../../examples/policy) shows one way.
 
 | Folder | Package | Asked for |
 | --- | --- | --- |
@@ -42,6 +43,9 @@ that fails while it runs.
 | `input.actor` | The [key's name](git.md#keys) |
 | `input.operation` | `fetch` or `push` |
 
+A symbolic link to a repository is another repository to the policy: `input.repo` is the name the client used, not that
+of the link's target. Upper and lower case are as the server's directories have them.
+
 `branches/`, `tags/` and `dolt/` get:
 
 | Fact | Value |
@@ -60,6 +64,12 @@ that fails while it runs.
 A file that is deleted has size 0. `input.files` also holds what merging the branch into the main branch would change,
 with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
 For a deletion, `commits`, `files` and every check are empty.
+
+A commit is new when it is on no branch of GitHub, or of the server for a repository without a GitHub address. One that
+an agent pushed to a branch is therefore not new when it is pushed again, to another branch or a tag. For a branch,
+`files` still holds what merging it into the main branch would change, unless the commit is on a branch outside [the
+prefix](../features/pushing.md#names-on-github); for a tag nothing does. Whoever lets agents push `main` or tags has to
+know this.
 
 Git can join two edits of one file without anybody's help. No commit shows that result as a change, so it is listed for
 its size, with the ID of its content as `path`. A policy that names the only paths a push may change has to let those
