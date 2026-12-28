@@ -88,7 +88,7 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 	if len(us) > MaxRefs {
 		return []reason{{p.repo, fmt.Sprintf("pushes %d refs; %d at most", len(us), MaxRefs)}}
 	}
-	taken := refsBeside(ViewOf(p.snapshot), us)
+	taken := refsBeside(p.snapshot, us)
 	var found []reason
 	for _, u := range us {
 		n, known := namespaceOf(u.Ref)
@@ -107,9 +107,9 @@ func (p push) impossible(ctx context.Context, us []Update) []reason {
 
 // refsBeside are the refs that a new one of a push has to be stored beside. Those
 // the push deletes count: Git cannot delete foo and create foo/bar at once.
-func refsBeside(v View, us []Update) []string {
-	var refs []string
-	for ref := range v.Refs {
+func refsBeside(s Snapshot, us []Update) []string {
+	refs := slices.Clone(s.LocalRefs)
+	for ref := range ViewOf(s).Refs {
 		refs = append(refs, ref)
 	}
 	for _, u := range us {

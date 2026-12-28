@@ -13,8 +13,11 @@ type Snapshot struct {
 	Heads, Agents, Tags, Dolt map[string]string // upstream refs: short name -> object, which for a tag may be a tag object
 	BranchPrefix              string            // the upstream's branches below it are Agents; "" for none
 	// LocalHead is what Head holds in a repository without an upstream, which has
-	// none of the refs above. "" when the branch is unborn or there is an upstream.
+	// none of the upstream's refs above. "" when the branch is unborn or there is an upstream.
 	LocalHead string
+	// LocalRefs are the branches, tags and Dolt refs of a repository without an
+	// upstream; nil when there is one.
+	LocalRefs []string
 }
 
 // DefaultBranchPrefix keeps the branches pushed apart from the upstream's own.

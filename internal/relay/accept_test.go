@@ -413,6 +413,19 @@ func TestAcceptWhatCannotWork(t *testing.T) {
 	}
 }
 
+func TestAcceptRefusesNamesBesideThoseOfARepoWithoutUpstream(t *testing.T) {
+	s := Snapshot{Head: "main", LocalRefs: []string{"refs/heads/a", "refs/tags/r/1"}}
+	f := passingPush()
+
+	checkRefusal(t, f.accept(t, s, Update{"refs/heads/good", "", "new"},
+		Update{"refs/heads/a/b", "", "new"}, Update{"refs/tags/r", "", "new"}),
+		"push refused: a/b: cannot exist beside a\npush refused: refs/tags/r: cannot exist beside refs/tags/r/1")
+
+	if slices.ContainsFunc(f.methods(), func(method string) bool { return method != "Kind" }) {
+		t.Errorf("calls = %q, want no policy and no check", f.methods())
+	}
+}
+
 func TestAcceptAsksWhatATagLeadsTo(t *testing.T) {
 	f := passingPush()
 	f.kinds = map[string]Kind{"tag": NotCommit, "tag^{}": PlainCommit}

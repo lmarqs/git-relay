@@ -2372,3 +2372,28 @@ func TestPushThatAMergeCarriesIntoAProtectedPathWithoutAnUpstream(t *testing.T) 
 	c.refused("push refused: edit: changes .github/ci.yml, which is protected", "push", url, "edit")
 	c.git("push", "-q", url, "other")
 }
+
+// Git would update the refs it can, one by one, and leave the rest of the push.
+func TestPushOfConflictingNamesWithoutUpstreamTakesNone(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	plain := s.newRepo("o/plain")
+	c := s.clone("user-1")
+	c.commit("work", "work\n")
+	c.git("remote", "set-url", "origin", "user-1@relay:o/plain.git")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/a", "HEAD:refs/heads/d/e",
+		"HEAD:refs/tags/r", "HEAD:refs/tags/s/t")
+	held := allRefs(t, plain)
+
+	for pushed, taken := range map[string]string{
+		"refs/heads/a/b": "a", "refs/heads/d": "d/e",
+		"refs/tags/r/1": "refs/tags/r", "refs/tags/s": "refs/tags/s/t",
+	} {
+		subject := strings.TrimPrefix(pushed, "refs/heads/")
+		c.refused("push refused: "+subject+": cannot exist beside "+taken,
+			"push", "origin", "HEAD:refs/heads/good", "HEAD:"+pushed)
+		if got := allRefs(t, plain); got != held {
+			t.Errorf("after pushing %s the repo holds\n%s\nwant\n%s", pushed, got, held)
+		}
+	}
+}
