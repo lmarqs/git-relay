@@ -59,7 +59,7 @@ of the link's target. Upper and lower case are as the server's directories have 
 | `input.default_branch` | The name of the main branch |
 | `input.commits` | The commits that are new: `id`, `author` as `Name <email>`, `message` and `parents`, the number of its parents |
 | `input.files` | The files those commits change: `path`, `size` in bytes and `commit` |
-| `input.checks` | What each configured [check](checks.md) found, by its name |
+| `input.checks` | What each configured [check](checks.md) found, by its name. With no check configured, a policy that reads it does not load |
 
 A file that is deleted has size 0. `input.files` also holds what merging the branch into the main branch would change,
 with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
