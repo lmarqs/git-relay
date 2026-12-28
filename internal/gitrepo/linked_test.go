@@ -72,10 +72,16 @@ func TestFindBesideALinkOfAnotherCase(t *testing.T) {
 			t.Errorf("Find(%q) = %v, %v; want %q", name, r, err, app)
 		}
 	}
-	for _, name := range []string{"Acme/app", "Acme/APP", "Acme/none", "acme/App", "acme/only", "acme/Only"} {
+	for _, name := range []string{
+		"Acme/app", "Acme/APP", "Acme/none", "ACME/none", "acme/App", "acme/only", "acme/Only",
+	} {
 		if r, err := Find(root, name); !errors.Is(err, ErrLinked) {
 			t.Errorf("Find(%q) = %v, %v; want ErrLinked", name, r, err)
 		}
+	}
+	// The client named the real owner, which does not have it.
+	if r, err := Find(root, "acme/none"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Find below the real owner = %v, %v; want ErrNotFound", r, err)
 	}
 }
 

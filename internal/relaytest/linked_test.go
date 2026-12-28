@@ -93,6 +93,37 @@ func TestAFirstUseBelowALinkAddsNothing(t *testing.T) {
 	}
 }
 
+func TestAFirstUseBelowARealOwnerIgnoresALinkOfAnotherCase(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	g := s.newGitHub(nil)
+	g.newRepo("acme/api")
+	outside := s.path("outside")
+	for _, dir := range []string{outside, filepath.Join(s.root, "acme")} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.root, "Acme")); err == nil {
+		t.Skip("the filesystem folds case, so no two entries differ only in case")
+	}
+	if err := os.Symlink(outside, filepath.Join(s.root, "Acme")); err != nil {
+		t.Fatal(err)
+	}
+
+	got := s.serve("git-upload-pack 'acme/api'", s.fakeShell())
+
+	if want := ran("git-upload-pack 'acme/api.git'"); got.exit != 0 || got.shell() != want || got.stderr != "" {
+		t.Errorf("serve = %+v, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(s.root, "acme", "api.git")); err != nil {
+		t.Error(err)
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v, %v, want nothing", entries, err)
+	}
+}
+
 func TestAnArchiveOfALinkIsRefusedAsAnyOther(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)

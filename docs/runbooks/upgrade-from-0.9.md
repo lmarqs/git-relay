@@ -19,20 +19,27 @@ release, with another `relay.root` in place of `/srv/git`:
    ```
 
    Leave `git-shell-commands/git-serve` as it is: the server needs that link. Only links named `OWNER` or
-   `OWNER/REPO.git` matter below. Without any, go on with step 5.
+   `OWNER/REPO.git` matter below. Without any, go on with step 6.
 
-2. See where each one leads:
+2. Before you move or delete anything, save where each link leads. A linked owner can hold links too, which step 1 does
+   not show, and a relative one such as `../app.git` leads elsewhere once its owner is moved. This lists them all:
 
    ```sh
-   readlink -f /srv/git/OWNER/REPO.git
+   find /srv/git/ /srv/git/*/ -mindepth 1 -maxdepth 1 -type l -exec sh -c \
+     'printf "%s -> %s\n" "$1" "$(readlink -e "$1")"' sh {} \; | tee git-relay-links.txt
    ```
 
-   If that is the place of a repository or an owner in the root, the link is only a second name. Give clients the
-   address with the first name, look for the second in your [policy](../interfaces/policy.md), and delete the link with
-   `rm`. Do not move what it leads to.
+3. Delete with `rm` the links that are not to be moved. Give clients the address with the name that stays, and look for
+   the other in your [policy](../interfaces/policy.md). These are:
 
-3. Move each of the others to the place of its link, while nobody fetches or pushes. For a linked owner, set `link` to
-   `/srv/git/OWNER`: all its repositories move together. `git` has to own what is moved, and its group, which the
+   - a second name: a link to a repository or an owner that has a real directory in the root, or that is in the
+     directory of a linked owner;
+   - all but one of the links that lead to the same place;
+   - a link that leads nowhere, which has nothing after the arrow.
+
+4. Move what each of the other links leads to into the place of the link, while nobody fetches or pushes. Move every
+   linked repository first, those inside a linked owner included, and the linked owners last. For an owner, set `link`
+   to `/srv/git/OWNER`: all its repositories move together. `git` has to own what is moved, and its group, which the
    publisher daemon is in, has to be able to read it:
 
    ```sh
@@ -48,15 +55,15 @@ release, with another `relay.root` in place of `/srv/git`:
    git-relay serves nothing in `.moving`, so no client sees half a copy when the target is on another disk. To keep the
    repositories on that disk, move the whole root there instead, and make `relay.root` the link.
 
-4. List the links again, because an owner that you moved can hold some, and repeat until none is left to move. Then
-   check each repository that you moved. This names what differs from GitHub, and fails when `git` cannot read the
+5. Repeat the command of step 1, which now lists none but the server's own link. Then check each repository that you
+   moved, those of a moved owner included. This names what differs from GitHub, and fails when `git` cannot read the
    repository:
 
    ```sh
    runuser -u git -- git-relay repo status OWNER/REPO
    ```
 
-5. Replace the program, and restart the publisher:
+6. Replace the program, and restart the publisher:
 
    ```sh
    install -m 755 git-relay /usr/local/bin/git-relay &&

@@ -52,22 +52,26 @@ func repoAt(dir string) *Repo {
 // Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO,
 // stands for: a name ending in .git is that of another repository. GitHub's names
 // ignore case, so it does too. It follows no symbolic link below root: a name that
-// spells one exactly, or that nothing else fits, is ErrLinked.
+// spells one exactly, or that nothing else fits, is ErrLinked. A linked owner does
+// not count beside a real one that name spells exactly.
 func Find(root, name string) (*Repo, error) {
 	owner, repo, _ := strings.Cut(name, "/")
 	if !named(owner, repo) {
 		return nil, ErrNotFound
 	}
-	missing := ErrNotFound
+	missing, ownerIsReal := ErrNotFound, false
 	for _, ownerEntry := range entriesNamed(root, owner) {
 		exactOwner := ownerEntry.Name() == owner
 		if isLink(ownerEntry) {
 			if exactOwner {
 				return nil, ErrLinked
 			}
-			missing = ErrLinked
+			if !ownerIsReal {
+				missing = ErrLinked
+			}
 			continue
 		}
+		ownerIsReal = ownerIsReal || exactOwner
 		ownerDir := filepath.Join(root, ownerEntry.Name())
 		for _, entry := range entriesNamed(ownerDir, repo+".git") {
 			if !isLink(entry) {
@@ -76,6 +80,8 @@ func Find(root, name string) (*Repo, error) {
 			if exactOwner && entry.Name() == repo+".git" {
 				return nil, ErrLinked
 			}
+			// Whatever its case, it is the entry this name stands for. As if there were
+			// none, a new repository would be added beside it and hide what it leads to.
 			missing = ErrLinked
 		}
 	}

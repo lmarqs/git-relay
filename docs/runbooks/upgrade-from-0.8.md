@@ -9,7 +9,7 @@ one of the old names, and then refuses every fetch and push. A few old expressio
 [mean something else](#what-loads-and-means-something-else).
 
 If `relay.root` holds symbolic links to repositories or owners, first do
-[steps 1 to 4 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them.
+[steps 1 to 5 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them.
 
 As root in an unpacked release:
 

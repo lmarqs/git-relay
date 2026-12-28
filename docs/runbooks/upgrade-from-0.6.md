@@ -13,7 +13,7 @@ other refs elsewhere. A tag or Dolt ref there cannot be moved to something that 
 [configured check](add-a-check.md) runs on those pushes too, and one that fails or does not finish refuses them.
 
 If `relay.root` holds symbolic links to repositories or owners, first do
-[steps 1 to 4 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them. The command of step 4 is
+[steps 1 to 5 for 0.9](upgrade-from-0.9.md): the new program serves nothing through them. The command of step 5 is
 `git-relay status` in the old program.
 
 Prepare everything with the new program before you replace the old one, as root in an unpacked release:
