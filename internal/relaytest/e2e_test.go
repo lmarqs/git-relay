@@ -183,7 +183,12 @@ func (s *server) serveFromHere(daemon *publisher.Server) {
 	s.t.Helper()
 	none := func(context.Context, string) (relay.Login, error) { return relay.Login{}, nil }
 	daemon.Root, daemon.State, daemon.Protocols = s.root, s.path("own-state"), "https:file"
-	daemon.PushLogin, daemon.ReadLogin = none, none
+	if daemon.PushLogin == nil {
+		daemon.PushLogin = none
+	}
+	if daemon.ReadLogin == nil {
+		daemon.ReadLogin = none
+	}
 	socket := s.path("own.sock")
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)
@@ -1395,13 +1400,23 @@ func TestServeRefusesAPathThatNamesNoRepository(t *testing.T) {
 	s.newRepo("ownerless")
 	s.newRepo("o/plain")
 	for _, path := range []string{
-		"other/tool.git", "ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
+		"ownerless.git", "../etc.git", s.root + "/../x.git", "o/a..b.git", "-x.git",
 		"~nobody-here/o/r.git", "o/r/x.git", "./o/plain.git", "",
 	} {
 		got := s.serve("git-upload-pack '"+path+"'", s.fakeShell())
 		if want := "git-serve: " + path + noSuchRepository; got.exit != 1 || got.stdout != "" || got.stderr != want {
 			t.Errorf("%q = %+v, want exit 1 and %q", path, got, want)
 		}
+	}
+}
+
+func TestServeAsksThePolicyBeforeItRefusesAnUnknownRepository(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	got := s.serve("git-upload-pack 'other/tool.git'", s.fakeShell())
+	want := "fetch refused: other/tool: only repositories below acme/ are added on first use\n"
+	if got.exit != 1 || got.stdout != "" || got.stderr != want {
+		t.Errorf("serve = %+v, want exit 1 and %q", got, want)
 	}
 }
 

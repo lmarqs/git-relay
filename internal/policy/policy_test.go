@@ -217,7 +217,8 @@ func TestAMissingFactIsAnError(t *testing.T) {
 		input  map[string]any
 		want   string
 	}{
-		{"repos", map[string]any{"repo": "acme/api", "actor": "x"}, "input.operation"},
+		{"repos", map[string]any{"repo": "acme/api", "actor": "x", "on_server": true}, "input.operation"},
+		{"repos", map[string]any{"repo": "acme/api", "actor": "x", "operation": "fetch"}, "input.on_server"},
 		{"tags", request(nil), "input.checks"},
 		{"tags", request(map[string]any{"checks": map[string]any{}}), "input.checks.gitleaks"},
 		{"tags", checked([]any{map[string]any{"rule": "key"}}), "input.checks.gitleaks[0].commit"},

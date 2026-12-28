@@ -36,12 +36,14 @@ func TestAdmit(t *testing.T) {
 			return c.reasons, c.err
 		}
 
-		got := Admit(t.Context(), ask, "o/r", "worker-1", c.operation)
+		onServer := c.operation == "fetch"
+
+		got := Admit(t.Context(), ask, "o/r", "worker-1", c.operation, onServer)
 
 		if got != c.want {
 			t.Errorf("%s: Admit = %q, want %q", name, got, c.want)
 		}
-		want := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": c.operation}
+		want := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": c.operation, "on_server": onServer}
 		if folder != "repos" || !reflect.DeepEqual(input, want) {
 			t.Errorf("%s: asked %q %v, want repos %v", name, folder, input, want)
 		}

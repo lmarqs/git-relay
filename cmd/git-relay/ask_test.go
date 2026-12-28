@@ -26,7 +26,7 @@ func TestAskPolicyLoadsOnceWhenFirstAsked(t *testing.T) {
 	replaceLog(t, func(string) {})
 	dir := filepath.Join(t.TempDir(), "policy")
 	ask := askPolicy(settings{policy: dir})
-	input := map[string]any{"repo": "o/r", "actor": "intruder", "operation": "fetch"}
+	input := map[string]any{"repo": "o/r", "actor": "intruder", "operation": "fetch", "on_server": true}
 	// Written after askPolicy, so loading then would have failed.
 	if err := os.CopyFS(dir, os.DirFS(examplePolicy)); err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestABrokenPolicyIsNotNoPolicy(t *testing.T) {
 			var logged []string
 			replaceLog(t, func(message string) { logged = append(logged, message) })
 			ask := askPolicy(settings{policy: dir, checks: []checks.Check{{Name: "gitleaks"}}})
-			input := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": "fetch"}
+			input := map[string]any{"repo": "o/r", "actor": "worker-1", "operation": "fetch", "on_server": true}
 
 			got, err := ask(context.Background(), "repos", input)
 

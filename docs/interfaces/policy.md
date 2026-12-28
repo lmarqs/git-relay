@@ -35,16 +35,22 @@ that fails while it runs.
 
 ## The facts
 
-`repos/` gets three:
+`repos/` gets four:
 
 | Fact | Value |
 | --- | --- |
 | `input.repo` | `OWNER/REPO` |
 | `input.actor` | The [key's name](git.md#keys) |
 | `input.operation` | `fetch` or `push` |
+| `input.on_server` | Whether the server has the repository already |
 
 A symbolic link to a repository is another repository to the policy: `input.repo` is the name the client used, not that
-of the link's target. Upper and lower case are as the server's directories have them.
+of the link's target. Upper and lower case are as the server's directories have them. A repository that is not on the server is
+named in lower case, however the client spells it.
+
+Admitting a request for a repository that is not on the server
+[adds it](../features/fetching.md#a-repository-that-is-not-on-the-server), so a rule on `input.on_server` says what may
+be added.
 
 `branches/`, `tags/` and `dolt/` get:
 

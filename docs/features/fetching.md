@@ -9,8 +9,9 @@ that builds on old commits makes work that has to be redone.
 
 1. The policy's `repos/` folder says whether this key may read this repository. Someone who may not sees none of its
    branches.
-2. git-relay fetches from GitHub and makes its own refs equal to GitHub's.
-3. Git answers from the server's copy.
+2. A repository that is not on the server yet [is added](#a-repository-that-is-not-on-the-server).
+3. git-relay fetches from GitHub and makes its own refs equal to GitHub's.
+4. Git answers from the server's copy.
 
 All branches, tags and Dolt refs are shown. A branch below [the prefix](pushing.md#names-on-github) appears without it:
 `agents/fix` shows as `fix`. When GitHub also has a branch `fix`, that one is shown, and `agents/fix` is not. A branch
@@ -21,6 +22,34 @@ A branch whose name without the prefix would be empty or one Git refuses keeps i
 prefix `bot-`.
 
 The policy decides who reads a repository, not what in it: whoever may read it sees all of it.
+
+## A repository that is not on the server
+
+The first fetch or push that names `OWNER/REPO` adds `https://github.com/OWNER/REPO` to the server, so that nobody has
+to add each repository by hand. The policy's `repos/` folder is asked first, with
+[`input.on_server`](../interfaces/policy.md#the-facts) false, and a refusal adds nothing.
+
+The GitHub App must be installed on the repository, even a public one: otherwise a key could fill the server's disk with
+any repository GitHub shows to anyone. Where the App cannot reach it, or the server has no App, the request is refused.
+This also holds for a repository that GitHub does not have:
+
+```
+fetch refused: OWNER/REPO: not on this server, and the GitHub App cannot reach it; ask the server's owner to add it
+```
+
+A push says `push refused:`. After the repository is added, the request goes on as any other.
+
+The repository gets its name in lower case, as GitHub ignores case. It appears only once its first download is whole. A
+download that fails or is stopped leaves nothing on the server, and the next request starts again. That download has the
+time of every refresh, [`relay.fetchTimeout`](../interfaces/configuration.md). Requests that name a new repository at
+once all succeed, and one repository is added.
+
+A server that is killed during a first download may leave a directory named `.adding-*` in its Git root. It is not a
+repository and can be deleted.
+
+A name that is not `OWNER/REPO`, or that ends in `.git` once the address has lost its own, adds nothing. `git archive`
+adds nothing, and neither do [`repo status` and `repo sync`](../interfaces/command-line.md). A repository without a
+GitHub address is [created by hand](../runbooks/add-a-repository.md).
 
 ## When GitHub cannot be reached
 

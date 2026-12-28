@@ -7,7 +7,8 @@ audience: Whoever wonders why a push was refused or accepted, or changes how pus
 Coding agents need to push without holding a GitHub credential, and what they push has to be looked at first. git-relay
 takes a push, asks the owner's policy, sends it to GitHub and only then accepts it. A push that succeeds is on GitHub.
 
-1. The policy's `repos/` folder says whether this key may push to this repository.
+1. The policy's `repos/` folder says whether this key may push to this repository. One that is not on the server yet
+   [is added](fetching.md#a-repository-that-is-not-on-the-server).
 2. git-relay fetches from GitHub, so that the push is compared with what GitHub has now.
 3. It works out the facts of each pushed ref, and runs the configured checks on the new commits.
 4. It asks the policy's folder for each ref. Any reason to refuse refuses the whole push, and the pusher sees all of

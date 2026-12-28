@@ -9,7 +9,9 @@ vets what they push and, for a repository on GitHub, accepts a push only once Gi
 git-relay is `agents/fix` on GitHub. The server holds the key of a GitHub App. Before you give it one, read
 [what the key is and is not protected from](decisions/only-the-publisher-daemon-holds-the-app-key.md).
 
-git-relay is young and used by one server. It serves every repository under its root.
+git-relay is young and used by one server. It serves every repository under its root, and
+[adds one from GitHub](features/fetching.md#a-repository-that-is-not-on-the-server) when a client first names it and
+the policy allows it.
 
 Below, a repository's *upstream* is the repository its `remote.github.url` names. A repository may have none; it then
 publishes nothing.
@@ -54,6 +56,7 @@ on standard input, from a file systemd opens for it, and `git` never reads it.
 git push, over SSH
  sshd -> git-serve                                         user git
    1. ask the policy's repos/ whether the key may push here
+        not on the server -> add it, if the App reaches it
    2. lock the repository, refresh it from the upstream, unlock
         upstream unreachable -> "cannot reach the upstream; try again later"
    3. git-shell -> git receive-pack: objects go to quarantine
@@ -85,6 +88,9 @@ An unconfirmed push may have reached the upstream all the same; the next refresh
 nothing is published: a push that passes step 4 goes straight to the server's ref updates. `serve` names the
 repository to the hook, so that the policy gets one name for it in both, whatever symbolic links lead there.
 
+A repository that is not on the server is made in a directory `.adding-*` in the root, refreshed there, and renamed into
+place.
+
 A fetch is steps 1 and 2 followed by `git upload-pack`. The refresh asks the daemon for a read login, so an `https`
 upstream needs the daemon running for fetches too. Git offers a login to the host it names and to no other. A refresh
 that fails refuses the request; the server never serves an older copy
@@ -109,7 +115,8 @@ The policy directory holds one folder for each question: `repos/` for every fetc
 `dolt/` for each pushed ref of that kind, and `lib/` for what they share. An answer is a set of reasons to refuse.
 [The policy page](interfaces/policy.md) defines the folders, facts and answers.
 
-In outline, `repos/` is told the repository, the key's name and whether it fetches or pushes. The other folders are told
+In outline, `repos/` is told the repository, the key's name, whether it fetches or pushes, and whether the server has the
+repository already. The other folders are told
 the repository and the key's name, what the push does to which ref, the new commits and the files they change, and what
 each [check](interfaces/checks.md) found.
 
@@ -183,7 +190,8 @@ upstream's change and the server's.
   `ReadWritePaths=`.
 - A GitHub App with **Contents: Read and write**, installed on the repositories served. git-relay's tokens ask for
   nothing else but Metadata: Read, so give the App no other permission.
-- Each repository, created as `git`: bare, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to
+- A `relay.root` that `git` can write to, for the repositories that git-relay adds.
+- Each repository, bare and owned by `git`, at `<root>/OWNER/REPO.git`, with `remote.github.url` set to
   `https://github.com/OWNER/REPO` if it has an upstream. git-relay has a login for no other host, and refuses pushes to
   one. The first refresh deletes every branch, tag and Dolt ref that the upstream lacks, and resets those that differ
   from it. Before you set the address, push what you want to keep to GitHub.

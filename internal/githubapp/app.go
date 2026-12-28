@@ -70,6 +70,9 @@ func New(id string, key []byte) (*App, error) {
 	return &App{id: id, key: key}, nil
 }
 
+// Address is the address of the repository name, OWNER/REPO.
+func Address(name string) string { return "https://" + host + "/" + name }
+
 // ReadLogin returns the login that reads the repository at url. It is the zero
 // Login when url is not on github.com, and has no token when the App is absent or
 // not installed.

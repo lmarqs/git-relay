@@ -4,7 +4,27 @@ audience: Whoever wants git-relay to serve one more repository
 ---
 # Add a repository
 
-git-relay serves every repository under its Git root. Create the new one there as the `git` user:
+git-relay serves every repository under its Git root. It adds a GitHub repository there by itself,
+[the first time a client names it](../features/fetching.md#a-repository-that-is-not-on-the-server), when the policy
+allows it and the GitHub App is installed on it. Nothing below is then needed. Say in the policy's `repos/` folder what
+may be added, such as the repositories of one owner, in lower case:
+
+```rego
+package relay.repos
+
+deny contains "only repositories below acme/ are added on first use" if {
+	not input.on_server
+	not startswith(input.repo, "acme/")
+}
+```
+
+Without such a rule, a key that the policy lets fetch or push any repository can add any that the App reaches.
+
+A first download that takes longer than 30 s is refused each time. Raise
+[`relay.fetchTimeout`](../interfaces/configuration.md) for it.
+
+Create a repository by hand when it stays on the server only, or when the policy does not let it be added. Do it as the
+`git` user:
 
 ```sh
 git init --bare OWNER/REPO.git
