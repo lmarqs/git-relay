@@ -63,6 +63,7 @@ of the link's target. Upper and lower case are as the server's directories have 
 
 A file that is deleted has size 0. `input.files` also holds what merging the branch into the main branch would change,
 with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
+Where that merge conflicts, `size` is that of the branch's version, or of main's for a file the branch deleted.
 For a deletion, `commits`, `files` and every check are empty.
 
 A tag's own message and author are not among the facts, and no check is shown them: `commits` holds what the tag leads
