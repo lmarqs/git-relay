@@ -33,16 +33,17 @@ func preReceive(ctx context.Context, s settings) int {
 		return 1
 	}
 	repo.SetBranchPrefix(s.branchPrefix)
+	name := hookName(repo)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
-		say("push refused: %s: %v", fullName(repo), err)
+		say("push refused: %s: %v", name, err)
 		return 1
 	}
 	if snapshot.Upstream != "" && lock == nil {
-		say("push refused: %s takes pushes only through git-serve", fullName(repo))
+		say("push refused: %s takes pushes only through git-serve", name)
 		return 1
 	}
-	refusal := relay.AcceptPush(ctx, fullName(repo), os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
+	refusal := relay.AcceptPush(ctx, name, os.Getenv("GIT_ACTOR"), snapshot, updates, relay.PushDeps{
 		Commits:    repo.Commits(),
 		Ask:        askPolicy(s),
 		RunChecks:  runChecks(s, repo.Path()),
@@ -55,10 +56,10 @@ func preReceive(ctx context.Context, s settings) int {
 			}
 			return repo.Installed(ctx)
 		},
-		Publish: publish(s, repo, snapshot.Upstream),
+		Publish: publish(s, repo, name, snapshot.Upstream),
 		MarkOutage: func() {
 			if err := repo.MarkOutage(time.Now()); err != nil {
-				say("warning: %s: %v", fullName(repo), err)
+				say("warning: %s: %v", name, err)
 			}
 		},
 	})
@@ -68,6 +69,15 @@ func preReceive(ctx context.Context, s settings) int {
 		return 1
 	}
 	return 0
+}
+
+// hookName is the name serve found repo by. Without serve, repo's directories
+// spell it.
+func hookName(repo *gitrepo.Repo) string {
+	if name, served := os.LookupEnv(servedRepo); served {
+		return name
+	}
+	return fullName(repo)
 }
 
 // runChecks runs every configured check in the repository at repoPath, in the
@@ -126,7 +136,7 @@ func objectOrNone(id string) string {
 
 // publish lets the daemon read the objects of the push, then asks it to send
 // them to the upstream.
-func publish(s settings, repo *gitrepo.Repo, upstream string) relay.Publish {
+func publish(s settings, repo *gitrepo.Repo, name, upstream string) relay.Publish {
 	return func(ctx context.Context, publications []relay.Publication) (relay.Outcome, error) {
 		quarantine, err := lentObjects(repo.Path(), os.Getenv("GIT_QUARANTINE_PATH"), publications)
 		if err != nil {
@@ -135,7 +145,7 @@ func publish(s settings, repo *gitrepo.Repo, upstream string) relay.Publish {
 		session := publisher.Session{Repo: repo.Path(), URL: upstream, Quarantine: quarantine}
 		outcome, err := publisher.Client{Socket: s.socket}.Publish(session)(ctx, publications)
 		if err != nil {
-			say("push refused: %s: %v", fullName(repo), err)
+			say("push refused: %s: %v", name, err)
 		}
 		return outcome, err
 	}

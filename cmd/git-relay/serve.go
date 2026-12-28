@@ -17,6 +17,9 @@ import (
 	"github.com/lmarqs/git-relay/internal/sshcmd"
 )
 
+// servedRepo names, for the hook, the repository that serve let the push into.
+const servedRepo = "GIT_RELAY_SERVED_REPO"
+
 // serve is the forced command of every authorized key. It passes to git-shell the
 // fetch and push that the policy admits, after making a repo that has an upstream
 // show what the upstream has now.
@@ -93,6 +96,10 @@ func serve(ctx context.Context, s settings) int {
 		}
 		// The directory that was checked, not the client's spelling of it, which
 		// Git could read as another.
+		// The hook resolves symbolic links, and would give the policy another name.
+		if err := os.Setenv(servedRepo, found); err != nil {
+			return err
+		}
 		env, err := lock.HandOn(os.Environ())
 		if err != nil {
 			return err
