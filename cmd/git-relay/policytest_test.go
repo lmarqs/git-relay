@@ -96,3 +96,20 @@ func TestPolicyTestTakesOneDirectory(t *testing.T) {
 		t.Errorf("exit %d, wrote %q; want the usage", code, out)
 	}
 }
+
+func TestPolicyTestWarnsThatWithoutReposEverythingIsRefused(t *testing.T) {
+	t.Setenv(configVariable, writeConfig(t, "[relay]\n\troot = /r\n"))
+	const warning = "without repos/ every fetch and push is refused"
+	if _, out := runPolicyTest(t, examplePolicy); strings.Contains(out, warning) {
+		t.Errorf("wrote %q for a policy that has repos/", out)
+	}
+	dir := copyOfExample(t)
+	remove(t, filepath.Join(dir, "repos"))
+	if code, out := runPolicyTest(t, dir); code != 0 || !strings.Contains(out, "PASS: ") || !strings.Contains(out, warning) {
+		t.Errorf("exit %d, wrote %q; want a pass and the warning", code, out)
+	}
+	remove(t, filepath.Join(dir, "branches", "actions.rego"))
+	if code, out := runPolicyTest(t, dir); code != 1 || !strings.Contains(out, warning) {
+		t.Errorf("exit %d, wrote %q; want exit 1 and the warning", code, out)
+	}
+}
