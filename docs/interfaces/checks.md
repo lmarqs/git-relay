@@ -36,9 +36,9 @@ Every field is text. `rule` and `message` are required; `path`, `commit` and `id
 found, the list is empty.
 
 Anything else refuses the push: another exit code, other output, a field that is not listed, over 1 MiB, or no end
-within the time limit. A check that broke has not looked. The pusher sees the last 5 lines of its standard error, joined
-into one line, so it must not print secrets there. Programs it leaves running are stopped, and one that still holds the
-check's output open refuses the push too.
+within the time limit. A check that broke has not looked. The pusher sees the last 5 lines of the last 2 KiB of its
+standard error, joined into one line, so it must not print secrets there. Programs it leaves running are stopped, and
+one that still holds the check's output open refuses the push too.
 
 The path in a finding is only as good as the tool: for a secret typed into a merge conflict, gitleaks 8.30.1 reports
 `b/file` instead of `file`. A rule that lets a directory through then refuses it.
