@@ -114,12 +114,24 @@ func MergeOf(s Snapshot, u Update) (m Merge, ok bool) {
 	return m, true
 }
 
-// Publishable limits what may be written upstream. The publisher daemon trusts
-// nothing the git user sends, so ref must not be able to split or widen a refspec.
+// Publishable limits what may be written upstream to well-formed branches, tags and
+// Dolt refs. The publisher daemon trusts nothing the git user sends, so ref must not
+// be able to split or widen a refspec.
 func Publishable(ref string) bool {
-	if !strings.HasPrefix(ref, agentBranchPrefix) && !strings.HasPrefix(ref, doltPrefix) {
+	return slices.ContainsFunc([]string{branchPrefix, tagPrefix, doltPrefix}, func(prefix string) bool {
+		return strings.HasPrefix(ref, prefix)
+	}) && wellFormed(ref)
+}
+
+// wellFormed applies the rules of git check-ref-format. Git skips a name that
+// breaks one in packed-refs without a word.
+func wellFormed(ref string) bool {
+	unsafe := func(r rune) bool { return r <= ' ' || r >= 0x7f && r <= 0x9f }
+	if path.Clean(ref) != ref || strings.ContainsFunc(ref, unsafe) || strings.ContainsAny(ref, `:*?[\^~`) ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.HasSuffix(ref, ".") {
 		return false
 	}
-	unsafe := func(r rune) bool { return r <= ' ' || r >= 0x7f && r <= 0x9f }
-	return path.Clean(ref) == ref && !strings.ContainsFunc(ref, unsafe) && !strings.ContainsAny(ref, `:*?[\^~`)
+	return !slices.ContainsFunc(strings.Split(ref, "/"), func(part string) bool {
+		return strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock")
+	})
 }

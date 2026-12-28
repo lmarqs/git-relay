@@ -231,8 +231,8 @@ func TestPushRepositoryHoldsTheRefsAndIsRemoved(t *testing.T) {
 	if !slices.Equal(lines, want) {
 		t.Errorf("packed-refs = %q, want %q", lines, want)
 	}
-	// Refused by the walk, by the upstream, and failed by the daemon.
-	publish(relay.Publication{Ref: branch, Old: tip, New: base})
+	// Moved, refused by the upstream, and failed by the daemon.
+	publish(relay.Publication{Ref: branch, Old: base, New: base})
 	f.hook(f.upstream, "pre-receive", "exit 1")
 	publish(relay.Publication{Ref: other, New: tip})
 	publish(relay.Publication{Ref: other, New: strings.Repeat("1", 40)})

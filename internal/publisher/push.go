@@ -42,8 +42,8 @@ const (
 	maxStdout = 1 << 20
 )
 
-// Every push takes both namespaces by wildcard, which leaves each name as it is.
-var refspecs = []string{"refs/heads/agents/*:refs/heads/agents/*", "refs/dolt/*:refs/dolt/*"}
+// Every push takes the namespaces by wildcard, which leaves each name as it is.
+var namespaces = []string{"refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*", "refs/dolt/*:refs/dolt/*"}
 
 // The shell reads the token from the environment when git runs the helper, so
 // the token never appears in an argument list.
@@ -87,12 +87,6 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 		env = append(env, borrowed.variable+"="+view)
 	}
 
-	if err := fastForwards(ctx, p.gitPath, env, pubs); err != nil {
-		if ctx.Err() != nil {
-			return relay.Outcome{}, fmt.Errorf("checking the history did not finish: %w", ctx.Err())
-		}
-		return refused(err.Error()), nil
-	}
 	if err := readable(ctx, p.gitPath, env, pubs); err != nil {
 		return relay.Outcome{}, err
 	}
@@ -114,7 +108,16 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	u := upload{
 		gitPath: p.gitPath, url: s.URL, env: append(env, p.extraEnv...), login: login, pubs: pubs, views: views,
 	}
+	if gone := deletions(pubs); len(gone) > 0 {
+		if outcome, err := u.holdOld(ctx, gone); err != nil || outcome.Result != relay.Accepted {
+			return outcome, err
+		}
+	}
 	return u.push(ctx)
+}
+
+func deletions(pubs []relay.Publication) []relay.Publication {
+	return slices.DeleteFunc(slices.Clone(pubs), func(p relay.Publication) bool { return p.New != "" })
 }
 
 // vet refuses what must not reach the upstream, and returns the two object
@@ -126,16 +129,19 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 	listed := map[string]bool{}
 	for _, pub := range pubs {
 		switch {
-		case !relay.Publishable(pub.Ref) || !wellFormed(pub.Ref):
+		case !relay.Publishable(pub.Ref):
 			return "", "", fmt.Errorf("%q cannot be published", pub.Ref)
 		case listed[pub.Ref]:
 			return "", "", fmt.Errorf("%s is listed twice", pub.Ref)
-		case pub.New == "":
-			return "", "", fmt.Errorf("%s cannot be deleted", pub.Ref)
-		case !isObjectID(pub.New) || pub.Old != "" && !isObjectID(pub.Old):
+		case pub.New == "" && pub.Old == "":
+			return "", "", fmt.Errorf("%s has neither an old nor a new object", pub.Ref)
+		case pub.New != "" && !isObjectID(pub.New) || pub.Old != "" && !isObjectID(pub.Old):
 			return "", "", fmt.Errorf("%s: malformed object ID", pub.Ref)
 		}
 		listed[pub.Ref] = true
+	}
+	if why := confusion(pubs, func(ref string) bool { return listed[ref] }); why != "" {
+		return "", "", errors.New(why)
 	}
 	repo, err := p.confine(s.Repo)
 	if err != nil {
@@ -153,17 +159,6 @@ func (p pusher) vet(s Session, pubs []relay.Publication) (quarantine, objects st
 		return "", "", err
 	}
 	return quarantine, objects, nil
-}
-
-// wellFormed applies what git check-ref-format refuses and relay.Publishable
-// lets through. Git skips such a name in packed-refs without a word.
-func wellFormed(ref string) bool {
-	if strings.Contains(ref, "..") || strings.Contains(ref, "@{") || strings.HasSuffix(ref, ".") {
-		return false
-	}
-	return !slices.ContainsFunc(strings.Split(ref, "/"), func(part string) bool {
-		return strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock")
-	})
 }
 
 func checkCount(pubs []relay.Publication) error {
@@ -211,45 +206,20 @@ func (p pusher) checkURL(raw string) error {
 	return nil
 }
 
-// fastForwards checks that no branch loses history; Dolt refs may be replaced.
-// The upstream cannot check it: a lease lets a push rewrite.
-func fastForwards(ctx context.Context, gitPath string, env []string, pubs []relay.Publication) error {
-	var commits *history
-	for _, pub := range pubs {
-		if !strings.HasPrefix(pub.Ref, "refs/heads/") || pub.Old == "" {
-			continue
-		}
-		uncheckable := fmt.Errorf("cannot check %s", pub.Ref)
-		if commits == nil {
-			opened, err := openHistory(ctx, gitPath, env)
-			if err != nil {
-				return uncheckable
-			}
-			defer opened.stop()
-			commits = opened
-		}
-		switch reached, err := commits.reaches(pub.New, pub.Old); {
-		case err != nil:
-			return uncheckable
-		case !reached:
-			return fmt.Errorf("%s would rewrite history", pub.Ref)
-		}
-	}
-	return nil
-}
-
 // readable fails unless git can read what each of pubs pushes. git push finds out
 // too late: it fails as it does for an upstream it cannot reach.
 func readable(ctx context.Context, gitPath string, env []string, pubs []relay.Publication) error {
 	var ids strings.Builder
 	for _, pub := range pubs {
-		ids.WriteString(pub.New + "\n")
+		if pub.New != "" {
+			ids.WriteString(pub.New + "\n")
+		}
 	}
 	cmd := gitCommand(ctx, gitPath, env, "cat-file", "--batch-check")
 	answers := &capped{max: maxStdout}
 	cmd.Stdin, cmd.Stdout = strings.NewReader(ids.String()), answers
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("cannot read the pushed objects: %w", err)
+		return fmt.Errorf("cannot read the pushed objects: %w", cmp.Or(ctx.Err(), err))
 	}
 	for _, answer := range strings.Split(answers.String(), "\n") {
 		if id, missing := strings.CutSuffix(answer, " missing"); missing {
@@ -300,28 +270,31 @@ func (u upload) git(ctx context.Context, args ...string) (stdout, stderr string,
 // push returns an error, and no Outcome, if git push never ran.
 func (u upload) push(ctx context.Context) (relay.Outcome, error) {
 	args := []string{"push", "--porcelain", "--atomic", "--no-verify", "--no-follow-tags", "--no-recurse-submodules"}
-	for _, pub := range u.pubs {
-		args = append(args, "--force-with-lease="+pub.Ref+":"+pub.Old)
+	args = append(append(args, leases(u.pubs)...), "--", u.url)
+	args = append(args, namespaces...)
+	for _, pub := range deletions(u.pubs) {
+		args = append(args, ":"+pub.Ref)
 	}
-	args = append(append(args, "--", u.url), refspecs...)
 	stdout, stderr, err := u.git(ctx, args...)
-	if err == nil {
-		if ref, found := u.leftOut(stdout); found {
-			return refused("git did not push " + ref), nil
-		}
-		return relay.Outcome{Result: relay.Accepted}, nil
+	if err != nil {
+		return u.failed(ctx, stdout, stderr, err)
 	}
-	var unrun notStarted
-	if errors.As(err, &unrun) {
-		return relay.Outcome{}, fmt.Errorf("git push did not start: %w", err)
+	if ref, found := u.leftOut(stdout); found {
+		return refused("git did not push " + ref), nil
+	}
+	return relay.Outcome{Result: relay.Accepted}, nil
+}
+
+// failed is the outcome of a git push that ended with err.
+func (u upload) failed(ctx context.Context, stdout, stderr string, err error) (relay.Outcome, error) {
+	if outcome, ended, err := u.cutShort(ctx, stdout, stderr, err); ended {
+		return outcome, err
 	}
 	why := u.detail(stderr, stdout, false)
-	if ctx.Err() != nil {
-		return unfinished(ctx, why), nil
-	}
-	result, settled := classify(stdout, u.pubs)
+	result, settled := u.classify(stdout, stderr)
+	var at map[string]string
 	if !settled {
-		result = u.compare(ctx)
+		result, at = u.compare(ctx)
 		// A listing cut short says nothing about the upstream.
 		if ctx.Err() != nil {
 			return unfinished(ctx, why), nil
@@ -329,60 +302,94 @@ func (u upload) push(ctx context.Context) (relay.Outcome, error) {
 	}
 	// The pusher is shown a refusal, so it holds only what the upstream said.
 	if result == relay.Refused {
-		why = u.detail(stderr, stdout, true)
+		exists := func(ref string) bool { return at[ref] != "" }
+		why = cmp.Or(u.detail(stderr, stdout, true), confusion(u.pubs, exists))
 	}
-	if why == "" {
-		why = err.Error()
-	}
-	return relay.Outcome{Result: result, Detail: why}, nil
+	return relay.Outcome{Result: result, Detail: cmp.Or(why, err.Error())}, nil
 }
 
-// refReport reads a line of git push --porcelain about one of pubs.
-func refReport(line string, pubs []relay.Publication) (flag, summary string, ok bool) {
+// cutShort answers for a git that never ran, or that ctx ended.
+func (u upload) cutShort(ctx context.Context, stdout, stderr string, err error) (outcome relay.Outcome, ended bool, _ error) {
+	var unrun notStarted
+	if errors.As(err, &unrun) {
+		return relay.Outcome{}, true, fmt.Errorf("git did not start: %w", err)
+	}
+	if ctx.Err() != nil {
+		return unfinished(ctx, u.detail(stderr, stdout, false)), true, nil
+	}
+	return relay.Outcome{}, false, nil
+}
+
+// holdOld is Accepted if the upstream has each of pubs at its Old, and Moved if not.
+func (u upload) holdOld(ctx context.Context, pubs []relay.Publication) (relay.Outcome, error) {
+	at, stderr, err := u.list(ctx, pubs)
+	if err != nil {
+		if outcome, ended, err := u.cutShort(ctx, "", stderr, err); ended {
+			return outcome, err
+		}
+		why := cmp.Or(u.detail(stderr, "", false), err.Error())
+		return relay.Outcome{Result: relay.Unreachable, Detail: why}, nil
+	}
+	for _, pub := range pubs {
+		if at[pub.Ref] != pub.Old {
+			return relay.Outcome{Result: relay.Moved, Detail: pub.Ref + " is not at " + pub.Old}, nil
+		}
+	}
+	return relay.Outcome{Result: relay.Accepted}, nil
+}
+
+// refReport reads a line of git push --porcelain about a ref.
+func refReport(line string) (flag, ref, summary string, ok bool) {
 	fields := strings.Split(line, "\t")
 	if len(fields) != 3 {
-		return "", "", false
+		return "", "", "", false
 	}
-	_, ref, _ := strings.Cut(fields[1], ":")
-	if !slices.ContainsFunc(pubs, func(p relay.Publication) bool { return p.Ref == ref }) {
-		return "", "", false
-	}
-	return fields[0], fields[2], true
+	_, ref, _ = strings.Cut(fields[1], ":")
+	return fields[0], ref, fields[2], true
+}
+
+func (u upload) publishes(ref string) bool {
+	return slices.ContainsFunc(u.pubs, func(p relay.Publication) bool { return p.Ref == ref })
 }
 
 // leftOut names a publication that a successful push does not report. Git skips
 // a ref it cannot read and succeeds with the others.
 func (u upload) leftOut(report string) (ref string, found bool) {
-	lines := strings.Split(report, "\n")
+	pushed := map[string]bool{}
+	for _, line := range strings.Split(report, "\n") {
+		if flag, ref, _, ok := refReport(line); ok && flag != "!" {
+			pushed[ref] = true
+		}
+	}
 	for _, pub := range u.pubs {
-		if !slices.ContainsFunc(lines, func(line string) bool {
-			flag, _, ok := refReport(line, []relay.Publication{pub})
-			return ok && flag != "!"
-		}) {
+		if !pushed[pub.Ref] {
 			return pub.Ref, true
 		}
 	}
 	return "", false
 }
 
-// classify reads what a failed push reported for each ref. settled is false when
-// only the upstream's refs can tell what happened.
-func classify(report string, pubs []relay.Publication) (result relay.Result, settled bool) {
-	reported, stale := false, false
+// What git says, in place of a report, when a ref to push and a lookalike are both upstream.
+const ambiguous = "matches more than one"
+
+// classify reads what a failed push reported. settled is false when only the
+// upstream's refs can tell what happened.
+func (u upload) classify(report, stderr string) (result relay.Result, settled bool) {
+	reached, stale := strings.Contains(stderr, ambiguous), false
 	for _, line := range strings.Split(report, "\n") {
-		flag, summary, ok := refReport(line, pubs)
+		flag, ref, summary, ok := refReport(line)
 		if !ok {
 			continue
 		}
-		reported = true
+		reached = true
 		// The upstream may have applied a push whose reply was lost.
 		if strings.HasPrefix(summary, "[remote failure]") {
 			return relay.Unreachable, true
 		}
-		stale = stale || flag == "!" && summary == "[rejected] (stale info)"
+		stale = stale || u.publishes(ref) && flag == "!" && summary == "[rejected] (stale info)"
 	}
 	switch {
-	case !reported:
+	case !reached:
 		return relay.Unreachable, true
 	case stale:
 		return relay.Moved, true
@@ -390,35 +397,44 @@ func classify(report string, pubs []relay.Publication) (result relay.Result, set
 	return 0, false
 }
 
-// compare tells a ref that moved from a refusal by where the upstream's refs are
-// now: a ref that moves after the upstream advertised it is rejected like any
-// other failure.
-func (u upload) compare(ctx context.Context) relay.Result {
+// list is where the upstream has pubs, and other refs whose names end as theirs do.
+func (u upload) list(ctx context.Context, pubs []relay.Publication) (at map[string]string, stderr string, err error) {
 	args := []string{"ls-remote", "--refs", "--", u.url}
-	for _, pub := range u.pubs {
+	for _, pub := range pubs {
 		args = append(args, pub.Ref)
 	}
-	stdout, _, err := u.git(ctx, args...)
+	stdout, stderr, err := u.git(ctx, args...)
 	if err != nil {
-		return relay.Refused
+		return nil, stderr, err
 	}
-	at := map[string]string{}
+	at = map[string]string{}
 	for _, line := range strings.Split(stdout, "\n") {
 		if object, ref, found := strings.Cut(line, "\t"); found {
 			at[ref] = object
 		}
 	}
-	result := relay.Accepted
+	return at, stderr, nil
+}
+
+// compare tells a ref that moved from a refusal by where the upstream's refs are
+// now: a ref that moves after the upstream advertised it is rejected like any
+// other failure.
+func (u upload) compare(ctx context.Context) (result relay.Result, at map[string]string) {
+	at, _, err := u.list(ctx, u.pubs)
+	if err != nil {
+		return relay.Refused, nil
+	}
+	result = relay.Accepted
 	for _, pub := range u.pubs {
-		switch at[pub.Ref] {
-		case pub.New:
-		case pub.Old:
+		switch now := at[pub.Ref]; {
+		case pub.New != "" && now == pub.New:
+		case now == pub.Old:
 			result = relay.Refused
 		default:
-			return relay.Moved
+			return relay.Moved, at
 		}
 	}
-	return result
+	return result, at
 }
 
 // detail is what git said, on one line and without the token. It drops what git
@@ -441,8 +457,8 @@ func (u upload) detail(stderr, stdout string, upstreamOnly bool) string {
 	}
 	keep(stderr, func(line string) bool { return strings.HasPrefix(line, "remote:") })
 	keep(stdout, func(line string) bool {
-		_, _, ok := refReport(line, u.pubs)
-		return ok
+		_, ref, _, ok := refReport(line)
+		return ok && u.publishes(ref)
 	})
 	text := strings.Join(kept, "; ")
 	if u.login.Token != "" {
