@@ -108,11 +108,6 @@ func (p pusher) publish(ctx context.Context, s Session, pubs []relay.Publication
 	u := upload{
 		gitPath: p.gitPath, url: s.URL, env: append(env, p.extraEnv...), login: login, pubs: pubs, views: views,
 	}
-	if gone := deletions(pubs); len(gone) > 0 {
-		if outcome, err := u.holdOld(ctx, gone); err != nil || outcome.Result != relay.Accepted {
-			return outcome, err
-		}
-	}
 	return u.push(ctx)
 }
 
@@ -318,24 +313,6 @@ func (u upload) cutShort(ctx context.Context, stdout, stderr string, err error) 
 		return unfinished(ctx, u.detail(stderr, stdout, false)), true, nil
 	}
 	return relay.Outcome{}, false, nil
-}
-
-// holdOld is Accepted if the upstream has each of pubs at its Old, and Moved if not.
-func (u upload) holdOld(ctx context.Context, pubs []relay.Publication) (relay.Outcome, error) {
-	at, stderr, err := u.list(ctx, pubs)
-	if err != nil {
-		if outcome, ended, err := u.cutShort(ctx, "", stderr, err); ended {
-			return outcome, err
-		}
-		why := cmp.Or(u.detail(stderr, "", false), err.Error())
-		return relay.Outcome{Result: relay.Unreachable, Detail: why}, nil
-	}
-	for _, pub := range pubs {
-		if at[pub.Ref] != pub.Old {
-			return relay.Outcome{Result: relay.Moved, Detail: pub.Ref + " is not at " + pub.Old}, nil
-		}
-	}
-	return relay.Outcome{Result: relay.Accepted}, nil
 }
 
 // refReport reads a line of git push --porcelain about a ref.

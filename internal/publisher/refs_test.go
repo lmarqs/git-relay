@@ -46,8 +46,7 @@ func (f *fixture) annotate(target, kind, message string) string {
 		"tagger Test <test@example.test> 1 +0000\n\n"+message+"\n")
 }
 
-// beforeThePush runs a git command on the upstream once the daemon has listed its
-// refs and is about to push.
+// beforeThePush runs a git command on the upstream as the daemon is about to push.
 func (f *fixture) beforeThePush(args string) {
 	f.t.Helper()
 	shadowGit(f, `case " $* " in *" push "*) env -u GIT_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES `+
@@ -199,7 +198,7 @@ func TestPublishMixesAll(t *testing.T) {
 func TestDeletingAnAbsentRefDeletesNothing(t *testing.T) {
 	moments := map[string]func(f *fixture, old string){
 		"gone before": func(*fixture, string) {},
-		"gone after the listing": func(f *fixture, old string) {
+		"gone as the push starts": func(f *fixture, old string) {
 			f.setRef(branch, old)
 			f.beforeThePush("update-ref -d " + branch)
 		},
