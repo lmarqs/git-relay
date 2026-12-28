@@ -136,9 +136,7 @@ func (r *Repo) LimitFetch(d time.Duration) {
 // the ones pushed here: those below prefix, or none when it is "".
 func (r *Repo) SetBranchPrefix(prefix string) { r.branchPrefix = prefix }
 
-// Snapshot returns what the last fetch saw, without contacting the upstream. A
-// fetch that failed after listing the upstream may already have dropped the refs
-// the upstream no longer lists.
+// Snapshot returns what the last fetch saw, without contacting the upstream.
 func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	url, err := r.upstreamURL(ctx)
 	if err != nil {

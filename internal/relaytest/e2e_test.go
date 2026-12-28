@@ -2022,6 +2022,18 @@ func (s *server) markingGit() (setting, reading string) {
 	return "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH"), reading
 }
 
+// failingFetchGit puts first on PATH a git whose fetch fails.
+func (s *server) failingFetchGit() (setting string) {
+	s.t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	relaytest.WriteScript(s.t, s.path("bin", "git"),
+		"case \" $* \" in *\" fetch \"*) exit 128;; esac\nexec "+quote(git)+` "$@"`)
+	return "PATH=" + s.path("bin") + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
 // pausingGit puts first on PATH a git that pauses before it lists the
 // upstream's refs.
 func (s *server) pausingGit() (setting, began, release string) {
@@ -2286,6 +2298,26 @@ func TestStatus(t *testing.T) {
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
 	if got := s.relay("repo", "status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
+	}
+}
+
+func TestStatusAfterARefreshThatFailed(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
+	refs := "last refresh: never\ndiffers refs/heads/dev\ndiffers refs/heads/main\n"
+	if got := s.relay("repo", "status", "O/R"); got.exit != 0 || got.stdout != refs {
+		t.Fatalf("status = %+v, want exit 0 and %q", got, refs)
+	}
+	relaytest.Git(t, s.upstream, "update-ref", "-d", "refs/heads/dev")
+	s.settings = append(s.settings, s.failingFetchGit())
+
+	// The second call is within the outage the first one found, and reads the copy alone.
+	for range 2 {
+		got := s.relay("repo", "status", "O/R")
+		if got.exit != 0 || got.stdout != refs || !strings.Contains(got.stderr, "cannot reach the upstream") {
+			t.Errorf("status = %+v, want exit 0, %q and a warning", got, refs)
+		}
 	}
 }
 
