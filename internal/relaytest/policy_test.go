@@ -477,20 +477,51 @@ func TestEveryDoltRefIsCarried(t *testing.T) {
 		"push", "origin", ":refs/dolt/other/store")
 }
 
+func TestAPlainCommitIsRefusedOnADoltRef(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	if err := os.MkdirAll(filepath.Join(c.dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.commit(".github/workflows/x.yml", "on: push\n")
+	c.commit("big.bin", strings.Repeat("\x00", 5<<20+1))
+	c.commit("manifest", "store\n")
+
+	for _, reason := range []string{
+		"changes .github/workflows/x.yml, which is protected",
+		"big.bin is not a file that Dolt writes",
+	} {
+		c.refused(reason, "push", "origin", "HEAD:refs/dolt/evil")
+	}
+
+	if got := objectAt(t, s.upstream, "refs/dolt/evil"); got != "" {
+		t.Errorf("the upstream has refs/dolt/evil at %s", got)
+	}
+}
+
+const bigTable = "0123456789abcdefghijklmnopqrstuv"
+
+// commitBigTable commits, without a parent, a store that the example policy takes
+// on a Dolt ref and refuses on a branch.
+func (c *client) commitBigTable() string {
+	c.t.Helper()
+	c.git("checkout", "-q", "--orphan", "store")
+	c.git("rm", "-r", "-q", "-f", ".")
+	c.commit(bigTable, strings.Repeat("\x00", 5<<20+1))
+	return c.commit("manifest", "store\n")
+}
+
 // A Dolt ref is vetted by the Dolt rules alone, so what it holds is new to a branch.
 func TestACommitOfADoltRefIsVettedForABranch(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	plain := s.newRepo("o/plain")
 	c := s.clone("worker-1")
-	if err := os.Mkdir(filepath.Join(c.dir, ".github"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	c.commit(".github/ci.yml", "run\n")
-	head := c.commit("manifest", "store\n")
+	head := c.commitBigTable()
 	c.git("push", "-q", "worker-1@relay:o/plain.git", "HEAD:refs/dolt/x")
 
-	c.refused("push refused: foo: changes .github/ci.yml, which is protected",
+	c.refused("push refused: foo: "+bigTable+" is over 5MiB",
 		"push", "worker-1@relay:o/plain.git", "HEAD:refs/heads/foo")
 
 	if got := objectAt(t, plain, "refs/heads/foo"); got != "" {
@@ -508,18 +539,14 @@ func TestACommitPublishedOutsideABranchIsVettedForOne(t *testing.T) {
 			// The example policy takes no tag to GitHub at all.
 			s.allowTags()
 			c := s.clone("worker-1")
-			if err := os.Mkdir(filepath.Join(c.dir, ".github"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			c.commit(".github/ci.yml", "run\n")
-			head := c.commit("manifest", "store\n")
+			head := c.commitBigTable()
 			c.git("push", "-q", "origin", "HEAD:"+ref)
 			if got := objectAt(t, s.upstream, ref); got != head {
 				t.Fatalf("the upstream has %q, want %q", got, head)
 			}
 			upstream := allRefs(t, s.upstream)
 
-			c.refused("push refused: foo: changes .github/ci.yml, which is protected",
+			c.refused("push refused: foo: "+bigTable+" is over 5MiB",
 				"push", "origin", "HEAD:refs/heads/foo")
 
 			if got := allRefs(t, s.upstream); got != upstream {
