@@ -13,9 +13,12 @@ const (
 
 // ViewOf maps the upstream's refs to the ones clients see.
 func ViewOf(s Snapshot) View {
-	v := View{Refs: map[string]string{}, Head: s.Head}
+	v := View{Refs: map[string]string{}}
 	for name, object := range s.Heads {
 		v.Refs[branchPrefix+name] = object
+		if name == s.Head {
+			v.Head = name
+		}
 	}
 	for name, object := range s.Agents {
 		if _, shadowed := s.Heads[name]; shadowed {
