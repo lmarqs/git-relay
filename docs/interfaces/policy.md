@@ -53,13 +53,17 @@ that fails while it runs.
 | `input.action` | `create`, `update`, `rewrite` or `delete`. A rewrite is an update that drops commits already pushed |
 | `input.on_github` | Whether the repository has a GitHub address |
 | `input.default_branch` | The name of the main branch |
-| `input.commits` | The commits that are new: `id`, `author`, `message` and `parents`, their number |
+| `input.commits` | The commits that are new: `id`, `author` as `Name <email>`, `message` and `parents`, the number of its parents |
 | `input.files` | The files those commits change: `path`, `size` in bytes and `commit` |
 | `input.checks` | What each configured [check](checks.md) found, by its name |
 
 A file that is deleted has size 0. `input.files` also holds what merging the branch into the main branch would change,
 with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
 For a deletion, `commits`, `files` and every check are empty.
+
+Git can join two edits of one file without anybody's help. No commit shows that result as a change, so it is listed for
+its size, with the ID of its content as `path`. A policy that names the only paths a push may change has to let those
+through. A path that is not UTF-8 has U+FFFD in place of each wrong byte.
 
 ## Tests and loading
 

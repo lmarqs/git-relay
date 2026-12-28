@@ -56,6 +56,7 @@ type Commit struct {
 
 // File is a path that a push changes, with its size after the change, 0 when it is
 // gone. Commit is "" for a change that only merging the branch would make.
+// Path is the blob's ID for one that Git made by merging cleanly.
 type File struct {
 	Path, Commit string
 	Size         int64
