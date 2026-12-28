@@ -2,7 +2,8 @@
 
 A Git server that vets pushes from untrusted agents and writes them through to GitHub.
 
-Stack: Go 1.27.5, standard library only. It drives the system `git`, `git-shell` and `gitleaks`.
+Stack: Go 1.27.5 with one dependency, OPA (`github.com/open-policy-agent/opa`), which only `internal/policy` imports. It
+drives the system `git`, `git-shell` and `gitleaks`.
 
 ## Commands
 

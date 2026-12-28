@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Check the cooked files and the Go code: format, vet and tests"
+#MISE description="Check the cooked files and the Go code: format, vet and tests; and test the starter policy"
 set -euo pipefail
 
 cook check
@@ -12,3 +12,4 @@ fi
 go vet ./...
 # -count=1: the import tests read other packages through `go list`, which the test cache does not see.
 go test -count=1 ./...
+go run ./cmd/git-relay test-policy policy

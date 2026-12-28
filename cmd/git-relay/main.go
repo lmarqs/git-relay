@@ -16,7 +16,7 @@ import (
 )
 
 const usage = "usage: git-relay serve|pre-receive|sync [OWNER/REPO]|publisher|" +
-	"status OWNER/REPO|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]..."
+	"status OWNER/REPO|test-policy [DIR]|policy OWNER/REPO [--add REF]... [--remove REF]... [--protect PATH]... [--unprotect PATH]..."
 
 func main() { os.Exit(run(os.Args)) }
 
@@ -28,6 +28,7 @@ func run(args []string) int {
 	if command != "publisher" {
 		signals = append(signals, syscall.SIGPIPE)
 	}
+	load := loadSettings
 	var start func(context.Context, settings) int
 	switch {
 	case command == "serve" && len(operands) == 0:
@@ -40,6 +41,11 @@ func run(args []string) int {
 		start = runPublisher
 	case command == "status" && len(operands) == 1:
 		start = func(ctx context.Context, s settings) int { return status(ctx, s, operands[0]) }
+	case command == "test-policy" && len(operands) == 0:
+		start = func(ctx context.Context, s settings) int { return testPolicy(ctx, s.policy, checkNames(s)) }
+	case command == "test-policy" && len(operands) == 1:
+		load = func(ctx context.Context) (settings, error) { return unlessMissing(loadSettings(ctx)) }
+		start = func(ctx context.Context, s settings) int { return testPolicy(ctx, operands[0], checkNames(s)) }
 	case command == "policy" && len(operands) > 1:
 		edit, ok := policyFlags(operands[1:])
 		if !ok {
@@ -54,7 +60,7 @@ func run(args []string) int {
 	gitrepo.KeepLockFromChildren()
 	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
-	s, err := loadSettings(ctx)
+	s, err := load(ctx)
 	if err != nil {
 		say("git-relay: %v", err)
 		return 1
