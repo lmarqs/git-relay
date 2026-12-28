@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -104,5 +105,23 @@ func TestRequestConfig(t *testing.T) {
 		if got, err := requestConfig("git-receive-pack", hooks, upstream, count); err == nil {
 			t.Errorf("with GIT_CONFIG_COUNT=%q, requestConfig = %v, want an error", count, got)
 		}
+	}
+}
+
+func TestLinkHookKeepsALinkToThisProgram(t *testing.T) {
+	hooks := filepath.Join(t.TempDir(), "relay-hooks")
+	link := func() os.FileInfo {
+		t.Helper()
+		if err := linkHook(hooks); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(filepath.Join(hooks, "pre-receive"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	if first, second := link(), link(); !os.SameFile(first, second) {
+		t.Error("a link to this program was replaced")
 	}
 }

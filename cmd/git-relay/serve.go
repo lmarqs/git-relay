@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -50,7 +51,11 @@ func serve(ctx context.Context, s settings) int {
 		return 1
 	}
 	if strings.HasSuffix(service, "receive-pack") {
-		if err := checkHook(s.hooks); err != nil {
+		if err := linkHook(hooksDir(repo)); err != nil {
+			say("push refused: %s: cannot link the pre-receive hook: %v", found, err)
+			return 1
+		}
+		if err := checkHook(hooksDir(repo)); err != nil {
 			say("push refused: %s: the server's pre-receive hook is not git-relay's: %v", found, err)
 			return 1
 		}
@@ -64,7 +69,7 @@ func serve(ctx context.Context, s settings) int {
 		say("%s: %s: %s", verb, found, refreshFailure(err))
 		return 1
 	}
-	config, err := readRequestConfig(ctx, s, service, repo)
+	config, err := readRequestConfig(ctx, service, repo)
 	if err != nil {
 		say("git-serve: %v", err)
 		return 1
@@ -106,6 +111,39 @@ func handOver(ctx context.Context, held *gitrepo.SettingsLock, replace func() er
 	return 1
 }
 
+// hooksDir is where Git looks for the hooks of a request on repo.
+func hooksDir(repo *gitrepo.Repo) string {
+	return filepath.Join(repo.Path(), "relay-hooks")
+}
+
+// linkHook makes the pre-receive hook in hooks a link to this program. A new link
+// is renamed into place, so that another push never finds the hook missing.
+func linkHook(hooks string) error {
+	path := filepath.Join(hooks, "pre-receive")
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if target, err := os.Readlink(path); err == nil && target == self {
+		return nil
+	}
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		return err
+	}
+	beside := path + "." + strconv.Itoa(os.Getpid())
+	// An earlier process of the same number may have stopped before its rename.
+	if err := os.Remove(beside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Symlink(self, beside); err != nil {
+		return err
+	}
+	if err := os.Rename(beside, path); err != nil {
+		return errors.Join(err, os.Remove(beside))
+	}
+	return nil
+}
+
 // checkHook fails unless the pre-receive hook in hooks is this program, and one
 // this user can run: Git runs no hook where it finds none, and then takes every
 // push.
@@ -134,12 +172,12 @@ func checkHook(hooks string) error {
 }
 
 // readRequestConfig is requestConfig for a request on repo.
-func readRequestConfig(ctx context.Context, s settings, service string, repo *gitrepo.Repo) (map[string]string, error) {
+func readRequestConfig(ctx context.Context, service string, repo *gitrepo.Repo) (map[string]string, error) {
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return requestConfig(service, s.hooks, snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
+	return requestConfig(service, hooksDir(repo), snapshot.Upstream, os.Getenv("GIT_CONFIG_COUNT"))
 }
 
 // requestConfig is the environment that gives Git, after the count settings the

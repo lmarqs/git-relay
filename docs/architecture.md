@@ -94,8 +94,10 @@ A refresh makes the branches, tags and opted-in Dolt refs equal the upstream's, 
 `<branch>` unless the upstream has a branch that `<branch>` would collide with. A repository with an upstream shows
 clients no other ref. No repository answers `git archive`.
 
-`git-serve` gives Git its hook for each request through the environment (`core.hooksPath`), and refuses a push unless
-that hook is this same program. It adds no setting to a repository's `config`.
+For each push, `git-serve` makes `relay-hooks/pre-receive` in the repository a symbolic link to its own program,
+replacing whatever else is there, and refuses the push when it cannot, or when the link does not lead to a program it
+can run. It gives Git that directory for each request through the environment (`core.hooksPath`), and adds no setting
+to the repository's `config`.
 
 ## Every key reads everything and pushes by its actor's rules
 
@@ -168,7 +170,6 @@ own config:
 | Setting | Default | Meaning |
 |---|---|---|
 | `relay.root` | `/srv/git` | Where the repositories are |
-| `relay.hooks` | `/usr/local/lib/git-relay/hooks` | Directory of the `pre-receive` link |
 | `relay.gitleaks` | `/usr/local/bin/gitleaks` | The secret scanner: a path, or a name on `PATH` |
 | `relay.gitShell` | `git-shell` | What `serve` hands a request to: a path, or a name on `PATH` |
 | `relay.fetchTimeout` | `30s` | Limit of a refresh's fetch |
@@ -198,6 +199,7 @@ In each repository:
 | Ref or file | What it is |
 |---|---|
 | `refs/relay/*` | The upstream's refs as last fetched |
+| `relay-hooks/pre-receive` | The link to the hook, made by each push |
 | `publish-policy` | The Dolt patterns and the protected paths |
 | `relay-refreshed`, `relay-outage` | Times of the last refresh and of the last failure to reach the upstream |
 | `git-sync.lock` | The repository lock |
@@ -225,8 +227,7 @@ upstream's change and the server's.
   must be able to read the repositories.
 - `sshd` with `ForceCommand git-serve` for `git`, and `PermitUserEnvironment GIT_ACTOR`. Each key's line reads
   `restrict,environment="GIT_ACTOR=user-NAME" ssh-ed25519 ...`. The forced command is what applies git-relay's rules.
-- Links to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `relay.root`, and `pre-receive`
-  in `relay.hooks`.
+- A link to the binary at `/usr/local/bin/git-relay`: `git-shell-commands/git-serve` in `relay.root`.
 - The unit in [`systemd/`](../systemd/git-relay-publisher.service), with `/etc/git-relay/key.pem`, readable by root
   only, and the App's ID as `publisher.credentials.github.appId` in `/etc/git-relay/config`. Without an App, `key.pem`
   must exist and be empty, and the ID is left out.

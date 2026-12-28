@@ -25,7 +25,6 @@ func TestLoadSettings(t *testing.T) {
 	t.Setenv(configVariable, writeConfig(t, `
 [relay]
 	root = /r/
-	hooks = /h
 	policy = /p
 	gitleaks = scanner
 	gitShell = /bin/shell
@@ -44,7 +43,7 @@ func TestLoadSettings(t *testing.T) {
 	command = /c/gitleaks
 `))
 	want := settings{
-		root: "/r", hooks: "/h", policy: "/p", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
+		root: "/r", policy: "/p", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
 		socket: "/s.sock", state: "/state", appID: "123", protocols: "https:file", pushTimeout: 2 * time.Minute,
 		checks: []checks.Check{
 			{Name: "licenses", Command: "/c/licenses --strict", Timeout: time.Minute},
