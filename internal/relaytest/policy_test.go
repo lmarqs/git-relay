@@ -180,6 +180,26 @@ func TestAllTheReasonsOfAPushAreShown(t *testing.T) {
 	}
 }
 
+// Another push may publish the commit while a check looks at it.
+func TestACheckIsToldTheCommitsThePolicyGets(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	head := c.commit("work", "work\n")
+	told := s.path("told")
+	relaytest.WriteScript(t, s.path("gitleaks"), "set -f\n"+
+		"env -u GIT_QUARANTINE_PATH git update-ref refs/relay/heads/other "+head+" || exit 1\n"+
+		"git rev-list $GIT_RELAY_REVISIONS >"+quote(told)+` || exit 1
+echo '{"findings":[]}'`)
+
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+	got, err := os.ReadFile(told)
+	if err != nil || string(got) != head+"\n" {
+		t.Errorf("the check was told of %q, %v, want %q", got, err, head)
+	}
+}
+
 func TestASecretIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)

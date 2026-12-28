@@ -33,7 +33,7 @@ type Update struct{ Ref, Old, New string } // "" means the ref does not exist
 
 type Publication struct{ Ref, Old, New string } // Ref is the upstream's name
 
-// Range is the commits of New that Except (refs or globs) does not reach.
+// Range is the commits of New that Except (object ids, refs or globs) does not reach.
 type Range struct {
 	New    string
 	Except []string

@@ -307,3 +307,14 @@ func quarantine(t *testing.T, repo string, work *relaytest.Work) {
 	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(work.Dir, ".git", "objects"))
 	t.Setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(repo, "objects"))
 }
+
+// A range that does not fit must refuse the push, never reach the check cut short.
+func TestRunFailsWhenTheRevisionsDoNotFitTheEnvironment(t *testing.T) {
+	revisions := "GIT_RELAY_REVISIONS=" + strings.Repeat("0123456789012345678901234567890123456789 ", 1<<16)
+
+	found, err := Run(t.Context(), check(`echo '{"findings":[]}'`), t.TempDir(), []string{revisions})
+
+	if err == nil {
+		t.Errorf("Run = %+v, want an error", found)
+	}
+}

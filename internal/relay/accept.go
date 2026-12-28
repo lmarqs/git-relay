@@ -25,6 +25,9 @@ type Commits interface {
 	// IsAncestor reports whether commit new reaches commit old, so that moving a
 	// ref from old to new is a fast-forward.
 	IsAncestor(ctx context.Context, old, new string) (bool, error)
+	// Resolve returns the commits of r as a range that excludes object ids alone,
+	// so that a ref that moves later does not change what it selects.
+	Resolve(ctx context.Context, r Range) (Range, error)
 	// List returns the commits of r.
 	List(ctx context.Context, r Range) ([]Commit, error)
 	// Files returns the paths that the commits of r change. A merge counts only
@@ -229,10 +232,15 @@ func (p push) facts(ctx context.Context, n namespace, u Update) (map[string]any,
 			checks[name] = []Finding{}
 		}
 	} else {
-		if commits, files, err = p.content(ctx, n, u); err != nil {
+		// Once: another push may publish these commits while this one is judged.
+		toVet, err := p.deps.Commits.Resolve(ctx, ToVet(p.snapshot, u))
+		if err != nil {
 			return nil, uncheckable(err)
 		}
-		r.Revisions = strings.Join(ToVet(p.snapshot, u).Revisions(), " ")
+		if commits, files, err = p.content(ctx, n, u, toVet); err != nil {
+			return nil, uncheckable(err)
+		}
+		r.Revisions = strings.Join(toVet.Revisions(), " ")
 		ran, err := p.deps.RunChecks(ctx, r)
 		if err != nil {
 			return nil, err
@@ -249,11 +257,10 @@ func (p push) facts(ctx context.Context, n namespace, u Update) (map[string]any,
 	}, nil
 }
 
-// content returns the new commits of u and the files they change, with what
+// content returns the commits of toVet and the files they change, with what
 // merging a branch would change on top: a merge can carry an edit of a file to
 // where the default branch has moved it.
-func (p push) content(ctx context.Context, n namespace, u Update) ([]Commit, []File, error) {
-	toVet := ToVet(p.snapshot, u)
+func (p push) content(ctx context.Context, n namespace, u Update, toVet Range) ([]Commit, []File, error) {
 	commits, err := p.deps.Commits.List(ctx, toVet)
 	if err != nil {
 		return nil, nil, err

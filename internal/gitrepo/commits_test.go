@@ -766,3 +766,112 @@ func TestUpstreamBasesLeavesOutWhatTheDefaultBranchHas(t *testing.T) {
 		}
 	}
 }
+
+func (v vetting) resolve(t *testing.T, r relay.Range) relay.Range {
+	t.Helper()
+	resolved, err := v.repo.Commits().Resolve(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func (v vetting) listed(t *testing.T, r relay.Range) []string {
+	t.Helper()
+	list, err := v.repo.Commits().List(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, commit := range list {
+		ids = append(ids, commit.ID)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// checkResolved expects r to select want through object ids alone, also once
+// what it selects is on a branch.
+func (v vetting) checkResolved(t *testing.T, r relay.Range, except []string, want ...string) {
+	t.Helper()
+	got := v.resolve(t, r)
+	slices.Sort(got.Except)
+	slices.Sort(except)
+	slices.Sort(want)
+	if got.New != r.New || !slices.Equal(got.Except, except) {
+		t.Errorf("Resolve = %+v, want %q without %q", got, r.New, except)
+	}
+	v.ref(t, "refs/relay/heads/published-meanwhile", r.New)
+	if listed := v.listed(t, got); !slices.Equal(listed, want) {
+		t.Errorf("List = %q, want %q", listed, want)
+	}
+	relaytest.Git(t, v.repo.Path(), "update-ref", "-d", "refs/relay/heads/published-meanwhile")
+}
+
+func TestResolve(t *testing.T) {
+	t.Parallel()
+	t.Run("new commits", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		first := v.commit(t, map[string]string{"f": "1"})
+		second := v.commit(t, map[string]string{"f": "2"})
+		v.checkResolved(t, toVet(mirrored, workerBranch, second), []string{v.base}, first, second)
+	})
+	t.Run("nothing new", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.checkResolved(t, toVet(mirrored, workerBranch, v.base), []string{v.base})
+	})
+	t.Run("everything new", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.orphan(t, "other")
+		root := v.commit(t, map[string]string{"g": "1"})
+		v.checkResolved(t, toVet(mirrored, workerBranch, root), nil, root)
+	})
+	t.Run("a merge with several boundaries", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		var published []string
+		for _, name := range []string{"a", "b"} {
+			v.checkout(t, v.base)
+			commit := v.commit(t, map[string]string{name: "1"})
+			v.ref(t, "refs/relay/heads/"+name, commit)
+			published = append(published, commit)
+		}
+		v.work.Git(t, "merge", "--quiet", "--no-ff", "-m", "merge", published[0])
+		merge := v.work.Git(t, "rev-parse", "HEAD")
+		v.publish(t, merge)
+		v.checkResolved(t, toVet(mirrored, workerBranch, merge), published, merge)
+	})
+	t.Run("an annotated tag", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		commit := v.commit(t, map[string]string{"f": "1"})
+		for name, c := range map[string]struct {
+			of     string
+			except func(tag string) []string
+			want   []string
+		}{
+			"v1": {commit, func(string) []string { return []string{v.base} }, []string{commit}},
+			"v0": {v.base, func(tag string) []string { return []string{tag} }, nil},
+		} {
+			v.work.Git(t, "tag", "-a", "-m", "release", name, c.of)
+			tag := v.work.Git(t, "rev-parse", "refs/tags/"+name)
+			v.publish(t, tag)
+			v.checkResolved(t, toVet(mirrored, "refs/tags/"+name, tag), c.except(tag), c.want...)
+		}
+	})
+	t.Run("a Dolt update", func(t *testing.T) {
+		t.Parallel()
+		v := newVetting(t)
+		v.orphan(t, "store")
+		old := v.commit(t, map[string]string{"manifest": "1"})
+		grown := v.commit(t, map[string]string{"manifest": "2"})
+		v.ref(t, "refs/relay/dolt/data", old)
+		s := relay.Snapshot{Upstream: mirrored.Upstream, Dolt: map[string]string{"data": old}}
+		v.checkResolved(t, toVet(s, doltData, grown), []string{old}, grown)
+		local := relay.ToVet(relay.Snapshot{}, relay.Update{Ref: doltData, Old: old, New: grown})
+		v.checkResolved(t, local, []string{old}, grown)
+	})
+}

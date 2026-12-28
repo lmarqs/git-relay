@@ -42,6 +42,39 @@ func (c commits) IsAncestor(ctx context.Context, old, new string) (bool, error) 
 	return err == nil, err
 }
 
+// Resolve excludes the boundary of r: the commits it leaves out that are parents
+// of one it selects.
+func (c commits) Resolve(ctx context.Context, r relay.Range) (relay.Range, error) {
+	boundary, selected, err := c.boundary(ctx, "", r.Revisions()...)
+	if err != nil {
+		return relay.Range{}, err
+	}
+	// Git prints no boundary both when it selects nothing and when it leaves out
+	// nothing.
+	if !selected {
+		boundary = []string{r.New}
+	}
+	return relay.Range{New: r.New, Except: boundary}, nil
+}
+
+// boundary walks revisions, given as arguments or on stdin, and returns the
+// commits left out that are parents of those selected, and whether any is.
+func (c commits) boundary(ctx context.Context, stdin string, revisions ...string) ([]string, bool, error) {
+	list := c.repo.command(ctx, append([]string{"rev-list", "--boundary"}, revisions...)...)
+	list.cmd.Stdin = strings.NewReader(stdin)
+	out, err := list.run()
+	if err != nil {
+		return nil, false, err
+	}
+	var boundary []string
+	for _, line := range strings.Fields(out) {
+		if id, left := strings.CutPrefix(line, "-"); left {
+			boundary = append(boundary, id)
+		}
+	}
+	return boundary, out != "", nil
+}
+
 // mergeChanges returns what m changes in m.Into, except what comes from the
 // upstream's own commits.
 func (c commits) mergeChanges(ctx context.Context, m relay.Merge) ([]change, error) {
@@ -204,19 +237,15 @@ func (c commits) changed(ctx context.Context, from, to string) ([]change, error)
 // upstreamBases returns the upstream's commits that m.New builds on, without those
 // that m.Into has already.
 func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, error) {
-	list := c.repo.command(ctx, "rev-list", "--boundary", "--stdin")
-	list.cmd.Stdin = strings.NewReader(m.New + "\n^" + strings.Join(m.Upstream, "\n^") + "\n")
-	out, err := list.run()
+	bases, selected, err := c.boundary(ctx, m.New+"\n^"+strings.Join(m.Upstream, "\n^")+"\n", "--stdin")
 	if err != nil {
 		return nil, err
 	}
-	bases := []string{m.New}
-	if out != "" {
-		bases = slices.DeleteFunc(strings.Fields(out), func(line string) bool { return line[0] != '-' })
+	if !selected {
+		bases = []string{m.New}
 	}
 	var missing []string
 	for _, base := range bases {
-		base = strings.TrimPrefix(base, "-")
 		has, err := c.IsAncestor(ctx, base, m.Into)
 		if err != nil {
 			return nil, err

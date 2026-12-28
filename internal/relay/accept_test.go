@@ -40,6 +40,7 @@ type fakePush struct {
 	outcome    Outcome
 	publishErr error
 	installed  map[string]string
+	resolved   *Range // what Resolve returns; the range it is given when nil
 
 	calls     []call
 	asked     []question
@@ -82,6 +83,13 @@ func (f *fakePush) Kind(_ context.Context, object string) (Kind, error) {
 
 func (f *fakePush) IsAncestor(_ context.Context, old, new string) (bool, error) {
 	return f.ancestor, f.record("IsAncestor", old, new)
+}
+
+func (f *fakePush) Resolve(_ context.Context, r Range) (Range, error) {
+	if f.resolved != nil {
+		return *f.resolved, f.record("Resolve", r)
+	}
+	return r, f.record("Resolve", r)
 }
 
 func (f *fakePush) List(_ context.Context, r Range) ([]Commit, error) {
@@ -311,20 +319,23 @@ func TestAcceptADeletion(t *testing.T) {
 }
 
 func TestAcceptSteps(t *testing.T) {
-	f := passingPush()
 	s := pushSnapshot()
-	checkRefusal(t, f.accept(t, s, branchUpdate), "")
 	toVet := ToVet(s, branchUpdate)
+	resolved := Range{New: "new", Except: []string{"base"}}
+	f := passingPush()
+	f.resolved = &resolved
+	checkRefusal(t, f.accept(t, s, branchUpdate), "")
 	merge, _ := MergeOf(s, branchUpdate)
 	want := []call{
 		{"Kind", []any{"new"}},
 		{"IsAncestor", []any{"old", "new"}},
-		{"List", []any{toVet}},
-		{"Files", []any{toVet}},
+		{"Resolve", []any{toVet}},
+		{"List", []any{resolved}},
+		{"Files", []any{resolved}},
 		{"MergeFiles", []any{merge}},
 		{"RunChecks", []any{Request{
 			Repo: "o/r", Actor: "worker-1", Kind: "branch", Name: "x", Target: "agents/x", Action: "update",
-			Revisions: "new --not --glob=refs/relay/heads/*",
+			Revisions: "new --not base",
 		}}},
 		{"Ask", []any{"branches"}},
 	}
@@ -456,7 +467,7 @@ func TestAcceptDependencyErrorRefuses(t *testing.T) {
 	const uncheckable = "cannot check the commits: git broke"
 	for method, want := range map[string]string{
 		"Kind": uncheckable, "IsAncestor": uncheckable, "List": uncheckable, "Files": uncheckable,
-		"MergeFiles": uncheckable, "RunChecks": "git broke", "Ask": "git broke",
+		"Resolve": uncheckable, "MergeFiles": uncheckable, "RunChecks": "git broke", "Ask": "git broke",
 	} {
 		t.Run(method, func(t *testing.T) {
 			f := passingPush()

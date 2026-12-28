@@ -46,6 +46,8 @@ func (oneCommit) Kind(context.Context, string) (relay.Kind, error) { return rela
 
 func (oneCommit) IsAncestor(context.Context, string, string) (bool, error) { return true, nil }
 
+func (oneCommit) Resolve(_ context.Context, r relay.Range) (relay.Range, error) { return r, nil }
+
 func (oneCommit) List(context.Context, relay.Range) ([]relay.Commit, error) {
 	return []relay.Commit{{}}, nil
 }

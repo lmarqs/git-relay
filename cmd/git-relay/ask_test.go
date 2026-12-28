@@ -185,11 +185,11 @@ func TestCheckNames(t *testing.T) {
 func TestCheckEnvironment(t *testing.T) {
 	got := checkEnvironment(relay.Request{
 		Repo: "o/r", Actor: "worker-1", Kind: "branch", Name: "x", Target: "agents/x", Action: "create",
-		Revisions: "c --not --glob=refs/heads/*",
+		Revisions: "c --not b",
 	})
 	want := []string{
 		"GIT_RELAY_REPO=o/r", "GIT_RELAY_ACTOR=worker-1", "GIT_RELAY_KIND=branch", "GIT_RELAY_NAME=x",
-		"GIT_RELAY_TARGET=agents/x", "GIT_RELAY_ACTION=create", "GIT_RELAY_REVISIONS=c --not --glob=refs/heads/*",
+		"GIT_RELAY_TARGET=agents/x", "GIT_RELAY_ACTION=create", "GIT_RELAY_REVISIONS=c --not b",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("checkEnvironment = %q, want %q", got, want)

@@ -90,7 +90,6 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 			clean := v.commit(t, map[string]string{"f": "1"})
 			large := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
 
-			branches := "--not --glob=refs/relay/heads/*"
 			type vetted struct {
 				target, revisions string
 				files             []string
@@ -100,13 +99,13 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 				want   vetted
 			}{
 				{relay.Update{Ref: "refs/heads/" + name, New: clean},
-					vetted{"agents/" + name, clean + " " + branches, []string{"f"}}},
+					vetted{"agents/" + name, clean + " --not " + held, []string{"f"}}},
 				{relay.Update{Ref: "refs/heads/" + name, New: large},
-					vetted{"agents/" + name, large + " " + branches, []string{"big.bin", "f"}}},
+					vetted{"agents/" + name, large + " --not " + held, []string{"big.bin", "f"}}},
 				{relay.Update{Ref: "refs/heads/up-" + name, New: clean},
-					vetted{"up-" + name, clean + " " + branches, []string{"f"}}},
+					vetted{"up-" + name, clean + " --not " + held, []string{"f"}}},
 				{relay.Update{Ref: "refs/dolt/" + name, Old: store, New: grown},
-					vetted{name, grown + " " + branches + " refs/relay/dolt/" + name, []string{"manifest"}}},
+					vetted{name, grown + " --not " + store, []string{"manifest"}}},
 			} {
 				var got vetted
 				s, err := v.repo.Snapshot(context.Background())
