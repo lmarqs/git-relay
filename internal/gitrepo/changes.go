@@ -10,12 +10,31 @@ import (
 
 // change is a path that differs between two trees.
 type change struct {
-	commit string // "" for trees that are not those of a commit and its parent
-	path   string
-	blob   string // what is there after the change, "" for no file
-	// Of a conflict: the "<mode> <object>" of the side merged in, "" when it has
-	// no such path. Otherwise blob is that side's.
-	mergedIn string
+	commit        string // "" for trees that are not those of a commit and its parent
+	merge         bool   // whether commit has more than one parent
+	path          string
+	before, after side
+	conflict      bool
+}
+
+// side is what one tree has at a path; the zero side is no file.
+type side struct{ mode, object string }
+
+const submoduleMode = "160000"
+
+func sideOf(mode, object string) side {
+	if mode == "000000" {
+		return side{}
+	}
+	return side{mode, object}
+}
+
+// blob is "" for no file and for a submodule, whose object is a commit.
+func (s side) blob() string {
+	if s.mode == submoduleMode {
+		return ""
+	}
+	return s.object
 }
 
 // unlikeCleanMerge has logChanges show a merge only where it differs from a clean
@@ -33,7 +52,7 @@ func (c commits) logChanges(ctx context.Context, r relay.Range, options ...strin
 		// or a new file of an old path into a directory the upstream moved it to,
 		// so a worker could change paths with no commit or resolution that names it.
 		"-c", "merge.renames=false",
-		"log", "-z", "--format=%H", "--raw", "--no-abbrev", "--no-renames",
+		"log", "-z", "--format=%H %P", "--raw", "--no-abbrev", "--no-renames",
 		// The server's own config could otherwise hide a changed submodule.
 		"--ignore-submodules=none",
 	}
@@ -45,16 +64,18 @@ func (c commits) logChanges(ctx context.Context, r relay.Range, options ...strin
 }
 
 // parseChanges reads what Git prints with --raw -z: each change is
-// ":<mode> <mode> <object> <object> <status>", then its path. The id of a commit
-// stands before its changes.
+// ":<mode> <mode> <object> <object> <status>", then its path. The ids of a commit
+// and its parents stand before its changes.
 func parseChanges(out string) ([]change, error) {
 	var changes []change
-	commit := ""
+	commit, merge := "", false
 	fields := strings.Split(out, "\x00")
 	for i := 0; i < len(fields); i++ {
 		field := strings.TrimPrefix(fields[i], "\n")
 		if !strings.HasPrefix(field, ":") {
-			commit = field
+			if ids := strings.Fields(field); len(ids) > 0 {
+				commit, merge = ids[0], len(ids) > 2
+			}
 			continue
 		}
 		sides := strings.Fields(field)
@@ -62,17 +83,12 @@ func parseChanges(out string) ([]change, error) {
 		if len(sides) != 5 || i == len(fields) {
 			return nil, fmt.Errorf("git printed a change that cannot be read: %q", field)
 		}
-		changes = append(changes, change{commit: commit, path: fields[i], blob: blobOf(sides[1], sides[3])})
+		changes = append(changes, change{
+			commit: commit, merge: merge, path: fields[i],
+			before: sideOf(strings.TrimPrefix(sides[0], ":"), sides[2]), after: sideOf(sides[1], sides[3]),
+		})
 	}
 	return changes, nil
-}
-
-// blobOf returns object, or "" when mode is that of a missing file or a submodule.
-func blobOf(mode, object string) string {
-	if mode == "000000" || mode == "160000" {
-		return ""
-	}
-	return object
 }
 
 // objects lists the objects that r reaches, one per line.

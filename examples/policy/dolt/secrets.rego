@@ -7,6 +7,6 @@ package relay.dolt
 # import data.relay.lib
 #
 # deny contains found.message if {
-# 	not lib.unrestricted(input.actor, input.on_github)
-# 	some found in input.checks.gitleaks
+# 	not lib.unrestricted(input.actor.name, input.remote.host)
+# 	some found in input.checks.gitleaks.findings
 # }

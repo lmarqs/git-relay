@@ -59,24 +59,13 @@ type Merge struct {
 	Upstream  []string
 }
 
-// Commit is one commit of a push. Parents counts them.
-type Commit struct {
-	ID      string `json:"id"`
-	Author  string `json:"author"`
-	Message string `json:"message"`
-	Parents int    `json:"parents"`
+// Preview is what came of a Merge: its status, and the files it changes.
+type Preview struct {
+	Status string
+	Files  []File
 }
 
-// File is a path that a push changes, with its size after the change, 0 when it is
-// gone. Commit is "" for a change that only merging the branch would make.
-// Path is the blob's ID for one that Git made by merging cleanly.
-type File struct {
-	Path   string `json:"path"`
-	Commit string `json:"commit"`
-	Size   int64  `json:"size"`
-}
-
-// Finding is one result of a check.
+// Finding is one result of a check, as the check prints it.
 type Finding struct {
 	ID      string `json:"id"`
 	Rule    string `json:"rule"`
@@ -87,7 +76,7 @@ type Finding struct {
 
 // Ask returns the reasons the policy's folder has to refuse input; none lets it
 // go on.
-type Ask func(ctx context.Context, folder string, input map[string]any) ([]string, error)
+type Ask func(ctx context.Context, folder string, input any) ([]string, error)
 
 // RunChecks returns what each configured check found, by its name.
 type RunChecks func(ctx context.Context, r Request) (map[string][]Finding, error)

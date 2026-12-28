@@ -156,7 +156,7 @@ func TestListShowsAnOctopus(t *testing.T) {
 	}
 	hasOctopus := func(commit string) bool {
 		return slices.ContainsFunc(v.list(t, toVet(mirrored, workerBranch, commit)), func(c relay.Commit) bool {
-			return c.Parents > 2
+			return len(c.Parents) > 2
 		})
 	}
 
@@ -734,8 +734,9 @@ func TestMergeFiles(t *testing.T) {
 				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
 			}
 
-			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
+			preview, err := commits{v.repo}.MergeFiles(context.Background(), merge)
 
+			files := preview.Files
 			if got := firstChanged(files, ".github"); err != nil || (got == ".github") != c.want {
 				t.Errorf("MergeFiles = %+v, %v; want a change: %v", files, err, c.want)
 			}
@@ -749,9 +750,9 @@ func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
 	t.Parallel()
 	const main, develop, release = "refs/relay/heads/main", "refs/relay/heads/develop", "refs/relay/heads/release"
 	const job = "a\nb\nc\nd\ne\nf\n"
-	// conflicting has main and develop change readme, each its own way, and
+	// conflicted has main and develop change readme, each its own way, and
 	// leaves develop checked out.
-	conflicting := func(t *testing.T, v vetting) {
+	conflicted := func(t *testing.T, v vetting) {
 		t.Helper()
 		v.ref(t, main, v.commit(t, map[string]string{"readme": "main's"}))
 		v.checkout(t, v.base)
@@ -781,36 +782,41 @@ func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
 		v.work.Git(t, "merge", "--quiet", "--no-ff", "-X", "ours", "-m", "merge", theirs)
 		return v.head(t)
 	}
+	type conflicting struct {
+		path          string
+		conflict      bool
+		before, after int64
+	}
 	cases := map[string]struct {
 		tip  func(*testing.T, vetting) string
-		want []relay.File
+		want []conflicting
 	}{
 		"an edit of another file": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			return v.commit(t, map[string]string{"f": "1"})
-		}, []relay.File{{Path: "f", Size: 1}}},
+		}, []conflicting{{"f", false, 0, 1}}},
 		"an edit of the file": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			return v.commit(t, map[string]string{"readme": "the topic's own"})
-		}, []relay.File{{Path: "readme", Size: 15}}},
-		// Git keeps main's file, so its size is the one listed.
+		}, []conflicting{{"readme", true, 6, 15}}},
+		// Git keeps main's file, so its size is listed, as the one before.
 		"a deletion of the file": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			v.work.Git(t, "rm", "--quiet", "readme")
 			return v.commit(t, nil)
-		}, []relay.File{{Path: "readme", Size: 6}}},
+		}, []conflicting{{"readme", true, 6, 0}}},
 		"a change of its mode alone": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			v.work.Git(t, "update-index", "--chmod=+x", "readme")
 			v.work.Git(t, "commit", "--quiet", "-m", "mode")
 			return v.head(t)
-		}, []relay.File{{Path: "readme", Size: 9}}},
+		}, []conflicting{{"readme", true, 6, 9}}},
 		"an edit of a file that main moved": {func(t *testing.T, v vetting) string {
 			movedApart(t, v)
 			return v.commit(t, map[string]string{"tools/x": "the topic's\n" + job})
-		}, []relay.File{{Path: ".github/x", Size: 24}}},
+		}, []conflicting{{".github/x", true, 19, 24}}},
 		"a merge of two upstream branches that conflict": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			return picked(t, v, "readme", "release's")
 		}, nil},
 		"a merge of two upstream branches that conflict in a file main moved": {func(t *testing.T, v vetting) string {
@@ -818,10 +824,10 @@ func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
 			return picked(t, v, "tools/x", "release's\n"+job)
 		}, nil},
 		"an edit on top of such a merge": {func(t *testing.T, v vetting) string {
-			conflicting(t, v)
+			conflicted(t, v)
 			picked(t, v, "readme", "release's")
 			return v.commit(t, map[string]string{"readme": "the topic's own"})
-		}, []relay.File{{Path: "readme", Size: 15}}},
+		}, []conflicting{{"readme", true, 6, 15}}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -838,10 +844,15 @@ func TestMergeFilesOfAConflictTheBranchInherits(t *testing.T) {
 				t.Fatalf("no merge into %q of %v", s.Head, s.Heads)
 			}
 
-			files, err := commits{v.repo}.MergeFiles(context.Background(), merge)
+			preview, err := commits{v.repo}.MergeFiles(context.Background(), merge)
 
-			if err != nil || !slices.Equal(files, c.want) {
-				t.Errorf("MergeFiles = %+v, %v; want %+v", files, err, c.want)
+			var got []conflicting
+			for _, file := range preview.Files {
+				got = append(got, conflicting{file.Path, file.Conflict, file.Before.Size, file.After.Size})
+			}
+			// Also where the branch only inherits the conflict: the merge has it.
+			if err != nil || preview.Status != relay.MergeConflict || !slices.Equal(got, c.want) {
+				t.Errorf("MergeFiles = %+v, %v; want a conflict and %+v", preview, err, c.want)
 			}
 		})
 	}

@@ -40,8 +40,8 @@ func benchmarkFacts(b *testing.B, numCommits, filesPerCommit int) {
 			return len(files) - numCommits*filesPerCommit, err
 		}},
 		{"MergeFiles", func() (int, error) {
-			files, err := facts.MergeFiles(ctx, m)
-			return len(files) - numCommits*filesPerCommit, err
+			preview, err := facts.MergeFiles(ctx, m)
+			return len(preview.Files) - numCommits*filesPerCommit, err
 		}},
 	} {
 		b.Run(fact.name, func(b *testing.B) {

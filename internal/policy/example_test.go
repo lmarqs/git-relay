@@ -37,9 +37,10 @@ func TestTheExamplePolicyRefusesSecretsOnceUncommented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := []relay.Finding{{Rule: "key", Message: "a key in a.go"}}
 	for _, folder := range []string{"branches", "dolt"} {
-		checkAnswer(t, p, folder, map[string]any{"checks": map[string]any{"gitleaks": found}}, "a key in a.go")
+		checkAnswer(t, p, folder, request("worker-1", nil, func(input *relay.RefInput) {
+			input.Checks["gitleaks"] = finding("a key in a.go")
+		}), "a key in a.go")
 	}
 }
 

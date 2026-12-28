@@ -5,5 +5,5 @@ package relay.repos
 known := {"worker-", "user-"}
 
 deny contains "unknown key: its name starts with neither worker- nor user-" if {
-	not strings.any_prefix_match(input.actor, known)
+	not strings.any_prefix_match(input.actor.name, known)
 }

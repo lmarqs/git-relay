@@ -7,13 +7,13 @@ import data.relay.lib
 prefix := "agents/"
 
 deny contains sprintf("a push may only write to %s on GitHub", [prefix]) if {
-	input.on_github
-	not startswith(input.target, prefix)
+	input.remote.host != ""
+	not startswith(input.target.name, prefix)
 }
 
 # Without a GitHub address, only your own keys push to the default branch.
 deny contains "this is the default branch; push a new branch" if {
-	not input.on_github
-	not lib.unrestricted(input.actor, input.on_github)
-	input.name == input.default_branch
+	input.remote.host == ""
+	not lib.unrestricted(input.actor.name, input.remote.host)
+	input.target.name == input.default_branch.name
 }

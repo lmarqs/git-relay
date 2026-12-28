@@ -4,7 +4,8 @@ info:
   version: 1.0.0
   description: |
     What the owner's Rego policy reads as `input`. It is not an HTTP API, so there are no paths: `RepoInput` goes to
-    `repos/`, and `RefInput` to `branches/`, `tags/` and `dolt/`.
+    `repos/`, and `RefInput` to `branches/`, `tags/` and `dolt/`. git-relay loads the policy against this file, and
+    checks every input with it before it asks.
 
     - Every field is always present. An empty string or list means none; nothing is null.
     - `type` is what a thing is, `action` what happens to it, `id` a machine's name for it and `name` a person's.
@@ -92,14 +93,15 @@ components:
         annotations:
           description: |
             The tag objects between the ref and its commit, the outermost first. Empty for a branch, a Dolt ref, a
-            lightweight tag and a deletion.
+            lightweight tag and a deletion. A push of a tag with more than 100 is refused.
           type: array
           items: { $ref: "#/components/schemas/Annotation" }
         commits:
           description: |
             The commits that `after` holds and `before` does not, and any other `new` one. For a created branch or tag,
             `default_branch` takes the place of `before`; a created Dolt ref lists all its commits. Empty for a
-            deletion, and when a ref goes back to an older commit: a rule on what `target` may point to reads `after`.
+            deletion, and when a ref goes back to an older commit that is not `new`: a rule on what `target` may point
+            to reads `after`.
           type: array
           items: { $ref: "#/components/schemas/Commit" }
         files:
@@ -114,8 +116,8 @@ components:
         checks:
           description: |
             What each configured check found in the `new` commits, by the check's name. Every configured check is here,
-            with no findings for a deletion. A policy is loaded against the configured names, so one that reads any
-            other does not load.
+            with no findings for a deletion. Without a configured check it is `{}`. A policy is loaded against the
+            configured names, so one that reads any other does not load.
           type: object
           propertyNames: { pattern: "^[a-z][a-z0-9_]*$" }
           additionalProperties: { $ref: "#/components/schemas/Check" }
@@ -149,13 +151,15 @@ components:
           examples: [acme]
 
     Remote:
-      description: A repository on another host. Each text is empty when the repository has none.
+      description: |
+        A repository on another host. Each text is empty when the repository has none, and only then: an address that
+        does not say its host, owner and name refuses the request.
       type: object
       additionalProperties: false
       required: [host, repo]
       properties:
         host:
-          description: In lower case, without a port.
+          description: In lower case, without a port. `localhost` for a `file://` address.
           type: string
           examples: [github.com]
         repo:
@@ -207,7 +211,7 @@ components:
           description: The object the ref holds, which for an annotated tag is the tag object.
           $ref: "#/components/schemas/OptionalId"
         commit:
-          description: The commit it leads to.
+          description: The commit it leads to. Its id is empty for a tag that leads to something else.
           $ref: "#/components/schemas/OptionalCommitRef"
 
     Annotation:
@@ -282,7 +286,10 @@ components:
           type: string
           enum: [commit, merge_preview, clean_merge]
         action:
-          description: A rename is a delete and a create. Empty when `source` is `clean_merge`.
+          description: |
+            From whether there is a file `before` and `after`. A rename is a delete and a create. Empty when neither has
+            one: when `source` is `clean_merge`, for a merge that leaves out a file which only its other parent has, and
+            for the old path in a conflict where both sides renamed the file.
           type: string
           enum: [create, update, delete, ""]
         conflict:
@@ -290,10 +297,14 @@ components:
           type: boolean
         before:
           description: |
-            The file in the commit's parent or, for `merge_preview`, in `default_branch`.
+            The file in the commit's first parent, also for a merge, or for `merge_preview` in `default_branch`. A merge
+            can have a file as its first parent has it, and is then listed with the same state on both sides.
           $ref: "#/components/schemas/FileState"
         after:
-          description: The file after the change. In a conflict, the pushed branch's version.
+          description: |
+            The file after the change. In a conflict, the pushed branch's version, and none when the branch deleted the
+            file. Where the merge writes a file under a name that the branch does not have, as when `default_branch`
+            renamed it, that merged file.
           $ref: "#/components/schemas/FileState"
         commit:
           description: The commit that changes the file. Its id is empty when `source` is `merge_preview`.

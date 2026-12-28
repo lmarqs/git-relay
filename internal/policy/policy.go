@@ -25,7 +25,7 @@ type Policy struct {
 }
 
 type question struct {
-	facts schema
+	shape *shape
 	deny  rego.PreparedEvalQuery
 }
 
@@ -47,18 +47,21 @@ func Load(dir string, checks []string) (*Policy, error) {
 		if err := checkDeny(folder, rules); err != nil {
 			return nil, err
 		}
-		facts := factsOf(folder, checks)
-		deny, err := prepare(folder, facts, join(rules, folders[libFolder]))
+		facts, err := factsOf(folder, checks)
 		if err != nil {
 			return nil, err
 		}
-		p.folders[folder] = question{facts: facts, deny: deny}
+		deny, err := prepare(folder, facts.loading, join(rules, folders[libFolder]))
+		if err != nil {
+			return nil, err
+		}
+		p.folders[folder] = question{shape: facts.shape, deny: deny}
 	}
 	return p, nil
 }
 
-func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery, error) {
-	compiler := newCompiler(facts)
+func prepare(folder string, loading schema, files modules) (rego.PreparedEvalQuery, error) {
+	compiler := newCompiler(loading)
 	if compiler.Compile(files); compiler.Failed() {
 		return rego.PreparedEvalQuery{}, compiler.Errors
 	}
@@ -69,10 +72,10 @@ func prepare(folder string, facts schema, files modules) (rego.PreparedEvalQuery
 	).PrepareForEval(context.Background())
 }
 
-func newCompiler(facts schema) *ast.Compiler {
+func newCompiler(loading schema) *ast.Compiler {
 	return ast.NewCompiler().
 		WithCapabilities(capabilities()).
-		WithSchemas(schemas(facts)).
+		WithSchemas(schemas(loading)).
 		WithUseTypeCheckAnnotations(true).
 		WithStrict(true)
 }
@@ -100,9 +103,9 @@ func (p *Policy) Decides(folder string) bool {
 	return exists
 }
 
-// Ask returns the sorted reasons to refuse; none lets the request go on. input must
-// hold every fact of the folder, and what each configured check found.
-func (p *Policy) Ask(ctx context.Context, folder string, input map[string]any) ([]string, error) {
+// Ask returns the sorted reasons to refuse; none lets the request go on. input is
+// anything whose JSON fits what openapi.yaml defines for the folder.
+func (p *Policy) Ask(ctx context.Context, folder string, input any) ([]string, error) {
 	q, exists := p.folders[folder]
 	if !exists {
 		return []string{"no policy for " + folder}, nil
@@ -125,15 +128,14 @@ func (p *Policy) Ask(ctx context.Context, folder string, input map[string]any) (
 	return reasonsOf(members)
 }
 
-func (q question) read(input map[string]any) (ast.Value, error) {
-	var facts any = input
-	if err := util.RoundTrip(&facts); err != nil {
+func (q question) read(input any) (ast.Value, error) {
+	if err := util.RoundTrip(&input); err != nil {
 		return nil, err
 	}
-	if err := checkFacts(q.facts, facts, "input"); err != nil {
+	if err := q.shape.check(input, "input"); err != nil {
 		return nil, err
 	}
-	return ast.InterfaceToValue(facts)
+	return ast.InterfaceToValue(input)
 }
 
 func reasonsOf(members []any) ([]string, error) {

@@ -64,7 +64,7 @@ func logBriefly(message string) {
 // serves one request, so an edit applies from the next one.
 func askPolicy(s settings) relay.Ask {
 	load := sync.OnceValue(func() relay.Ask { return loadPolicy(s) })
-	return func(ctx context.Context, folder string, input map[string]any) ([]string, error) {
+	return func(ctx context.Context, folder string, input any) ([]string, error) {
 		return load()(ctx, folder, input)
 	}
 }
@@ -75,13 +75,13 @@ func loadPolicy(s settings) relay.Ask {
 	loaded, err := policy.Load(s.policy, checkNames(s))
 	if missing := missingPolicy(s.policy, loaded, err); missing != "" {
 		logBriefly("refusing everything, for there is no policy: " + missing)
-		return func(context.Context, string, map[string]any) ([]string, error) { return []string{noPolicy}, nil }
+		return func(context.Context, string, any) ([]string, error) { return []string{noPolicy}, nil }
 	}
 	if err != nil {
 		unusable := cannotAnswer(err)
-		return func(context.Context, string, map[string]any) ([]string, error) { return nil, unusable }
+		return func(context.Context, string, any) ([]string, error) { return nil, unusable }
 	}
-	return func(ctx context.Context, folder string, input map[string]any) ([]string, error) {
+	return func(ctx context.Context, folder string, input any) ([]string, error) {
 		reasons, err := loaded.Ask(ctx, folder, input)
 		if err != nil {
 			return nil, cannotAnswer(err)

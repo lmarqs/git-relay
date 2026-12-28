@@ -326,7 +326,7 @@ func TestAnEditedPolicyAppliesToTheNextRequest(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
 	c := s.clone("worker-1")
-	s.writePolicy("repos/closed.rego", "package relay.repos\n\ndeny contains \"closed\" if input.repo == \"o/r\"\n")
+	s.writePolicy("repos/closed.rego", "package relay.repos\n\ndeny contains \"closed\" if input.repo == {\"owner\": {\"name\": \"o\"}, \"name\": \"r\"}\n")
 	c.refused("fetch refused: o/r: closed", "fetch", "origin")
 	s.removePolicy("repos/closed.rego")
 	c.git("fetch", "-q", "origin")
@@ -393,11 +393,11 @@ func TestAPolicyThatCannotAnswerRefuses(t *testing.T) {
 		}, []string{"fetch", "push"}, "no policy on this server allows this"},
 		"a rule of repos failing": {func(s *server) {
 			s.writePolicy("repos/failing.rego",
-				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor) > 0\n")
+				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor.name) > 0\n")
 		}, []string{"fetch", "push"}, "the policy on this server is broken or cannot be read"},
 		"a rule of branches failing": {func(s *server) {
 			s.writePolicy("branches/failing.rego",
-				"package relay.branches\n\ndeny contains \"big\" if units.parse_bytes(input.name) > 0\n")
+				"package relay.branches\n\ndeny contains \"big\" if units.parse_bytes(input.ref.name) > 0\n")
 		}, []string{"push"}, "the policy on this server is broken or cannot be read"},
 		"no branches folder": {func(s *server) {
 			if err := os.RemoveAll(s.path("policy", "branches")); err != nil {
@@ -629,7 +629,7 @@ func TestThePolicyGetsTheNameTheDirectoriesSpell(t *testing.T) {
 
 	for folder, subject := range map[string]string{"branches": "x", "repos": "o/r"} {
 		s.writePolicy(folder+"/closed.rego",
-			"package relay."+folder+"\n\ndeny contains \"closed\" if input.repo == \"o/r\"\n")
+			"package relay."+folder+"\n\ndeny contains \"closed\" if input.repo == {\"owner\": {\"name\": \"o\"}, \"name\": \"r\"}\n")
 		for _, path := range paths {
 			c.refused("push refused: "+subject+": closed", "push", "worker-1@relay:"+path, "HEAD:refs/heads/x")
 		}
@@ -652,7 +652,7 @@ func TestASymlinkedRepositoryKeepsItsName(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.writePolicy("branches/alias.rego",
-		"package relay.branches\n\ndeny contains \"not by this name\" if input.repo == \"o/alias\"\n")
+		"package relay.branches\n\ndeny contains \"not by this name\" if input.repo.name == \"alias\"\n")
 	c := s.clone("worker-1")
 	c.commit("work", "work\n")
 

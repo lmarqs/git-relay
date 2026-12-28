@@ -29,7 +29,11 @@ func Test(ctx context.Context, dir string, checks []string, out io.Writer) error
 		if len(tests[folder]) == 0 {
 			continue
 		}
-		more, err := runFolder(ctx, factsOf(folder, checks), join(rules[folder], rules[libFolder], tests[folder]))
+		facts, err := factsOf(folder, checks)
+		if err != nil {
+			return err
+		}
+		more, err := runFolder(ctx, facts.loading, join(rules[folder], rules[libFolder], tests[folder]))
 		if err != nil {
 			return err
 		}
@@ -38,10 +42,10 @@ func Test(ctx context.Context, dir string, checks []string, out io.Writer) error
 	return report(results, out)
 }
 
-func runFolder(ctx context.Context, facts schema, files modules) ([]*tester.Result, error) {
+func runFolder(ctx context.Context, loading schema, files modules) ([]*tester.Result, error) {
 	// The rules Ask evaluates drop print; a test's keeps it.
 	running, err := tester.NewRunner().
-		SetCompiler(newCompiler(facts).WithEnablePrintStatements(true)).
+		SetCompiler(newCompiler(loading).WithEnablePrintStatements(true)).
 		SetModules(files).
 		StrictBuiltinErrors(true).
 		CapturePrintOutput(true).

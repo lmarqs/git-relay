@@ -45,11 +45,11 @@ func TestPolicyTest(t *testing.T) {
 	}
 	for rule, failing := range map[string]string{
 		"branches/actions.rego":         "test_delete_is_refused",
-		"branches/names.rego":           "test_a_target_outside_agents_is_refused_on_github",
+		"branches/names.rego":           "test_a_target_outside_agents_is_refused_with_an_upstream",
 		"branches/protected_files.rego": "test_protected_files_are_refused",
 		"branches/file_size.rego":       "test_a_file_over_5_mib_is_refused",
 		"branches/merges.rego":          "test_a_merge_of_three_is_refused",
-		"dolt/actions.rego":             "test_delete_is_refused",
+		"dolt/actions.rego":             "test_an_unknown_action_is_refused",
 		"dolt/file_size.rego":           "test_a_file_over_100_mib_is_refused",
 	} {
 		dir := copyOfExample(t)

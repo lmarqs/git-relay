@@ -45,9 +45,9 @@ func TestRunReturnsTheFindings(t *testing.T) {
 	for output, want := range map[string][]relay.Finding{
 		`{"findings": []}`: {},
 		`{"findings": [
-			{"id": "i", "rule": "r", "path": "p", "commit": "c", "message": "m"},
+			{"id": "i", "rule": "r", "path": "p", "commit": "0123456789012345678901234567890123456789", "message": "m"},
 			{"rule": "r2", "message": "m2"}
-		]}`: {{ID: "i", Rule: "r", Path: "p", Commit: "c", Message: "m"}, {Rule: "r2", Message: "m2"}},
+		]}`: {{ID: "i", Rule: "r", Path: "p", Commit: "0123456789012345678901234567890123456789", Message: "m"}, {Rule: "r2", Message: "m2"}},
 	} {
 		got, err := Run(t.Context(), printing(output), t.TempDir(), nil)
 		if err != nil || !reflect.DeepEqual(got, want) {
@@ -81,6 +81,8 @@ func TestRunRefusesOtherOutput(t *testing.T) {
 		complete(`"path": "p", "path": "q"`):   "duplicate",
 		complete(`"path": null`):               "null",
 		complete(`"commit": 3`):                "number",
+		complete(`"commit": "9f2c"`):           `a "commit" that is not a full object ID`,
+		complete(`"commit": "HEAD"`):           `a "commit" that is not a full object ID`,
 		complete(`"path": "` + "\xff" + `"`):   "UTF-8",
 		complete(`"path": "p"`) + "\ntrailing": "after top-level value",
 	} {

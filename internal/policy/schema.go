@@ -1,67 +1,148 @@
 package policy
 
-import "github.com/open-policy-agent/opa/v1/ast"
+import (
+	_ "embed"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/util"
+)
+
+// openAPI defines every fact.
+//
+//go:embed openapi.yaml
+var openAPI []byte
 
 type schema = map[string]any
 
-var (
-	text    = schema{"type": "string"}
-	number  = schema{"type": "number"}
-	boolean = schema{"type": "boolean"}
-)
+const refPrefix = "#/components/schemas/"
 
-func object(fields schema) schema {
-	return schema{"type": "object", "additionalProperties": false, "properties": fields}
+// facts describes the input of a folder.
+type facts struct {
+	shape   *shape // what an input has to fit
+	loading schema // what OPA checks the folder's files against
 }
 
-func list(item schema) schema { return schema{"type": "array", "items": item} }
-
-func reposFacts() schema {
-	return schema{"repo": text, "actor": text, "operation": text, "on_server": boolean}
-}
-
-func refFacts(checks []string) schema {
-	facts := schema{
-		"repo": text, "actor": text,
-		"name": text, "target": text, "action": text,
-		"on_github": boolean, "default_branch": text,
-		"commits": list(object(schema{"id": text, "parents": number, "author": text, "message": text})),
-		"files":   list(object(schema{"path": text, "size": number, "commit": text})),
-	}
-	// OPA lets a policy read any field of an object whose schema lists none.
-	if len(checks) > 0 {
-		facts["checks"] = object(findingsOf(checks))
-	}
-	return facts
-}
-
-func findingsOf(checks []string) schema {
-	findings := list(object(schema{"id": text, "rule": text, "path": text, "commit": text, "message": text}))
-	byCheck := schema{}
-	for _, check := range checks {
-		byCheck[check] = findings
-	}
-	return byCheck
-}
-
-// factsOf describes the input of a folder. lib has none: each folder that uses it
-// brings its own.
-func factsOf(folder string, checks []string) schema {
+// factsOf returns the facts of a folder on a server with checks configured. lib has
+// none: each folder that uses it brings its own.
+func factsOf(folder string, checks []string) (facts, error) {
+	name := "RefInput"
 	switch folder {
 	case libFolder:
-		return nil
+		return facts{}, nil
 	case reposFolder:
-		return object(reposFacts())
+		name = "RepoInput"
 	}
-	return object(refFacts(checks))
+	input, err := definition(openAPI, name)
+	if err != nil {
+		return facts{}, fmt.Errorf("openapi.yaml: %w", err)
+	}
+	loading := input
+	if folder != reposFolder {
+		loading = nameChecks(input, checks)
+	}
+	shape, err := compile(input)
+	if err != nil {
+		return facts{}, fmt.Errorf("openapi.yaml: %s: %w", name, err)
+	}
+	return facts{shape: shape, loading: loading}, nil
+}
+
+// nameChecks makes input.checks hold exactly checks, and returns the schema to load
+// a policy with. That one has no checks when there are none: OPA lets a policy read
+// any field of an object whose schema lists none.
+func nameChecks(input schema, checks []string) (loading schema) {
+	properties := input["properties"].(schema)
+	unnamed := properties["checks"].(schema)
+	named, required := schema{}, []any{}
+	for _, check := range checks {
+		named[check] = unnamed["additionalProperties"]
+		required = append(required, check)
+	}
+	exact := maps.Clone(unnamed)
+	exact["properties"], exact["required"], exact["additionalProperties"] = named, required, false
+	properties["checks"] = exact
+	if len(checks) > 0 {
+		return input
+	}
+	loading = maps.Clone(input)
+	loading["properties"] = maps.Clone(properties)
+	delete(loading["properties"].(schema), "checks")
+	loading["required"] = slices.DeleteFunc(slices.Clone(input["required"].([]any)), func(name any) bool { return name == "checks" })
+	return loading
+}
+
+// definition returns the schema name of document with every $ref replaced by what
+// it leads to.
+func definition(document []byte, name string) (schema, error) {
+	var parsed struct {
+		Components struct {
+			Schemas map[string]schema `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := util.Unmarshal(document, &parsed); err != nil {
+		return nil, err
+	}
+	return definitions(parsed.Components.Schemas).inline(schema{"$ref": refPrefix + name}, nil)
+}
+
+type definitions map[string]schema
+
+// inline copies s. within are the names it is reached through.
+func (d definitions) inline(s schema, within []string) (schema, error) {
+	if ref, isRef := s["$ref"]; isRef {
+		for keyword := range s {
+			if keyword != "$ref" && !slices.Contains(annotations, keyword) {
+				return nil, fmt.Errorf("%s stands beside $ref, where it would be skipped", keyword)
+			}
+		}
+		text, _ := ref.(string)
+		name, local := strings.CutPrefix(text, refPrefix)
+		target, exists := d[name]
+		if !local || !exists {
+			return nil, fmt.Errorf("$ref leads nowhere: %v", ref)
+		}
+		if slices.Contains(within, name) {
+			return nil, fmt.Errorf("%s holds itself", name)
+		}
+		return d.inline(target, append(slices.Clone(within), name))
+	}
+	copied := maps.Clone(s)
+	for _, keyword := range []string{"items", "additionalProperties", "propertyNames"} {
+		if inner, isSchema := s[keyword].(schema); isSchema {
+			inlined, err := d.inline(inner, within)
+			if err != nil {
+				return nil, err
+			}
+			copied[keyword] = inlined
+		}
+	}
+	if properties, exist := s["properties"].(schema); exist {
+		inlined := schema{}
+		for name, property := range properties {
+			inner, isSchema := property.(schema)
+			if !isSchema {
+				return nil, fmt.Errorf("the property %s is no schema", name)
+			}
+			var err error
+			if inlined[name], err = d.inline(inner, within); err != nil {
+				return nil, err
+			}
+		}
+		copied["properties"] = inlined
+	}
+	return copied, nil
 }
 
 // schemas makes a misspelled fact an error when a folder's files are compiled.
-func schemas(facts schema) *ast.SchemaSet {
-	if facts == nil {
+func schemas(loading schema) *ast.SchemaSet {
+	if loading == nil {
 		return nil
 	}
 	set := ast.NewSchemaSet()
-	set.Put(ast.SchemaRootRef, facts)
+	set.Put(ast.SchemaRootRef, loading)
 	return set
 }

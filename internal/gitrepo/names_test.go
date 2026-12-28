@@ -112,11 +112,12 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				refusal := relay.AcceptPush(context.Background(), "o/r", "worker-1", s, []relay.Update{c.update}, relay.PushDeps{
+				refusal := relay.AcceptPush(context.Background(), "o/r", relay.Remote{}, "worker-1", s, []relay.Update{c.update}, relay.PushDeps{
 					Commits: v.repo.Commits(),
-					Ask: func(_ context.Context, _ string, input map[string]any) ([]string, error) {
-						got.target = input["target"].(string)
-						for _, file := range input["files"].([]relay.File) {
+					Ask: func(_ context.Context, _ string, input any) ([]string, error) {
+						in := input.(relay.RefInput)
+						got.target = in.Target.Name
+						for _, file := range in.Files {
 							got.files = append(got.files, file.Path)
 						}
 						// A branch's files are listed again for what merging it would change.
