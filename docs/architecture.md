@@ -86,7 +86,7 @@ refresh copies them to the server, and is refused for as long as the cause remai
 
 An unconfirmed push may have reached the upstream all the same; the next refresh then shows it. Without an upstream
 nothing is published: a push that passes step 4 goes straight to the server's ref updates. `serve` names the
-repository to the hook, so that the policy gets one name for it in both, whatever symbolic links lead there.
+repository to the hook, which can then name it in a refusal even when it cannot open it.
 
 A repository that is not on the server is made in a directory `.adding-*` in the root, refreshed there, and renamed into
 place.
@@ -199,6 +199,9 @@ upstream's change and the server's.
   `https://github.com/OWNER/REPO` if it has an upstream. git-relay has a login for no other host, and refuses pushes to
   one. The first refresh deletes every branch, tag and Dolt ref that the upstream lacks, and resets those that differ
   from it. Before you set the address, push what you want to keep to GitHub.
+- `OWNER` and `REPO.git` as real directories. `relay.root` may be a symbolic link, but git-relay serves nothing through
+  a link below it: whoever plants one could show clients a repository outside the root, or give one repository a second
+  name that other rules of the policy fit.
 
 ## Build and test
 

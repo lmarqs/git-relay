@@ -671,25 +671,6 @@ func TestThePolicyGetsTheNameTheDirectoriesSpell(t *testing.T) {
 	}
 }
 
-// The name serve found stands for the repository in the hook too.
-func TestASymlinkedRepositoryKeepsItsName(t *testing.T) {
-	t.Parallel()
-	s := newServer(t)
-	if err := os.Symlink("r.git", s.path("srv", "o", "alias.git")); err != nil {
-		t.Fatal(err)
-	}
-	s.writePolicy("branches/alias.rego",
-		"package relay.branches\n\ndeny contains \"not by this name\" if input.repo.name == \"alias\"\n")
-	c := s.clone("worker-1")
-	c.commit("work", "work\n")
-
-	c.refused("push refused: x: not by this name", "push", "worker-1@relay:o/alias.git", "HEAD:refs/heads/x")
-
-	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
-		t.Errorf("the upstream has %q", got)
-	}
-}
-
 // What the upstream has taken must not be refused here.
 func TestTheServersGitRefusesNothingTheUpstreamTook(t *testing.T) {
 	t.Parallel()

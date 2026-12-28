@@ -17,6 +17,10 @@ which the owner runs on the server, still work. The [example policy](../../examp
 | `dolt/` | `relay.dolt` | Each pushed Dolt ref, below `refs/dolt/` |
 | `lib/` | `relay.lib` | Nothing: helpers the others share |
 
+Each folder is asked only about its own kind of ref: a rule in `branches/` lets the same commits through on a tag or a
+Dolt ref. A rule for every kind has to be in each of `branches/`, `tags/` and `dolt/`. Write what it needs once, in
+`lib/`.
+
 ## The answer
 
 `deny` is a set of reasons. Any member refuses, even an empty text, and one refused ref refuses the whole push. All
@@ -54,9 +58,8 @@ This is what some rules read:
 
 ### Repositories
 
-A symbolic link to a repository is another repository to the policy: `input.repo` is the name the client used, not that
-of the link's target. Upper and lower case are as the server's directories have them. A repository that is not on the
-server is named in lower case, however the client spells it.
+Upper and lower case in `input.repo` are as the server's directories have them. A repository that is not on the server
+is named in lower case, however the client spells it.
 
 Admitting a request for a repository that is not on the server
 [adds it](../features/fetching.md#a-repository-that-is-not-on-the-server), so a rule on `input.on_server` says what may

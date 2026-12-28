@@ -33,6 +33,9 @@ your policy admits.
 To upgrade from 0.8, follow [these steps](docs/runbooks/upgrade-from-0.8.md): otherwise the program does not load your
 policy, and refuses every fetch and push.
 
+To upgrade from 0.9, follow [these steps](docs/runbooks/upgrade-from-0.9.md): otherwise the program refuses every fetch
+and push of a repository that is a symbolic link below `relay.root`, or whose owner is one.
+
 [The documentation](docs/README.md) has the rest: commands, settings, what happens to a push, and why.
 
 ## Develop

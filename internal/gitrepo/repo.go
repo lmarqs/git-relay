@@ -19,6 +19,10 @@ import (
 // ErrNotFound says that no repository has the name asked for.
 var ErrNotFound = errors.New("no such repository")
 
+// ErrLinked says that the name asked for leads through a symbolic link below the
+// root, at the repository or its owner.
+var ErrLinked = errors.New("the repository or its owner's directory is a symbolic link, which git-relay does not serve")
+
 const (
 	branchPrefix = "refs/heads/"
 
@@ -47,18 +51,41 @@ func repoAt(dir string) *Repo {
 
 // Find returns the repository <root>/OWNER/REPO.git that name, OWNER/REPO,
 // stands for: a name ending in .git is that of another repository. GitHub's names
-// ignore case, so it does too.
+// ignore case, so it does too. It follows no symbolic link below root: a name that
+// spells one exactly, or that nothing else fits, is ErrLinked. A linked owner does
+// not count beside a real one that name spells exactly.
 func Find(root, name string) (*Repo, error) {
 	owner, repo, _ := strings.Cut(name, "/")
 	if !named(owner, repo) {
 		return nil, ErrNotFound
 	}
-	for _, ownerDir := range subdirectories(root, owner) {
-		if dirs := subdirectories(ownerDir, repo+".git"); len(dirs) > 0 {
-			return repoAt(dirs[0]), nil
+	missing, ownerIsReal := ErrNotFound, false
+	for _, ownerEntry := range entriesNamed(root, owner) {
+		exactOwner := ownerEntry.Name() == owner
+		if isLink(ownerEntry) {
+			if exactOwner {
+				return nil, ErrLinked
+			}
+			if !ownerIsReal {
+				missing = ErrLinked
+			}
+			continue
+		}
+		ownerIsReal = ownerIsReal || exactOwner
+		ownerDir := filepath.Join(root, ownerEntry.Name())
+		for _, entry := range entriesNamed(ownerDir, repo+".git") {
+			if !isLink(entry) {
+				return repoAt(filepath.Join(ownerDir, entry.Name())), nil
+			}
+			if exactOwner && entry.Name() == repo+".git" {
+				return nil, ErrLinked
+			}
+			// Whatever its case, it is the entry this name stands for. As if there were
+			// none, a new repository would be added beside it and hide what it leads to.
+			missing = ErrLinked
 		}
 	}
-	return nil, ErrNotFound
+	return nil, missing
 }
 
 func named(owner, repo string) bool {
@@ -87,34 +114,27 @@ func Open(dir string) (*Repo, error) {
 	return r, nil
 }
 
-// List returns the repositories <root>/OWNER/REPO.git, each directory once
-// whatever symbolic links reach it.
+// List returns the repositories <root>/OWNER/REPO.git that Find would, and so
+// follows no symbolic link below root.
 func List(root string) ([]*Repo, error) {
 	owners, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
 	}
 	var repos []*Repo
-	var listed []os.FileInfo
 	for _, owner := range owners {
+		if !owner.IsDir() {
+			continue
+		}
 		ownerDir := filepath.Join(root, owner.Name())
-		// An entry that is no readable directory holds no repository, as for Find.
+		// An unreadable directory holds no repository, as for Find.
 		entries, _ := os.ReadDir(ownerDir)
 		for _, entry := range entries {
 			name, bare := strings.CutSuffix(entry.Name(), ".git")
-			if !bare || !named(owner.Name(), name) {
+			if !bare || !entry.IsDir() || !named(owner.Name(), name) {
 				continue
 			}
-			dir := filepath.Join(ownerDir, entry.Name())
-			info, err := os.Stat(dir)
-			if err != nil || !info.IsDir() {
-				continue
-			}
-			if slices.ContainsFunc(listed, func(other os.FileInfo) bool { return os.SameFile(other, info) }) {
-				continue
-			}
-			listed = append(listed, info)
-			repos = append(repos, repoAt(dir))
+			repos = append(repos, repoAt(filepath.Join(ownerDir, entry.Name())))
 		}
 	}
 	return repos, nil
@@ -329,25 +349,23 @@ func (r *Repo) updateRefs(ctx context.Context, instructions string) error {
 	return err
 }
 
-// subdirectories returns the directories in dir, symlinked ones included, that
-// are called name in any case, the one spelled exactly so first.
-func subdirectories(dir, name string) []string {
+// entriesNamed returns the directories and symbolic links in dir that are called
+// name in any case, the one spelled exactly so first.
+func entriesNamed(dir, name string) []os.DirEntry {
 	// An unreadable directory holds no repository that could be served.
 	entries, _ := os.ReadDir(dir)
-	var found []string
+	var found []os.DirEntry
 	for _, entry := range entries {
-		if !strings.EqualFold(entry.Name(), name) {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		if !strings.EqualFold(entry.Name(), name) || !entry.IsDir() && !isLink(entry) {
 			continue
 		}
 		if entry.Name() == name {
-			found = append([]string{path}, found...)
+			found = slices.Insert(found, 0, entry)
 		} else {
-			found = append(found, path)
+			found = append(found, entry)
 		}
 	}
 	return found
 }
+
+func isLink(entry os.DirEntry) bool { return entry.Type()&os.ModeSymlink != 0 }

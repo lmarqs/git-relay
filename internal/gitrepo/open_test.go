@@ -67,7 +67,6 @@ func TestList(t *testing.T) {
 	owner := t.TempDir()
 	relaytest.NewBare(t, filepath.Join(owner, "far.git"))
 	links := map[string]string{
-		// A second way to each of two repositories, and the only one to a third.
 		filepath.Join(root, "Acme", "alias.git"): app,
 		filepath.Join(root, "other"):             filepath.Dir(tool),
 		filepath.Join(root, "linked"):            owner,
@@ -97,13 +96,7 @@ func TestList(t *testing.T) {
 			t.Errorf("%s has limits %v and %v", r.Path(), r.fetchTimeout, r.lockWait)
 		}
 	}
-	// Each directory once: alias.git sorts before app.git, lmarqs before other.
-	want := []string{
-		filepath.Join(root, "Acme", "alias.git"),
-		filepath.Join(root, "linked", "far.git"),
-		tool,
-	}
-	if !slices.Equal(paths, want) {
+	if want := []string{app, tool}; !slices.Equal(paths, want) {
 		t.Errorf("List = %q, want %q", paths, want)
 	}
 
