@@ -329,9 +329,51 @@ func TestAcceptWithoutADefaultBranchRefuses(t *testing.T) {
 	s := pushSnapshot()
 	s.Head = ""
 
-	checkRefusal(t, f.accept(t, s, branchUpdate), "push refused: x: cannot tell the default branch: HEAD names none")
+	checkRefusal(t, f.accept(t, s, branchUpdate), "push refused: o/r: cannot tell the default branch: HEAD names none")
 
 	f.checkNothingPublished(t)
+}
+
+func TestAcceptWithoutADefaultBranchUpstream(t *testing.T) {
+	commit := map[string]string{"b": "c"}
+	for name, c := range map[string]struct {
+		heads, agents map[string]string
+		want          string
+	}{
+		"an upstream without a branch": {nil, nil, ""},
+		"with one of its own":          {commit, nil, "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"},
+		"with one below the prefix":    {nil, commit, "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := passingPush()
+			s := pushSnapshot()
+			s.HeadGuessed, s.Heads, s.Agents = true, c.heads, c.agents
+
+			checkRefusal(t, f.accept(t, s, Update{"refs/heads/z", "", "new"}), c.want)
+
+			if asked := slices.Contains(f.methods(), "Ask"); asked != (c.want == "") {
+				t.Errorf("calls = %q", f.methods())
+			}
+		})
+	}
+}
+
+// Whoever refuses rewrites has to see one when what a tag held is gone.
+func TestAcceptATagThatLedToNoCommit(t *testing.T) {
+	for _, c := range []struct{ new, want string }{{"new", "rewrite"}, {"", "delete"}} {
+		f := passingPush()
+		f.peeled = map[string]string{"tree": ""}
+		f.installed["refs/tags/v0"] = "tree"
+
+		checkRefusal(t, f.accept(t, pushSnapshot(), Update{"refs/tags/v0", "tree", c.new}), "")
+
+		if in := f.asked[0].input; in.Action != c.want || in.Before != (Tip{ID: "tree"}) {
+			t.Errorf("to %q: action %q, before %+v; want %q", c.new, in.Action, in.Before, c.want)
+		}
+		if slices.Contains(f.methods(), "IsAncestor") {
+			t.Error("asked whether a tree is an ancestor")
+		}
+	}
 }
 
 // The policy takes no null, so a list with nothing in it is empty.

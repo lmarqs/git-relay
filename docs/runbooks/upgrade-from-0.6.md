@@ -9,7 +9,7 @@ for secrets by itself, and refuses a configuration file that still has `hooks` o
 
 In a repository without a GitHub address, where a `user-*` key could push anything Git allows, some pushes are now
 [refused whatever the policy says](../features/pushing.md#refused-whatever-the-policy-says). Push in parts, and keep
-other refs elsewhere. A tag or Dolt ref there that leads to no commit cannot be moved: delete it, then create it anew. A
+other refs elsewhere. A tag or Dolt ref there cannot be moved to something that leads to no commit. A
 [configured check](add-a-check.md) runs on those pushes too, and one that fails or does not finish refuses them.
 
 Prepare everything with the new program before you replace the old one, as root in an unpacked release:

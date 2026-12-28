@@ -82,6 +82,7 @@ func TestAcceptPushVetsNamesThatHoldUnicodeSpaces(t *testing.T) {
 			// What the upstream holds under such a name is not vetted again.
 			held := v.commit(t, map[string]string{".github/x.yml": "x"})
 			v.ref(t, "refs/relay/heads/up-"+name, held)
+			relaytest.Git(t, v.repo.Path(), "symbolic-ref", "refs/relay/HEAD", "refs/relay/heads/up-"+name)
 			v.orphan(t, "store")
 			store := v.commit(t, map[string]string{"manifest": "1"})
 			v.ref(t, "refs/relay/dolt/"+name, store)

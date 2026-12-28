@@ -220,8 +220,8 @@ func TestFetchForgetsADefaultBranchTheUpstreamNoLongerNames(t *testing.T) {
 	// An upstream whose HEAD names no branch advertises none.
 	relaytest.Git(t, u.dir, "symbolic-ref", "HEAD", "refs/heads/gone")
 
-	if s := fetch(t, r); s.Head != "main" {
-		t.Errorf("Head = %q, want the local one, main", s.Head)
+	if s := fetch(t, r); s.Head != "main" || !s.HeadGuessed {
+		t.Errorf("Head = %q, guessed %t; want the local one, main, as a guess", s.Head, s.HeadGuessed)
 	}
 }
 

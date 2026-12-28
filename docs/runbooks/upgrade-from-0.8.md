@@ -32,15 +32,23 @@ As root in an unpacked release:
 
 5. Have each [check](../interfaces/checks.md#what-it-prints) write full object IDs in `commit`, or leave it out. A shortened one
    now refuses the push. The example gitleaks check writes full ones.
-6. Look at the address of each repository. One that does not say its host, owner and name, such as a plain path, now
-   refuses every request for the repository:
+6. Find the repositories whose address does not say its host, owner and name, such as a plain path. The new program
+   refuses every request for them. This lists their directories, and never the address, which can hold a password. It
+   needs bash. With another `relay.root`, put it in place of `/srv/git`:
 
    ```sh
-   (shopt -s dotglob # bash, for OWNER/.github and its like
+   (shopt -s dotglob nullglob # for OWNER/.github and its like
+   part='([^/:@?#%]|%[0-9A-Fa-f]{2})+'
+   host='([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])'
+   names="^((https?|ssh|git)://([^/]*@)?$host(:[0-9]*)?/|file:///|([^@:/]+@)?[A-Za-z0-9._-]+:/?)$part(/$part)+/?$"
    for dir in /srv/git/[!.]*/*.git; do
-     echo "$dir $(runuser -u git -- git -C "$dir" config remote.github.url)"
+     address=$(runuser -u git -- git -C "$dir" config --get remote.github.url) && code=0 || code=$?
+     [[ $code == 1 || $code$address == 0 ]] && continue # no address
+     [[ $code == 0 && $address =~ $names && ! $address/ =~ /(\.\.?|\.git)/|%2[Ff] ]] || echo "$dir"
    done)
    ```
+
+   Correct each address with `git config remote.github.url`, as the `git` user in that directory.
 
 7. Put the copy in place of the policy, then replace the program, and restart the publisher. Between the first two, the
    old program cannot load the policy and refuses everything. The old policy stays in `policy.old`:

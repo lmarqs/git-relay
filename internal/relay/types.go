@@ -10,6 +10,7 @@ import (
 type Snapshot struct {
 	Upstream                  string            // URL; "" when the repo has none
 	Head                      string            // branch HEAD names, even if unborn
+	HeadGuessed               bool              // the upstream names no default branch, so Head is this server's own
 	Heads, Agents, Tags, Dolt map[string]string // upstream refs: short name -> object, which for a tag may be a tag object
 	BranchPrefix              string            // the upstream's branches below it are Agents; "" for none
 	// LocalHead is what Head holds in a repository without an upstream, which has

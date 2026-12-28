@@ -492,3 +492,57 @@ func TestInputWithoutAnUpstream(t *testing.T) {
 		t.Errorf("the relay has %s", objects)
 	}
 }
+
+func TestInputWithoutADefaultBranchUpstream(t *testing.T) {
+	t.Parallel()
+	s, c, base := inputServer(t)
+
+	relaytest.Git(t, s.upstream, "symbolic-ref", "HEAD", "refs/heads/trunk")
+	const want = "push refused: o/r: the upstream has branches and names none of them as its default; set its default branch"
+	if _, stderr := c.refused("push refused: ", "push", "origin", base+":refs/heads/fix"); !strings.Contains(stderr, want) {
+		t.Errorf("push = %q, want %q", stderr, want)
+	}
+	if got := c.git("ls-remote", "origin", "refs/heads/main"); !strings.HasPrefix(got, base) {
+		t.Errorf("a fetch shows main at %q, want %s", got, base)
+	}
+
+	relaytest.Git(t, s.upstream, "update-ref", "-d", "refs/heads/main")
+	got := c.pushed(base + ":refs/heads/fix")
+	if got.DefaultBranch.Name != "main" || got.Target.Name != "agents/fix" {
+		t.Errorf("an upstream without a branch: input = %+v", got)
+	}
+	c.checkCommits(got, map[string]bool{base: true})
+	checkMerge(t, got, relay.MergeNone)
+
+	s.writePolicy("branches/show.rego", "package relay.branches\n\ndeny contains \"no\" if input.default_branch.name != \"main\"\n")
+	c.git("push", "-q", "origin", base+":refs/heads/fix")
+	if held := relaytest.Git(t, s.upstream, "rev-parse", "refs/heads/agents/fix"); held != base {
+		t.Errorf("the upstream has %s, want %s", held, base)
+	}
+}
+
+func TestInputOfARefThatLedToNoCommit(t *testing.T) {
+	t.Parallel()
+	_, c, base := inputServer(t)
+	tree := c.git("rev-parse", base+"^{tree}")
+	c.git("tag", "-a", "-m", "a tree", "annotated", tree)
+	store := c.commit("manifest", "1\n")
+	for ref, move := range map[string]struct {
+		held, to string
+		commits  map[string]bool
+	}{
+		"refs/tags/plain":     {tree, base, map[string]bool{base: false}},
+		"refs/tags/annotated": {c.git("rev-parse", "refs/tags/annotated"), base, map[string]bool{base: false}},
+		"refs/dolt/data":      {tree, store, map[string]bool{base: false, store: true}},
+	} {
+		c.sendUp(move.held + ":" + ref)
+		moved := c.pushed("+" + move.to + ":" + ref)
+		if moved.Action != "rewrite" || moved.Before != (relay.Tip{ID: move.held}) || moved.After.Commit.ID != move.to {
+			t.Errorf("%s moved: input = %+v", ref, moved)
+		}
+		c.checkCommits(moved, move.commits)
+		if deleted := c.pushed(":" + ref); deleted.Action != "delete" || deleted.Before != (relay.Tip{ID: move.held}) {
+			t.Errorf("%s deleted: input = %+v", ref, deleted)
+		}
+	}
+}

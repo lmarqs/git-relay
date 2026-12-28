@@ -64,7 +64,9 @@ components:
       properties:
         actor: { $ref: "#/components/schemas/Actor" }
         action:
-          description: What happens to `target`. A rewrite is an update that drops commits.
+          description: |
+            What happens to `target`. A rewrite is an update that drops commits, or what a tag or Dolt ref held that led to
+            no commit: `before.id` is then there, and `before.commit.id` empty.
           type: string
           enum: [create, update, rewrite, delete]
         repo: { $ref: "#/components/schemas/Repo" }
@@ -82,7 +84,8 @@ components:
         default_branch:
           description: |
             The destination's default branch, under the name it has there, even when it has no commit yet. Compare its
-            name with that of `target`, not `ref`.
+            name with that of `target`, not `ref`. A destination without any branch does not tell the name, so it is
+            then the one of this server's own HEAD. One that has branches and names no default refuses the push.
           $ref: "#/components/schemas/RefName"
         before:
           description: What `target` holds before the push. Its ids are empty when `action` is `create`.
@@ -211,7 +214,7 @@ components:
           description: The object the ref holds, which for an annotated tag is the tag object.
           $ref: "#/components/schemas/OptionalId"
         commit:
-          description: The commit it leads to. Its id is empty for a tag that leads to something else.
+          description: The commit it leads to. Its id is empty for a tag or Dolt ref that leads to something else.
           $ref: "#/components/schemas/OptionalCommitRef"
 
     Annotation:
@@ -279,7 +282,8 @@ components:
         source:
           description: |
             Why the file is listed.
-            - `commit`: `commit` changes it. A merge lists only what differs from a clean merge of its parents.
+            - `commit`: `commit` changes it. A merge of two parents lists only what differs from a clean merge of
+              them. A merge of more lists every path that differs from any of its parents, also when it is clean.
             - `merge_preview`: merging the branch into `default_branch` would change it.
             - `clean_merge`: Git joined two edits in a merge among the `new` commits. Only `after.id` and `after.size`
               are known, so that a size rule sees the content.
