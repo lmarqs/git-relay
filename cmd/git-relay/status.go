@@ -13,7 +13,7 @@ import (
 	"github.com/lmarqs/git-relay/internal/relay"
 )
 
-// status prints a repo's policy, when it was last refreshed and how its refs compare with what the upstream has.
+// status prints when a repo was last refreshed and how its refs compare with what the upstream has.
 func status(ctx context.Context, s settings, name string) int {
 	held, err := gitrepo.ShareSettings(ctx, s.root)
 	if err != nil {
@@ -34,15 +34,10 @@ func status(ctx context.Context, s settings, name string) int {
 }
 
 func printStatus(ctx context.Context, s settings, repo *gitrepo.Repo) error {
+	repo.SetBranchPrefix(s.branchPrefix)
 	snapshot, err := repo.Snapshot(ctx)
 	if err != nil {
 		return err
-	}
-	for _, pattern := range snapshot.DoltPolicy {
-		fmt.Println("allow", pattern)
-	}
-	for _, path := range snapshot.ProtectedPaths {
-		fmt.Println("protect", path)
 	}
 	last := "never"
 	if at, ok := repo.RefreshedAt(); ok {

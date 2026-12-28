@@ -112,7 +112,6 @@ func (b *store) holds(name string, titles ...string) {
 
 func TestBeadsSyncThroughTheRelay(t *testing.T) {
 	s := newServer(t)
-	s.optIn("refs/dolt/data")
 	published := func() string { return objectAt(t, s.upstream, "refs/dolt/data") }
 	init := []string{"init", "--prefix", "rt", "--non-interactive", "--skip-agents", "--skip-hooks"}
 

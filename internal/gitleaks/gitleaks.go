@@ -26,23 +26,35 @@ const (
 	leaksExit = 3
 )
 
-// Scanner returns a relay.Scan that runs bin in the bare repository at repoPath.
-func Scanner(bin, repoPath string) relay.Scan {
+// Findings is what a secret scan found. The pusher is shown the Fingerprints,
+// so they locate each secret without holding it.
+type Findings struct {
+	Found        bool
+	Fingerprints []string
+}
+
+// Scan looks for secrets in what the commits of r add, merge resolutions
+// included, and heeds no allow mark in the pushed content. An error means the
+// scan did not finish.
+type Scan func(ctx context.Context, r relay.Range) (Findings, error)
+
+// Scanner returns a Scan that runs bin in the bare repository at repoPath.
+func Scanner(bin, repoPath string) Scan {
 	return scanner(bin, repoPath, scanLimit, context.WithTimeout)
 }
 
 // withTimeout is context.WithTimeout but in a test, which starts the clock later.
 func scanner(bin, repoPath string, limit time.Duration,
-	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)) relay.Scan {
-	return func(caller context.Context, r relay.Range) (relay.Findings, error) {
+	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)) Scan {
+	return func(caller context.Context, r relay.Range) (Findings, error) {
 		if _, err := exec.LookPath(bin); err != nil {
-			return relay.Findings{}, fmt.Errorf("%s is missing", bin)
+			return Findings{}, fmt.Errorf("%s is missing", bin)
 		}
 		// A relative path would be applied twice: as the directory, then as
 		// GIT_DIR inside it.
 		dir, err := filepath.Abs(repoPath)
 		if err != nil {
-			return relay.Findings{}, err
+			return Findings{}, err
 		}
 		ctx, cancel := withTimeout(caller, limit)
 		defer cancel()
@@ -53,7 +65,7 @@ func scanner(bin, repoPath string, limit time.Duration,
 
 		err = cmd.Run()
 		if err == nil {
-			return relay.Findings{}, nil
+			return Findings{}, nil
 		}
 		// What gitleaks started may outlive it; ESRCH means nothing did.
 		if cmd.Process != nil {
@@ -64,13 +76,13 @@ func scanner(bin, repoPath string, limit time.Duration,
 		case errors.As(err, &exit) && exit.ExitCode() == leaksExit:
 			return parseReport(stdout.String()), nil
 		case caller.Err() != nil:
-			return relay.Findings{}, caller.Err()
+			return Findings{}, caller.Err()
 		case ctx.Err() != nil:
-			return relay.Findings{}, fmt.Errorf("gitleaks did not finish in %s", limit)
+			return Findings{}, fmt.Errorf("gitleaks did not finish in %s", limit)
 		case stderr.Len() > 0:
-			return relay.Findings{}, errors.New(stderr.String())
+			return Findings{}, errors.New(stderr.String())
 		}
-		return relay.Findings{}, err
+		return Findings{}, err
 	}
 }
 
@@ -111,9 +123,9 @@ func environment(repoPath string) []string {
 
 // parseReport reads the report of a scan that found secrets. One that does not
 // parse leaves them unnamed, but still found.
-func parseReport(report string) relay.Findings {
+func parseReport(report string) Findings {
 	var leaks []struct{ Fingerprint string }
-	findings := relay.Findings{Found: true}
+	findings := Findings{Found: true}
 	if json.Unmarshal([]byte(report), &leaks) != nil {
 		return findings
 	}

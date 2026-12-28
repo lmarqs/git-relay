@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/lmarqs/git-relay/internal/relay"
@@ -41,42 +40,6 @@ func (c commits) IsAncestor(ctx context.Context, old, new string) (bool, error) 
 		return false, nil
 	}
 	return err == nil, err
-}
-
-func (c commits) HasOctopus(ctx context.Context, r relay.Range) (bool, error) {
-	out, err := c.repo.git(ctx, append([]string{"rev-list", "--min-parents=3", "--max-count=1"}, r.Revisions()...)...)
-	return err == nil && out != "", err
-}
-
-func (c commits) Touches(ctx context.Context, r relay.Range, paths []string) (string, error) {
-	changes, err := c.logChanges(ctx, r, unlikeCleanMerge...)
-	return firstTouched(paths, pathsOf(changes)), err
-}
-
-// firstTouched returns the first of paths that a change of names changes.
-func firstTouched(paths, names []string) string {
-	for _, path := range paths {
-		if slices.ContainsFunc(names, func(name string) bool {
-			// A submodule or a link above path decides what is at path.
-			return name == path || strings.HasPrefix(name, path+"/") || strings.HasPrefix(path, name+"/")
-		}) {
-			return path
-		}
-	}
-	return ""
-}
-
-func (c commits) MergeTouches(ctx context.Context, m relay.Merge, paths []string) (string, error) {
-	changes, err := c.mergeChanges(ctx, m)
-	return firstTouched(paths, pathsOf(changes)), err
-}
-
-func pathsOf(changes []change) []string {
-	var paths []string
-	for _, change := range changes {
-		paths = append(paths, change.path)
-	}
-	return paths
 }
 
 // mergeChanges returns what m changes in m.Into, except what comes from the
@@ -260,63 +223,4 @@ func (c commits) upstreamBases(ctx context.Context, m relay.Merge) ([]string, er
 		}
 	}
 	return missing, nil
-}
-
-func (c commits) BlobOver(ctx context.Context, r relay.Range, bytes int64) (string, error) {
-	objects, err := c.objects(ctx, r)
-	if err != nil {
-		return "", err
-	}
-	sizes, err := c.describe(ctx, objects)
-	if err != nil {
-		return "", err
-	}
-	blob, err := firstBlobOver(sizes, bytes)
-	if err != nil || blob == "" {
-		return "", err
-	}
-	return c.nameOf(ctx, r, blob)
-}
-
-// firstBlobOver reads "<type> <size> <object>" lines and returns the object of
-// the first blob larger than bytes.
-func firstBlobOver(sizes string, bytes int64) (string, error) {
-	for _, line := range strings.Split(sizes, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 0 || fields[0] != "blob" {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			return "", err
-		}
-		if size > bytes {
-			return fields[2], nil
-		}
-	}
-	return "", nil
-}
-
-// nameOf names blob by its path in a commit of r, and by its object when no
-// commit shows one, so that a blob found is never "".
-func (c commits) nameOf(ctx context.Context, r relay.Range, blob string) (string, error) {
-	changes, err := c.logChanges(ctx, r, "--diff-merges=separate")
-	if err != nil {
-		return "", err
-	}
-	for _, change := range changes {
-		if change.blob == blob {
-			return quotedIfUnusual(change.path), nil
-		}
-	}
-	return blob, nil
-}
-
-// quotedIfUnusual returns path in Go's quoted form when it holds what that form
-// escapes: a character that does not print, a quote or a backslash.
-func quotedIfUnusual(path string) string {
-	if quoted := strconv.Quote(path); quoted != `"`+path+`"` {
-		return quoted
-	}
-	return path
 }

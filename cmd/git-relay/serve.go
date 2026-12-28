@@ -17,9 +17,9 @@ import (
 	"github.com/lmarqs/git-relay/internal/sshcmd"
 )
 
-// serve is the forced command of every authorized key. It passes Git's fetch and
-// push to git-shell, after making a repo that has an upstream show what the
-// upstream has now.
+// serve is the forced command of every authorized key. It passes to git-shell the
+// fetch and push that the policy admits, after making a repo that has an upstream
+// show what the upstream has now.
 func serve(ctx context.Context, s settings) int {
 	command := os.Getenv("SSH_ORIGINAL_COMMAND")
 	if command == "" {
@@ -50,7 +50,23 @@ func serve(ctx context.Context, s settings) int {
 		say("git-serve: %s: git archive is refused", found)
 		return 1
 	}
+	operation := "fetch"
 	if strings.HasSuffix(service, "receive-pack") {
+		operation = "push"
+	}
+	// Before anything is shown or downloaded.
+	if refusal := relay.Admit(ctx, askPolicy(s), found, os.Getenv("GIT_ACTOR"), operation); refusal != "" {
+		// Admit has filtered it, and say would do no more.
+		fmt.Fprintln(os.Stderr, refusal)
+		return 1
+	}
+	lock, err := refresh(ctx, s, repo)
+	if err != nil {
+		say("%s refused: %s: %s", operation, found, refreshFailure(err))
+		return 1
+	}
+	// After the refresh, so that nothing slow stands between the check and git-shell.
+	if operation == "push" {
 		if err := linkHook(hooksDir(repo)); err != nil {
 			say("push refused: %s: cannot link the pre-receive hook: %v", found, err)
 			return 1
@@ -59,15 +75,6 @@ func serve(ctx context.Context, s settings) int {
 			say("push refused: %s: the server's pre-receive hook is not git-relay's: %v", found, err)
 			return 1
 		}
-	}
-	lock, err := refresh(ctx, s, repo)
-	if err != nil {
-		verb := "fetch refused"
-		if strings.HasSuffix(service, "receive-pack") {
-			verb = "push refused"
-		}
-		say("%s: %s: %s", verb, found, refreshFailure(err))
-		return 1
 	}
 	config, err := readRequestConfig(ctx, service, repo)
 	if err != nil {
@@ -225,6 +232,7 @@ func refresh(ctx context.Context, s settings, repo *gitrepo.Repo) (*gitrepo.Repo
 		return nil, err
 	}
 	repo.LimitFetch(s.fetchTimeout)
+	repo.SetBranchPrefix(s.branchPrefix)
 	client := publisher.Client{Socket: s.socket}
 	skipped, err := relay.Refresh(ctx, repo.Mirror(client.ReadLogin))
 	if err := errors.Join(err, lock.Unlock()); err != nil {

@@ -104,7 +104,8 @@ func findGitShell() (string, error) {
 const limit = 60 * time.Second
 
 // server is a relay of the test's own: an upstream, the git root with o/r.git
-// mirroring it, a fake gitleaks and the publisher daemon.
+// mirroring it, the starter policy, a fake gitleaks as its check and the
+// publisher daemon.
 type server struct {
 	t                                 *testing.T
 	dir, root, upstream, repo, socket string
@@ -144,9 +145,13 @@ func newServer(t *testing.T, settings ...string) *server {
 	relaytest.Git(t, s.repo, "config", "remote.github.url", "file://"+s.upstream)
 
 	s.gitleaks("exit 0")
+	if err := os.CopyFS(s.path("policy"), os.DirFS("../../policy")); err != nil {
+		t.Fatal(err)
+	}
 	s.settings = append([]string{
 		"relay.root=" + s.root,
-		"relay.gitleaks=" + s.path("gitleaks"),
+		"relay.policy=" + s.path("policy"),
+		"check.gitleaks.command=" + s.path("gitleaks"),
 		"publisher.socket=" + s.socket,
 		"publisher.state=" + s.path("state"),
 		"publisher.protocols=https:file",
@@ -213,11 +218,13 @@ func (s *server) newRepo(name string) string {
 	return relaytest.NewBare(s.t, filepath.Join(s.root, name+".git"))
 }
 
+// gitleaks has the check run script, and then find nothing unless script fails.
 func (s *server) gitleaks(script string) {
 	s.t.Helper()
 	// Anything it does to another repo must not reach the one under vetting.
 	unset := "unset GIT_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_QUARANTINE_PATH\n"
-	relaytest.WriteScript(s.t, s.path("gitleaks"), unset+identity+script)
+	relaytest.WriteScript(s.t, s.path("gitleaks"), unset+identity+"(\n"+script+"\n) >&2 || exit\n"+
+		`echo '{"findings":[]}'`)
 }
 
 // identity lets a script commit, in an environment that holds no one's.
@@ -566,17 +573,6 @@ func (s *server) takeLock() *gitrepo.RepoLock {
 	return lock
 }
 
-func (s *server) optIn(pattern string) {
-	s.t.Helper()
-	repo, err := gitrepo.Find(s.root, "o/r")
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if err := repo.EditPolicy(context.Background(), gitrepo.PolicyEdit{Add: []string{pattern}}); err != nil {
-		s.t.Fatal(err)
-	}
-}
-
 // silent is an upstream that accepts connections and never answers.
 type silent struct {
 	url       string
@@ -636,7 +632,7 @@ func (b *buffer) String() string {
 const (
 	unreachableFetch = "fetch refused: o/r: cannot reach the upstream; try again later"
 	unreachablePush  = "push refused: o/r: cannot reach the upstream; try again later"
-	unconfirmed      = "push refused: refs/heads/x: the upstream did not confirm the push; push again later"
+	unconfirmed      = "push refused: o/r: the upstream did not confirm the push; push again later"
 )
 
 // retryPhrases is what bd sync retries a push on, which only a ref that moved
@@ -1019,7 +1015,7 @@ func TestPushWithOneRefusedRefTakesNone(t *testing.T) {
 	c.commit("work", "work\n")
 	upstream, relayed := allRefs(t, s.upstream), allRefs(t, s.repo)
 
-	c.refused("workers push only branches: refs/tags/v1",
+	c.refused("push refused: refs/tags/v1: this policy lets nobody push tags to GitHub",
 		"push", "origin", "HEAD:refs/heads/good", "HEAD:refs/tags/v1")
 
 	if got := allRefs(t, s.upstream); got != upstream {
@@ -1033,7 +1029,6 @@ func TestPushWithOneRefusedRefTakesNone(t *testing.T) {
 func TestConcurrentPushes(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.optIn("refs/dolt/data")
 	first, second := s.clone("worker-1"), s.clone("worker-2")
 	commits := map[*client]string{}
 	for _, c := range []*client{first, second} {
@@ -1281,8 +1276,8 @@ func TestServeRefusesWhenTheRefreshFails(t *testing.T) {
 func TestServeReportsARefreshThatFailsHere(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	// A policy that Git cannot read fails the refresh before the upstream is asked.
-	if err := os.WriteFile(filepath.Join(s.repo, "publish-policy"), []byte("[fetch first"), 0o644); err != nil {
+	// A config that Git cannot read fails the refresh before the upstream is asked.
+	if err := os.WriteFile(filepath.Join(s.repo, "config"), []byte("[fetch first"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got := s.serve("git-upload-pack 'o/r.git'", s.fakeShell())
@@ -1336,7 +1331,7 @@ func TestServeRefreshesBeforeReceivePack(t *testing.T) {
 	// The upstream gains dev after the worker last fetched.
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
 
-	c.refused("dev belongs to the upstream; push a new branch", "push", "origin", "HEAD:refs/heads/dev")
+	c.refused("push refused: dev: a push may only write to agents/ on GitHub", "push", "origin", "HEAD:refs/heads/dev")
 }
 
 func TestServeDoesNotRefreshARepoWithoutUpstream(t *testing.T) {
@@ -1516,7 +1511,7 @@ func TestLocalRepoHidesNothing(t *testing.T) {
 	head := c.commit("work", "work\n")
 	address := "user-1@relay:o/local.git"
 
-	c.git("push", "-q", address, "HEAD:refs/notes/test")
+	relaytest.Git(t, repo, "fetch", "-q", c.dir, "HEAD:refs/notes/test")
 
 	if got := objectAt(t, repo, "refs/notes/test"); got != head {
 		t.Errorf("refs/notes/test = %q, want %q", got, head)
@@ -1531,7 +1526,6 @@ func TestLocalRepoHidesNothing(t *testing.T) {
 func TestMirroredRepoShowsNoPrivateRefs(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.optIn("refs/dolt/data")
 	relaytest.Git(t, s.upstream, "update-ref", "refs/tags/v1", "main")
 	relaytest.Git(t, s.upstream, "update-ref", "refs/dolt/data", "main")
 	if got := s.relay("sync", "o/r"); got.exit != 0 {
@@ -1560,7 +1554,7 @@ func TestMirroredRepoShowsNoPrivateRefs(t *testing.T) {
 	c.commit("work", "work\n")
 	c.refused("deny updating a hidden ref", "push", "origin", "HEAD:refs/keep/heads/work")
 	// The hook runs although the repo names no directory that has one.
-	c.refused("main belongs to the upstream; push a new branch", "push", "origin", "HEAD:refs/heads/main")
+	c.refused("push refused: main: a push may only write to agents/ on GitHub", "push", "origin", "HEAD:refs/heads/main")
 }
 
 func TestServeRefusesArchive(t *testing.T) {
@@ -2316,12 +2310,12 @@ func TestPushNeverSentSaysWhy(t *testing.T) {
 	// phrase bd would retry on.
 	s.gitleaks("printf 'fetch first\\n' > " + quote(filepath.Join(s.repo, "packed-refs")))
 
-	_, stderr := c.refused("push refused: refs/heads/x: ", "push", "origin", "HEAD:refs/heads/x")
+	_, stderr := c.refused("push refused: o/r: ", "push", "origin", "HEAD:refs/heads/x")
 
 	if !strings.Contains(stderr, "packed-refs") {
 		t.Errorf("the push does not say why it was never sent:\n%s", stderr)
 	}
-	for _, unwanted := range []string{"did not confirm", "push refused: o/r:"} {
+	for _, unwanted := range []string{"did not confirm", "nothing was sent"} {
 		if strings.Contains(stderr, unwanted) {
 			t.Errorf("the push says %q:\n%s", unwanted, stderr)
 		}
@@ -2389,7 +2383,7 @@ func TestPushSharesTheQuarantineOnlyWhereThereIsRoom(t *testing.T) {
 		want  string
 	}{
 		"no room": {true, "the upstream changed (non-fast-forward)"},
-		"room":    {false, "push refused: refs/heads/x: nothing was sent: "},
+		"room":    {false, "push refused: o/r: nothing was sent: "},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -2480,10 +2474,7 @@ var refreshLine = regexp.MustCompile(`last refresh: \d{4}-\d\d-\d\dT\d\d:\d\d:\d
 func TestStatus(t *testing.T) {
 	t.Parallel()
 	s := newServer(t)
-	s.optIn("refs/dolt/data")
-	s.optIn("refs/dolt/beads/")
 	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
-	const policy = "allow refs/dolt/data\nallow refs/dolt/beads/\nprotect .github\n"
 	status := func(want string) served {
 		t.Helper()
 		got := s.relay("status", "O/R")
@@ -2493,7 +2484,7 @@ func TestStatus(t *testing.T) {
 		return got
 	}
 
-	got := status(policy + "last refresh: never\ndiffers refs/heads/dev\ndiffers refs/heads/main\n")
+	got := status("last refresh: never\ndiffers refs/heads/dev\ndiffers refs/heads/main\n")
 	if managed := objectAt(t, s.repo, "refs/heads"); got.stderr != "" || managed != "" {
 		t.Errorf("status said %q and installed %q", got.stderr, managed)
 	}
@@ -2501,24 +2492,24 @@ func TestStatus(t *testing.T) {
 	if got := s.relay("sync"); got.exit != 0 {
 		t.Fatalf("sync = %+v", got)
 	}
-	status(policy + "last refresh: then\nsame refs/heads/dev\nsame refs/heads/main\n")
+	status("last refresh: then\nsame refs/heads/dev\nsame refs/heads/main\n")
 
 	s.upstreamCommit("added")
 	relaytest.Git(t, s.repo, "update-ref", "refs/heads/extra", "refs/heads/dev")
-	status(policy + "last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
+	status("last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
 
 	if err := os.Rename(s.upstream, s.upstream+".away"); err != nil {
 		t.Fatal(err)
 	}
 	// The last fetch saw the commit the status above found.
-	got = status(policy + "last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
+	got = status("last refresh: then\nsame refs/heads/dev\ndiffers refs/heads/extra\ndiffers refs/heads/main\n")
 	if !strings.Contains(got.stderr, "cannot reach the upstream") {
 		t.Errorf("status with the upstream down warned %q", got.stderr)
 	}
 
 	plain := s.newRepo("o/plain")
 	relaytest.Git(t, plain, "fetch", "-q", s.upstream+".away", "main:refs/heads/kept")
-	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "protect .github\nlast refresh: never\n" || got.stderr != "" {
+	if got := s.relay("status", "o/plain"); got.exit != 0 || got.stdout != "last refresh: never\n" || got.stderr != "" {
 		t.Errorf("status of a repo without an upstream = %+v", got)
 	}
 }
@@ -2563,22 +2554,15 @@ func TestPushToAProtectedPath(t *testing.T) {
 		c.git("add", path)
 		c.git("commit", "-q", "-m", branch)
 	}
-	policy := func(args ...string) {
-		t.Helper()
-		if got := s.relay(append([]string{"policy", "o/r"}, args...)...); got.exit != 0 {
-			t.Fatalf("policy %q = %+v", args, got)
-		}
-	}
-
 	change("workflow", ".github/workflows/ci.yml")
-	c.refused("push refused: workflow changes .github, a protected path", "push", "origin", "workflow")
+	c.refused("push refused: workflow: changes .github/workflows/ci.yml, which is protected", "push", "origin", "workflow")
 	change("infra", "infra/main.tf")
 	c.git("push", "-q", "origin", "infra")
 
-	policy("--protect", "infra/", "--unprotect", ".github")
+	s.editPolicy("branches/protected_files.rego", `protected := {".github"}`, `protected := {"infra/"}`)
 	c.git("push", "-q", "origin", "workflow")
 	change("more-infra", "infra/more.tf")
-	c.refused("push refused: more-infra changes infra, a protected path", "push", "origin", "more-infra")
+	c.refused("push refused: more-infra: changes infra/more.tf, which is protected", "push", "origin", "more-infra")
 }
 
 // A branch from before the upstream moved a file into .github/ edits it at its
@@ -2605,6 +2589,6 @@ func TestPushThatAMergeCarriesIntoAProtectedPath(t *testing.T) {
 	upstream.Commit(t, "move", nil)
 	upstream.Git(t, "push", "-q", s.upstream, "main")
 
-	c.refused("push refused: edit changes .github, a protected path, once merged into main", "push", "origin", "edit")
+	c.refused("push refused: edit: changes .github/ci.yml, which is protected", "push", "origin", "edit")
 	c.git("push", "-q", "origin", "other")
 }

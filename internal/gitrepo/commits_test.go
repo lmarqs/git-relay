@@ -73,23 +73,13 @@ func (v vetting) orphan(t *testing.T, branch string) {
 // touches returns the first of paths that the files of r change.
 func (v vetting) touches(t *testing.T, r relay.Range, paths ...string) string {
 	t.Helper()
-	got := firstChanged(v.files(t, r), paths...)
-	old, err := v.repo.Commits().Touches(context.Background(), r, paths)
-	if err != nil || old != got {
-		t.Errorf("Touches = %q, %v; Files changes %q", old, err, got)
-	}
-	return got
+	return firstChanged(v.files(t, r), paths...)
 }
 
 // blobOver returns the path of the first file of r larger than limit.
 func (v vetting) blobOver(t *testing.T, r relay.Range, limit int64) string {
 	t.Helper()
-	got := firstOver(v.files(t, r), limit)
-	old, err := v.repo.Commits().BlobOver(context.Background(), r, limit)
-	if err != nil || old != quotedIfUnusual(got) {
-		t.Errorf("BlobOver = %q, %v; Files has %q", old, err, got)
-	}
-	return got
+	return firstOver(v.files(t, r), limit)
 }
 
 func toVet(s relay.Snapshot, ref, commit string) relay.Range {
@@ -148,7 +138,7 @@ func TestIsAncestor(t *testing.T) {
 	}
 }
 
-func TestHasOctopus(t *testing.T) {
+func TestListShowsAnOctopus(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
 	var sides []string
@@ -165,11 +155,9 @@ func TestHasOctopus(t *testing.T) {
 		return id
 	}
 	hasOctopus := func(commit string) bool {
-		found, err := v.repo.Commits().HasOctopus(context.Background(), toVet(mirrored, workerBranch, commit))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return found
+		return slices.ContainsFunc(v.list(t, toVet(mirrored, workerBranch, commit)), func(c relay.Commit) bool {
+			return c.Parents > 2
+		})
 	}
 
 	if hasOctopus(merge(sides[0])) {
@@ -284,7 +272,7 @@ func TestTouches(t *testing.T) {
 			tip := c.tip(t, v)
 
 			if got := v.touches(t, toVet(mirrored, workerBranch, tip), ".github"); (got == ".github") != c.want {
-				t.Errorf("Touches = %q, want a change: %v", got, c.want)
+				t.Errorf("Files changes = %q, want a change: %v", got, c.want)
 			}
 		})
 	}
@@ -305,7 +293,7 @@ func TestTouchesNamesTheFirstPathChanged(t *testing.T) {
 		{nil, ""},
 	} {
 		if got := v.touches(t, r, c.paths...); got != c.want {
-			t.Errorf("Touches(%q) = %q, want %q", c.paths, got, c.want)
+			t.Errorf("Files changes(%q) = %q, want %q", c.paths, got, c.want)
 		}
 	}
 }
@@ -335,7 +323,7 @@ func TestBlobOver(t *testing.T) {
 			tip := v.commit(t, map[string]string{c.file: zeros(c.size)})
 
 			if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != c.want {
-				t.Errorf("BlobOver = %q, want %q", got, c.want)
+				t.Errorf("Files over the limit = %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -360,7 +348,7 @@ func TestBlobOverAtTheDoltLimit(t *testing.T) {
 
 			r := toVet(mirrored, "refs/dolt/data", tip)
 			if got := v.blobOver(t, r, doltLimit); got != c.want {
-				t.Errorf("BlobOver = %q, want %q", got, c.want)
+				t.Errorf("Files over the limit = %q, want %q", got, c.want)
 			}
 		})
 	}
@@ -378,7 +366,7 @@ func TestBlobOverNamesAFileThatOnlyAMergeResolutionAdds(t *testing.T) {
 	got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit)
 
 	if want := "in\nmerge"; got != want {
-		t.Errorf("BlobOver = %q, want %q", got, want)
+		t.Errorf("Files over the limit = %q, want %q", got, want)
 	}
 }
 
@@ -390,7 +378,7 @@ func TestBlobOverNamesAFileOfARootCommit(t *testing.T) {
 	tip := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
 
 	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
-		t.Errorf("BlobOver = %q, want big.bin", got)
+		t.Errorf("Files over the limit = %q, want big.bin", got)
 	}
 }
 
@@ -407,7 +395,7 @@ func TestBlobOverReportsABlobWithoutAPath(t *testing.T) {
 	got := v.blobOver(t, toVet(mirrored, workerBranch, tag), blobLimit)
 
 	if got != blob {
-		t.Errorf("BlobOver = %q, want the object's id %q", got, blob)
+		t.Errorf("Files over the limit = %q, want the object's id %q", got, blob)
 	}
 }
 
@@ -419,7 +407,7 @@ func TestBlobOverIgnoresWhatTheUpstreamHas(t *testing.T) {
 	tip := v.commit(t, map[string]string{"f": "1"})
 
 	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "" {
-		t.Errorf("BlobOver = %q, want none", got)
+		t.Errorf("Files over the limit = %q, want none", got)
 	}
 }
 
@@ -472,14 +460,14 @@ func TestRanges(t *testing.T) {
 
 		for ref, want := range map[string]string{doltData: "", "refs/dolt/other": "table", workerBranch: "table"} {
 			if got := v.blobOver(t, toVet(s, ref, update), blobLimit); got != want {
-				t.Errorf("a push to %s: BlobOver = %q, want %q", ref, got, want)
+				t.Errorf("a push to %s: over the limit = %q, want %q", ref, got, want)
 			}
 		}
 
 		v.orphan(t, "compacted")
 		root := v.commit(t, map[string]string{"manifest": "three", "part": zeros(blobLimit + 2)})
 		if got := v.blobOver(t, toVet(s, doltData, root), blobLimit); got != "part" {
-			t.Errorf("an unrelated root: BlobOver = %q, want part", got)
+			t.Errorf("an unrelated root: over the limit = %q, want part", got)
 		}
 	})
 }
@@ -501,7 +489,7 @@ func TestCommitsSeeQuarantinedObjects(t *testing.T) {
 		t.Errorf("Kind = %v, %v; want DoltStore", kind, err)
 	}
 	if got := v.blobOver(t, toVet(mirrored, workerBranch, tip), blobLimit); got != "big.bin" {
-		t.Errorf("BlobOver = %q, want big.bin", got)
+		t.Errorf("Files over the limit = %q, want big.bin", got)
 	}
 }
 
@@ -513,36 +501,24 @@ func TestCommitsReportGitFailure(t *testing.T) {
 
 	calls := map[string]func() error{
 		"Kind":                  func() error { _, err := commits.Kind(ctx, absentObject); return err },
+		"Kind of a tag":         func() error { _, err := commits.Kind(ctx, absentObject+"^{}"); return err },
 		"IsAncestor of missing": func() error { _, err := commits.IsAncestor(ctx, absentObject, v.base); return err },
 		"IsAncestor to missing": func() error { _, err := commits.IsAncestor(ctx, v.base, absentObject); return err },
-		"HasOctopus":            func() error { _, err := commits.HasOctopus(ctx, absentRange); return err },
-		"Touches":               func() error { _, err := commits.Touches(ctx, absentRange, []string{".github"}); return err },
-		"MergeTouches": func() error {
-			_, err := commits.MergeTouches(ctx, relay.Merge{New: absentObject, Into: v.base}, []string{".github"})
+		"List":                  func() error { _, err := commits.List(ctx, absentRange); return err },
+		"Files":                 func() error { _, err := commits.Files(ctx, absentRange); return err },
+		"MergeFiles": func() error {
+			_, err := commits.MergeFiles(ctx, relay.Merge{New: absentObject, Into: v.base})
 			return err
 		},
-		"BlobOver": func() error { _, err := commits.BlobOver(ctx, absentRange, blobLimit); return err },
 	}
 	for name, call := range calls {
 		if err := call(); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-
-	big := v.commit(t, map[string]string{"big.bin": zeros(blobLimit + 1)})
-	fakeGit(t, v.repo, on("log", "exit 1"))
-	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, big), blobLimit); err == nil {
-		t.Error("BlobOver: no error when log fails")
-	}
-
-	tip := v.commit(t, map[string]string{"f": "1"})
-	fakeGit(t, v.repo, on("cat-file", "exit 1"))
-	if _, err := commits.BlobOver(ctx, toVet(mirrored, workerBranch, tip), blobLimit); err == nil {
-		t.Error("BlobOver: no error when cat-file fails")
-	}
 }
 
-func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
+func TestFilesSeeASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 	t.Parallel()
 	v := newVetting(t)
 	relaytest.Git(t, v.repo.Path(), "config", "diff.ignoreSubmodules", "all")
@@ -552,11 +528,11 @@ func TestTouchesSeesASubmoduleWhateverTheConfigIgnores(t *testing.T) {
 	v.publish(t, tip)
 
 	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor"); got != "vendor" {
-		t.Errorf("Touches = %q, want vendor", got)
+		t.Errorf("Files changes = %q, want vendor", got)
 	}
 	// What is below a submodule changes with it.
 	if got := v.touches(t, toVet(mirrored, workerBranch, tip), "vendor/sdk/config.yml"); got != "vendor/sdk/config.yml" {
-		t.Errorf("Touches = %q, want vendor/sdk/config.yml", got)
+		t.Errorf("Files changes = %q, want vendor/sdk/config.yml", got)
 	}
 }
 
@@ -575,10 +551,10 @@ func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
 	r := toVet(mirrored, workerBranch, signed)
 
 	if got := v.touches(t, r, ".github"); got != ".github" {
-		t.Errorf("Touches = %q, want .github", got)
+		t.Errorf("Files changes = %q, want .github", got)
 	}
 	if got := v.blobOver(t, r, blobLimit); got != ".github/x.yml" {
-		t.Errorf("BlobOver = %q, want .github/x.yml", got)
+		t.Errorf("Files over the limit = %q, want .github/x.yml", got)
 	}
 	if got := v.list(t, r); len(got) != 1 || got[0].ID != signed || got[0].Message != message {
 		t.Errorf("List = %+v, want %s alone", got, signed)
@@ -586,7 +562,7 @@ func TestCommitsWhereTheConfigShowsSignatures(t *testing.T) {
 }
 
 // Each case returns the pushed commit, having set the upstream's branches.
-func TestMergeTouches(t *testing.T) {
+func TestMergeFiles(t *testing.T) {
 	t.Parallel()
 	const workflow = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n      - run: make test\n"
 	const main, develop = "refs/relay/heads/main", "refs/relay/heads/develop"
@@ -761,10 +737,6 @@ func TestMergeTouches(t *testing.T) {
 
 			if got := firstChanged(files, ".github"); err != nil || (got == ".github") != c.want {
 				t.Errorf("MergeFiles = %+v, %v; want a change: %v", files, err, c.want)
-			}
-			old, err := v.repo.Commits().MergeTouches(context.Background(), merge, []string{".github"})
-			if err != nil || (old == ".github") != c.want {
-				t.Errorf("MergeTouches = %q, %v; want a change: %v", old, err, c.want)
 			}
 		})
 	}

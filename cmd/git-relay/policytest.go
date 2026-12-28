@@ -17,9 +17,6 @@ func testPolicy(ctx context.Context, dir string, checks []string) int {
 	return 0
 }
 
-// checkNames are the checks that a policy may name.
-func checkNames(settings) []string { return nil }
-
 // unlessMissing lets a policy be tested where git-relay is not installed.
 func unlessMissing(s settings, err error) (settings, error) {
 	if !errors.Is(err, fs.ErrNotExist) {

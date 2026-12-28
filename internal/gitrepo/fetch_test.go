@@ -61,7 +61,6 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 	u.work.Git(t, "tag", "-a", "-m", "release", "v1")
 	tag := u.work.Git(t, "rev-parse", "refs/tags/v1")
 	u.push(t, main+":refs/heads/master", main+":refs/heads/agents/fix", "refs/tags/v1", main+":refs/dolt/data")
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 
 	fetched := fetch(t, r)
 	u.push(t, main+":refs/heads/later", ":refs/tags/v1")
@@ -71,15 +70,13 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 	}
 
 	want := relay.Snapshot{
-		Upstream:   u.dir,
-		Head:       "master",
-		Heads:      map[string]string{"master": main},
-		Agents:     map[string]string{"fix": main},
-		Tags:       map[string]string{"v1": tag},
-		Dolt:       map[string]string{"data": main},
-		DoltPolicy: []string{"refs/dolt/data"},
-
-		ProtectedPaths: []string{".github"},
+		Upstream:     u.dir,
+		Head:         "master",
+		BranchPrefix: "agents/",
+		Heads:        map[string]string{"master": main},
+		Agents:       map[string]string{"fix": main},
+		Tags:         map[string]string{"v1": tag},
+		Dolt:         map[string]string{"data": main},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Snapshot = %+v, want %+v", got, want)
@@ -92,31 +89,61 @@ func TestSnapshotReadsTheLastFetch(t *testing.T) {
 	}
 }
 
-func TestFetchDropsDoltRefsThePolicyNoLongerOptsIn(t *testing.T) {
+func TestFetchSplitsTheBranchesByThePrefix(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	u := newUpstream(t, r)
 	main := u.work.Commit(t, "one", nil)
-	u.push(t, main+":refs/heads/main", main+":refs/dolt/data")
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
-	fetch(t, r)
+	all := []string{"agents/fix", "bot-", "bot--y", "bots/x", "main"}
+	for _, name := range all {
+		u.push(t, main+":refs/heads/"+name)
+	}
 
-	editPolicy(t, r, nil, []string{"refs/dolt/data"})
+	for prefix, agents := range map[string]map[string]string{
+		"agents/": {"fix": "agents/fix"},
+		"bots/":   {"x": "bots/x"},
+		// "bot-" itself would be left with no name.
+		"bot-": {"-y": "bot--y"},
+		"":     {},
+	} {
+		r.SetBranchPrefix(prefix)
+
+		s := fetch(t, r)
+
+		heads := slices.DeleteFunc(slices.Clone(all), func(name string) bool {
+			return slices.Contains(slices.Collect(maps.Values(agents)), name)
+		})
+		if got := slices.Sorted(maps.Keys(s.Heads)); s.BranchPrefix != prefix || !slices.Equal(got, heads) {
+			t.Errorf("under %q: Heads = %q, want %q", prefix, got, heads)
+		}
+		if got, want := slices.Sorted(maps.Keys(s.Agents)), slices.Sorted(maps.Keys(agents)); !slices.Equal(got, want) {
+			t.Errorf("under %q: Agents = %q, want %q", prefix, got, want)
+		}
+	}
+}
+
+func TestFetchBringsEveryDoltRef(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	u := newUpstream(t, r)
+	main := u.work.Commit(t, "one", nil)
+	u.push(t, main+":refs/heads/main", main+":refs/dolt/data", main+":refs/dolt/other/store")
+
 	s := fetch(t, r)
 
-	if len(s.Dolt) > 0 {
-		t.Errorf("Dolt = %v, want none", s.Dolt)
+	want := map[string]string{"data": main, "other/store": main}
+	if !maps.Equal(s.Dolt, want) {
+		t.Errorf("Dolt = %v, want %v", s.Dolt, want)
 	}
 }
 
 func TestFetchWithoutUpstream(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 
 	s := fetch(t, r)
 
-	if s.Upstream != "" || s.Head != "main" || !slices.Equal(s.DoltPolicy, []string{"refs/dolt/data"}) {
+	if s.Upstream != "" || s.Head != "main" || s.Dolt != nil {
 		t.Errorf("Fetch = %+v", s)
 	}
 	if count := len(s.Heads) + len(s.Agents) + len(s.Tags) + len(s.Dolt); count != 0 {

@@ -15,24 +15,24 @@ func TestViewOf(t *testing.T) {
 		{
 			name: "maps agent branches and keeps the upstream's names",
 			in: Snapshot{
-				Upstream:   "https://github.com/o/r",
-				Head:       "main",
-				Heads:      map[string]string{"main": "m", "x": "upx", "foo": "f", "a/b": "ab"},
-				Agents:     map[string]string{"fix/x": "a1", "x": "agx", "foo/bar": "fb", "a": "aa", "foobar": "fx"},
-				Tags:       map[string]string{"v1": "t"},
-				Dolt:       map[string]string{"data": "d", "other": "o"},
-				DoltPolicy: []string{"refs/dolt/data"},
+				Upstream: "https://github.com/o/r",
+				Head:     "main",
+				Heads:    map[string]string{"main": "m", "x": "upx", "foo": "f", "a/b": "ab"},
+				Agents:   map[string]string{"fix/x": "a1", "x": "agx", "foo/bar": "fb", "a": "aa", "foobar": "fx"},
+				Tags:     map[string]string{"v1": "t"},
+				Dolt:     map[string]string{"data": "d", "other/store": "o"},
 			},
 			want: View{
 				Refs: map[string]string{
-					"refs/heads/main":   "m",
-					"refs/heads/x":      "upx",
-					"refs/heads/foo":    "f",
-					"refs/heads/a/b":    "ab",
-					"refs/heads/fix/x":  "a1",
-					"refs/heads/foobar": "fx",
-					"refs/tags/v1":      "t",
-					"refs/dolt/data":    "d",
+					"refs/heads/main":       "m",
+					"refs/heads/x":          "upx",
+					"refs/heads/foo":        "f",
+					"refs/heads/a/b":        "ab",
+					"refs/heads/fix/x":      "a1",
+					"refs/heads/foobar":     "fx",
+					"refs/tags/v1":          "t",
+					"refs/dolt/data":        "d",
+					"refs/dolt/other/store": "o",
 				},
 				Head:    "main",
 				Skipped: []string{"a", "foo/bar"},
@@ -57,23 +57,6 @@ func TestViewOf(t *testing.T) {
 				t.Errorf("Skipped = %q, want %q", got.Skipped, tt.want.Skipped)
 			}
 		})
-	}
-}
-
-func TestViewOfDoltPolicyPrefixes(t *testing.T) {
-	s := Snapshot{Dolt: map[string]string{"data": "d", "data/x": "x", "database/x": "y"}}
-	tests := []struct {
-		pattern string
-		want    map[string]string
-	}{
-		{"refs/dolt/data/", map[string]string{"refs/dolt/data/x": "x"}},
-		{"refs/dolt/data", map[string]string{"refs/dolt/data": "d"}},
-	}
-	for _, tt := range tests {
-		s.DoltPolicy = []string{tt.pattern}
-		if got := ViewOf(s).Refs; !maps.Equal(got, tt.want) {
-			t.Errorf("ViewOf with policy %q = %v, want %v", tt.pattern, got, tt.want)
-		}
 	}
 }
 

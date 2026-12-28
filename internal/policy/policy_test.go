@@ -270,7 +270,7 @@ func TestAMissingFactIsAnError(t *testing.T) {
 		{"tags", checked([]any{map[string]any{"rule": "key"}}), "input.checks.gitleaks[0].commit"},
 		{"tags", checked(nil), "input.checks.gitleaks"},
 		{"tags", checked("none"), "input.checks.gitleaks"},
-		{"tags", but("files", []relay.File{{Path: "a"}}), "input.files[0].commit"},
+		{"tags", but("files", []any{map[string]any{"path": "a", "size": 0}}), "input.files[0].commit"},
 		{"tags", but("on_github", "yes"), "input.on_github"},
 	} {
 		if got, err := p.Ask(context.Background(), test.folder, test.input); err == nil || !strings.Contains(err.Error(), test.want+" ") {

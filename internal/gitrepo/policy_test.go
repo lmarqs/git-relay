@@ -221,12 +221,12 @@ func TestProtectedPaths(t *testing.T) {
 	}
 	assertProtected := func(want ...string) {
 		t.Helper()
-		s, err := r.Snapshot(context.Background())
+		got, err := protectedPaths(context.Background(), policyPath(r))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(s.ProtectedPaths, want) {
-			t.Errorf("ProtectedPaths = %q, want %q", s.ProtectedPaths, want)
+		if !slices.Equal(got, want) {
+			t.Errorf("protectedPaths = %q, want %q", got, want)
 		}
 	}
 
@@ -287,8 +287,8 @@ func TestADamagedPolicyProtectsWhatItSaysOrFails(t *testing.T) {
 		if err := os.WriteFile(policyPath(r), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		s, err := r.Snapshot(context.Background())
-		got := strings.Join(s.ProtectedPaths, " ")
+		paths, err := protectedPaths(context.Background(), policyPath(r))
+		got := strings.Join(paths, " ")
 		if err == nil && got == "" {
 			got = "none"
 		}
@@ -300,8 +300,8 @@ func TestADamagedPolicyProtectsWhatItSaysOrFails(t *testing.T) {
 	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), policyPath(r)); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := r.Snapshot(context.Background()); err == nil {
-		t.Errorf("with a link to nothing: %q, want an error", s.ProtectedPaths)
+	if paths, err := protectedPaths(context.Background(), policyPath(r)); err == nil {
+		t.Errorf("with a link to nothing: %q, want an error", paths)
 	}
 	if err := r.EditPolicy(context.Background(), PolicyEdit{Add: []string{"refs/dolt/data"}}); err == nil {
 		t.Error("an edit replaced a link to nothing")

@@ -20,8 +20,6 @@ var ErrNotFound = errors.New("no such repository")
 
 const (
 	branchPrefix = "refs/heads/"
-	// The upstream keeps workers' branches under this name.
-	agentsDir = "agents/"
 
 	defaultFetchTimeout = 30 * time.Second
 )
@@ -34,6 +32,7 @@ var (
 // Repo is one bare repository.
 type Repo struct {
 	dir                    string
+	branchPrefix           string // of the upstream's branches that were pushed here; "" for none
 	fetchTimeout, lockWait time.Duration
 	gitPath                string // "" is git from PATH; only tests set it
 	// context.WithTimeout; only tests replace it, to start the clock later.
@@ -42,7 +41,8 @@ type Repo struct {
 
 func repoAt(dir string) *Repo {
 	return &Repo{
-		dir: dir, fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
+		dir: dir, branchPrefix: relay.DefaultBranchPrefix,
+		fetchTimeout: defaultFetchTimeout, lockWait: defaultLockWait, withTimeout: context.WithTimeout,
 	}
 }
 
@@ -131,6 +131,10 @@ func (r *Repo) LimitFetch(d time.Duration) {
 	}
 }
 
+// SetBranchPrefix sets which of the upstream's branches are shown without it, as
+// the ones pushed here: those below prefix, or none when it is "".
+func (r *Repo) SetBranchPrefix(prefix string) { r.branchPrefix = prefix }
+
 // Snapshot returns what the last fetch saw, without contacting the upstream. A
 // fetch that failed after listing the upstream may already have dropped the refs
 // the upstream no longer lists.
@@ -139,19 +143,11 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
-	policy, err := r.doltPolicy(ctx)
-	if err != nil {
-		return relay.Snapshot{}, err
-	}
-	protected, err := protectedPaths(ctx, filepath.Join(r.dir, policyFile))
-	if err != nil {
-		return relay.Snapshot{}, err
-	}
 	head, err := r.symrefBranch(ctx, "HEAD", branchPrefix)
 	if err != nil {
 		return relay.Snapshot{}, err
 	}
-	s := relay.Snapshot{Upstream: url, Head: head, DoltPolicy: policy, ProtectedPaths: protected}
+	s := relay.Snapshot{Upstream: url, Head: head, BranchPrefix: r.branchPrefix}
 	if url == "" {
 		return s, nil
 	}
@@ -172,13 +168,21 @@ func (r *Repo) Snapshot(ctx context.Context) (relay.Snapshot, error) {
 	for ref, held := range held {
 		object := held.object
 		namespace, name, _ := strings.Cut(strings.TrimPrefix(ref, relayPrefix), "/")
-		if agent, worker := strings.CutPrefix(name, agentsDir); namespace == "heads" && worker {
+		if agent, below := r.belowPrefix(name); namespace == "heads" && below {
 			s.Agents[agent] = object
 			continue
 		}
 		byNamespace[namespace][name] = object
 	}
 	return s, nil
+}
+
+// belowPrefix returns what the branch name is shown as when it is one below the
+// prefix. One that would be left with no name Git takes, as "bot-" and "bot-.x"
+// would under the prefix "bot-", is not.
+func (r *Repo) belowPrefix(name string) (shown string, below bool) {
+	shown, below = strings.CutPrefix(name, r.branchPrefix)
+	return shown, below && r.branchPrefix != "" && shown != "" && !strings.ContainsAny(shown[:1], "./")
 }
 
 // Installed maps every branch, tag and Dolt ref to what it holds.

@@ -33,7 +33,7 @@ type LogIn func(ctx context.Context, url string) (relay.Login, error)
 type Session struct{ Repo, URL, Quarantine string }
 
 const (
-	maxPublications = 100
+	maxPublications = relay.MaxRefs
 	// How long a killed git may hold its pipes open before they are closed.
 	pipeWait = 5 * time.Second
 	// The upstream writes to stderr as much as it likes; stdout has room for a

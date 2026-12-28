@@ -1,0 +1,417 @@
+package relaytest_test
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/lmarqs/git-relay/internal/relaytest"
+)
+
+// writePolicy makes content the file of the server's policy.
+func (s *server) writePolicy(file, content string) {
+	s.t.Helper()
+	if err := os.WriteFile(s.path("policy", file), []byte(content), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *server) readPolicy(file string) string {
+	s.t.Helper()
+	content, err := os.ReadFile(s.path("policy", file))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return string(content)
+}
+
+// editPolicy replaces old, which the file must hold, with new.
+func (s *server) editPolicy(file, old, new string) {
+	s.t.Helper()
+	content := s.readPolicy(file)
+	if !strings.Contains(content, old) {
+		s.t.Fatalf("%s does not hold %q", file, old)
+	}
+	s.writePolicy(file, strings.Replace(content, old, new, 1))
+}
+
+func (s *server) removePolicy(file string) {
+	s.t.Helper()
+	if err := os.Remove(s.path("policy", file)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// uncomment enables the rules that the starter file holds as comments.
+func (s *server) uncomment(file string) {
+	s.t.Helper()
+	before, rules, found := strings.Cut(s.readPolicy(file), "# import ")
+	if !found {
+		s.t.Fatalf("%s holds no commented rules", file)
+	}
+	var enabled strings.Builder
+	for line := range strings.Lines("# import " + rules) {
+		enabled.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "#"), " "))
+	}
+	s.writePolicy(file, before+enabled.String())
+}
+
+// allowTags replaces the starter's rules for tags with none that refuses.
+func (s *server) allowTags() {
+	s.t.Helper()
+	s.writePolicy("tags/tags.rego", "package relay.tags\n\ndeny contains \"never\" if false\n")
+	s.removePolicy("tags/tags_test.rego")
+}
+
+const unknownKey = "unknown key: its name starts with neither worker- nor user-"
+
+func TestARefusedKeySeesNothing(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	for command, verb := range map[string]string{
+		"git-upload-pack 'o/r.git'":  "fetch",
+		"git upload-pack 'o/r.git'":  "fetch",
+		"git-receive-pack 'o/r.git'": "push",
+		"git receive-pack 'o/r.git'": "push",
+	} {
+		got := s.serve(command, s.fakeShell(), "GIT_ACTOR=intruder")
+		want := verb + " refused: o/r: " + unknownKey + "\n"
+		if got.exit != 1 || got.stdout != "" || got.stderr != want {
+			t.Errorf("%s = %+v, want exit 1 and %q", command, got, want)
+		}
+	}
+	// No refresh was started, and no hook linked.
+	if refs := allRefs(t, s.repo); refs != "" {
+		t.Errorf("the repo was refreshed:\n%s", refs)
+	}
+	if _, err := os.Lstat(hooks(s.repo)); err == nil {
+		t.Error("a hook was linked")
+	}
+
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	for _, args := range [][]string{
+		{"push", "intruder@relay:o/r.git", "HEAD:refs/heads/x"}, {"ls-remote", "intruder@relay:o/r.git"},
+	} {
+		listed, stderr := c.refused(unknownKey, args...)
+		if listed != "" || strings.Contains(stderr, "main") {
+			t.Errorf("git %q showed %q, %q", args, listed, stderr)
+		}
+	}
+}
+
+// Each refusal of the relay and of the starter policy, over SSH.
+func TestRefusals(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.newRepo("o/plain")
+	relaytest.Git(t, s.upstream, "update-ref", "refs/heads/dev", "main")
+	c := s.clone("worker-1")
+	c.git("checkout", "-q", "-b", "x")
+	c.commit("work", "work\n")
+	c.git("push", "-q", "origin", "x")
+	// What the refusals below refresh is then already there.
+	c.git("fetch", "-q", "origin")
+	c.git("checkout", "-q", "-b", "rewritten", "origin/main")
+	c.commit("other", "other\n")
+	c.git("tag", "v1")
+	c.git("tag", "-a", "-m", "blob", "of-a-blob", "HEAD:file")
+	blob := c.git("rev-parse", "HEAD:file")
+	for _, side := range []string{"a", "b"} {
+		c.git("checkout", "-q", "-b", side, "origin/main")
+		c.commit(side, side)
+	}
+	c.git("checkout", "-q", "-b", "octopus", "origin/main")
+	c.git("merge", "-q", "--no-ff", "-m", "three", "a", "b")
+	octopus := c.git("rev-parse", "HEAD")
+	c.git("checkout", "-q", "-b", "big", "origin/main")
+	c.commit("big.bin", strings.Repeat("\x00", 5<<20+1))
+	upstream, relayed := allRefs(t, s.upstream), allRefs(t, s.repo)
+
+	for _, test := range []struct {
+		want string
+		args []string
+	}{
+		{"refs/tags/v1: this policy lets nobody push tags to GitHub", []string{"refs/tags/v1"}},
+		{"dev: a push may only write to agents/ on GitHub", []string{"rewritten:refs/heads/dev"}},
+		{"x: this policy does not let you delete a branch", []string{":refs/heads/x"}},
+		{"x: this policy does not let you rewrite a branch", []string{"+rewritten:refs/heads/x"}},
+		{"octopus: commit " + octopus + " merges more than 2 parents", []string{"octopus"}},
+		{"big: big.bin is over 5MiB", []string{"big"}},
+		{"refs/notes/x: is not a branch, a tag or a Dolt ref", []string{"HEAD:refs/notes/x"}},
+		{"blob: requires a commit", []string{blob + ":refs/heads/blob"}},
+		{"refs/dolt/data: requires a Dolt manifest", []string{"HEAD:refs/dolt/data"}},
+		{"refs/tags/of-a-blob: requires a commit", []string{"refs/tags/of-a-blob"}},
+		{"dev/y: cannot exist beside dev", []string{"HEAD:refs/heads/dev/y"}},
+	} {
+		c.refused("push refused: "+test.want, append([]string{"push", "origin"}, test.args...)...)
+	}
+	c.refused("push refused: main: this is the default branch; push a new branch",
+		"push", "worker-1@relay:o/plain.git", "HEAD:refs/heads/main")
+
+	if got := allRefs(t, s.upstream); got != upstream {
+		t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+	}
+	if got := allRefs(t, s.repo); got != relayed {
+		t.Errorf("the relay holds\n%s\nwant\n%s", got, relayed)
+	}
+}
+
+func TestAllTheReasonsOfAPushAreShown(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	var refspecs []string
+	for i := range 22 {
+		refspecs = append(refspecs, fmt.Sprintf("HEAD:refs/tags/v%02d", i))
+	}
+
+	// The starter has two reasons for each.
+	_, stderr := c.refused("push refused: o/r: 24 more reasons were left out",
+		append([]string{"push", "origin"}, refspecs...)...)
+
+	if got := strings.Count(stderr, "push refused: refs/tags/"); got != 20 {
+		t.Errorf("%d reasons, want 20:\n%s", got, stderr)
+	}
+}
+
+func TestASecretIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.uncomment("branches/secrets.rego")
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	relaytest.WriteScript(t, s.path("gitleaks"),
+		`echo '{"findings":[{"rule":"key","message":"a key in work, fetch first"}]}'`)
+
+	_, stderr := c.refused("push refused: x: a key in work, f-etch first", "push", "origin", "HEAD:refs/heads/x")
+
+	if retryPhrases.MatchString(stderr) {
+		t.Errorf("the push makes bd sync retry:\n%s", stderr)
+	}
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
+		t.Errorf("the upstream has %q", got)
+	}
+}
+
+func TestAFailingCheckRefuses(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	s.gitleaks("echo 'the scanner broke' >&2; exit 3")
+
+	c.refused(`push refused: x: check "gitleaks": exit status 3: the scanner broke`,
+		"push", "origin", "HEAD:refs/heads/x")
+
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != "" {
+		t.Errorf("the upstream has %q", got)
+	}
+}
+
+func TestChecksAreToldOfThePush(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	head := c.commit("work", "work\n")
+	told := s.path("told")
+	relaytest.WriteScript(t, s.path("gitleaks"), "set -f\n"+
+		`echo "$GIT_RELAY_REPO $GIT_RELAY_ACTOR $GIT_RELAY_KIND $GIT_RELAY_NAME $GIT_RELAY_TARGET $GIT_RELAY_ACTION" >`+
+		quote(told)+"\ngit rev-list $GIT_RELAY_REVISIONS >>"+quote(told)+` || exit 1
+echo '{"findings":[]}'`)
+
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+	got, err := os.ReadFile(told)
+	if want := "o/r worker-1 branch x agents/x create\n" + head + "\n"; err != nil || string(got) != want {
+		t.Errorf("the check was told %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestThePolicyDecidesWhereAWorkerWrites(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.removePolicy("branches/names.rego")
+	s.removePolicy("branches/branches_test.rego")
+	c := s.clone("worker-1")
+	head := c.commit("work", "work\n")
+
+	c.git("push", "-q", "origin", "HEAD:refs/heads/main")
+
+	if got := objectAt(t, s.upstream, "refs/heads/main"); got != head {
+		t.Errorf("the upstream's main is %q, want %q", got, head)
+	}
+}
+
+func TestWhatThePolicyAllowsReachesTheUpstream(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.removePolicy("branches/actions.rego")
+	s.removePolicy("branches/branches_test.rego")
+	s.allowTags()
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+	c.git("commit", "-q", "--amend", "-m", "rewritten")
+	rewritten := c.git("rev-parse", "HEAD")
+	c.git("push", "-q", "-f", "origin", "HEAD:refs/heads/x")
+	if got := objectAt(t, s.upstream, "refs/heads/agents/x"); got != rewritten {
+		t.Errorf("after a rewrite the upstream has %q, want %q", got, rewritten)
+	}
+
+	c.git("tag", "-a", "-m", "release", "v1")
+	tag := c.git("rev-parse", "refs/tags/v1")
+	c.git("push", "-q", "origin", "refs/tags/v1")
+	if got := objectAt(t, s.upstream, "refs/tags/v1"); got != tag {
+		t.Errorf("the upstream's tag is %q, want %q", got, tag)
+	}
+
+	c.git("push", "-q", "origin", ":refs/heads/x", ":refs/tags/v1")
+	if got := allRefs(t, s.upstream); strings.Contains(got, "agents/x") || strings.Contains(got, "v1") {
+		t.Errorf("after the deletions the upstream holds\n%s", got)
+	}
+}
+
+func TestTheBranchPrefixIsASetting(t *testing.T) {
+	t.Parallel()
+	for prefix, upstreamRef := range map[string]string{"bots/": "refs/heads/bots/x", "": "refs/heads/x"} {
+		t.Run(upstreamRef, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t, "relay.branchPrefix="+prefix)
+			s.removePolicy("branches/names.rego")
+			s.removePolicy("branches/branches_test.rego")
+			c := s.clone("worker-1")
+			head := c.commit("work", "work\n")
+
+			c.git("push", "-q", "origin", "HEAD:refs/heads/x")
+
+			if got := objectAt(t, s.upstream, upstreamRef); got != head {
+				t.Errorf("the upstream has %q, want %q", got, head)
+			}
+			c.git("fetch", "-q", "--prune")
+			if got := c.git("rev-parse", "origin/x"); got != head {
+				t.Errorf("the next fetch shows %q, want %q", got, head)
+			}
+		})
+	}
+}
+
+func TestAnEditedPolicyAppliesToTheNextRequest(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	s.writePolicy("repos/closed.rego", "package relay.repos\n\ndeny contains \"closed\" if input.repo == \"o/r\"\n")
+	c.refused("fetch refused: o/r: closed", "fetch", "origin")
+	s.removePolicy("repos/closed.rego")
+	c.git("fetch", "-q", "origin")
+}
+
+// A policy that cannot answer lets nothing through.
+func TestAPolicyThatCannotAnswerRefuses(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		spoil func(*server)
+		verbs []string
+	}{
+		"missing": {func(s *server) {
+			if err := os.RemoveAll(s.path("policy")); err != nil {
+				s.t.Fatal(err)
+			}
+		}, []string{"fetch", "push"}},
+		"broken": {func(s *server) {
+			s.writePolicy("branches/broken.rego", "package relay.branches\n\ndeny contains")
+		}, []string{"fetch", "push"}},
+		"no repos folder": {func(s *server) {
+			if err := os.RemoveAll(s.path("policy", "repos")); err != nil {
+				s.t.Fatal(err)
+			}
+		}, []string{"fetch", "push"}},
+		"a rule of repos failing": {func(s *server) {
+			s.writePolicy("repos/failing.rego",
+				"package relay.repos\n\ndeny contains \"big\" if units.parse_bytes(input.actor) > 0\n")
+		}, []string{"fetch", "push"}},
+		"a rule of branches failing": {func(s *server) {
+			s.writePolicy("branches/failing.rego",
+				"package relay.branches\n\ndeny contains \"big\" if units.parse_bytes(input.name) > 0\n")
+		}, []string{"push"}},
+		"no branches folder": {func(s *server) {
+			if err := os.RemoveAll(s.path("policy", "branches")); err != nil {
+				s.t.Fatal(err)
+			}
+		}, []string{"push"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			client := s.clone("worker-1")
+			client.commit("work", "work\n")
+			upstream, relayed := allRefs(t, s.upstream), allRefs(t, s.repo)
+			c.spoil(s)
+
+			for _, verb := range c.verbs {
+				args := []string{"fetch", "origin"}
+				if verb == "push" {
+					args = []string{"push", "origin", "HEAD:refs/heads/x"}
+				}
+				subject := "o/r"
+				if !slices.Contains(c.verbs, "fetch") {
+					subject = "x"
+				}
+				client.refused(verb+" refused: "+subject+": ", args...)
+			}
+
+			if got := allRefs(t, s.upstream); got != upstream {
+				t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+			}
+			if got := allRefs(t, s.repo); got != relayed {
+				t.Errorf("the relay holds\n%s\nwant\n%s", got, relayed)
+			}
+		})
+	}
+}
+
+// Deleting a and creating a/b, or the reverse, would reach the upstream and then
+// fail here.
+func TestPushThatPutsOneRefInPlaceOfAnotherSendsNothing(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ held, pushed, want string }{
+		"below the deleted one": {"a", "a/b", "push refused: a/b: cannot exist beside a"},
+		"above the deleted one": {"a/b", "a", "push refused: a: cannot exist beside a/b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			s.removePolicy("branches/actions.rego")
+			s.removePolicy("branches/branches_test.rego")
+			client := s.clone("worker-1")
+			client.commit("work", "work\n")
+			client.git("push", "-q", "origin", "HEAD:refs/heads/"+c.held)
+			upstream := allRefs(t, s.upstream)
+
+			client.refused(c.want, "push", "origin", ":refs/heads/"+c.held, "HEAD:refs/heads/"+c.pushed)
+
+			if got := allRefs(t, s.upstream); got != upstream {
+				t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+			}
+		})
+	}
+}
+
+func TestEveryDoltRefIsCarried(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	head := c.commit("manifest", "store\n")
+
+	c.git("push", "-q", "origin", "HEAD:refs/dolt/other/store")
+
+	if got := objectAt(t, s.upstream, "refs/dolt/other/store"); got != head {
+		t.Errorf("the upstream has %q, want %q", got, head)
+	}
+	c.refused("push refused: refs/dolt/other/store: this policy does not let you delete Dolt refs",
+		"push", "origin", ":refs/dolt/other/store")
+}

@@ -75,7 +75,6 @@ func TestFetchThenInstall(t *testing.T) {
 	tag := u.work.Git(t, "rev-parse", "refs/tags/v1")
 	u.push(t, main+":refs/heads/master", main+":refs/heads/dev", main+":refs/heads/foo",
 		agent+":refs/heads/agents/fix", "refs/tags/v1", main+":refs/dolt/data", main+":refs/dolt/other")
-	editPolicy(t, r, []string{"refs/dolt/data"}, nil)
 	u.work.Git(t, "push", "--quiet", r.Path(),
 		agent+":refs/heads/stale", agent+":refs/dolt/other", agent+":refs/keep/heads/keep")
 
@@ -86,6 +85,7 @@ func TestFetchThenInstall(t *testing.T) {
 		"refs/heads/fix":    agent,
 		"refs/tags/v1":      tag,
 		"refs/dolt/data":    main,
+		"refs/dolt/other":   main,
 	}
 	refreshAndCompare := func(step string) {
 		t.Helper()
@@ -112,7 +112,6 @@ func TestFetchThenInstall(t *testing.T) {
 	want["refs/dolt/data"] = data
 	refreshAndCompare("deleted and rewritten upstream")
 
-	editPolicy(t, r, []string{"refs/dolt/data/"}, []string{"refs/dolt/data"})
 	u.push(t, ":refs/dolt/data")
 	u.push(t, data+":refs/dolt/data/x")
 	delete(want, "refs/dolt/data")

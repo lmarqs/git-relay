@@ -81,11 +81,7 @@ func (m mirror) read(ctx context.Context) (s relay.Snapshot, unreached bool, err
 		return s, false, err
 	}
 	if upstream != "" {
-		policy, err := m.doltPolicy(ctx)
-		if err != nil {
-			return s, false, err
-		}
-		if unreached, err := m.download(ctx, upstream, len(policy) > 0); err != nil {
+		if unreached, err := m.download(ctx, upstream); err != nil {
 			return s, unreached, err
 		}
 		if err := os.Remove(m.outagePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -109,7 +105,7 @@ func loginFor(ctx context.Context, upstream string, logIn LogIn) (relay.Login, e
 
 // download brings the upstream into refs/relay. unreached reports a failure that
 // says the upstream could not be reached.
-func (m mirror) download(ctx context.Context, upstream string, dolt bool) (unreached bool, err error) {
+func (m mirror) download(ctx context.Context, upstream string) (unreached bool, err error) {
 	login, err := loginFor(ctx, upstream, m.logIn)
 	if err != nil {
 		// Without a login the upstream is out of reach, but only its source knows
@@ -121,15 +117,12 @@ func (m mirror) download(ctx context.Context, upstream string, dolt bool) (unrea
 		return true, unreachable(login.Token, err)
 	}
 	listed, defaultBranch := parseListing(listing)
-	if err := m.dropStale(ctx, listed, dolt); err != nil {
+	if err := m.dropStale(ctx, listed); err != nil {
 		return false, err
 	}
 	args := []string{
 		"fetch", "--quiet", "--atomic", "--prune", "--no-tags", "--no-write-fetch-head", upstream,
-		refspec("heads"), refspec("tags"),
-	}
-	if dolt {
-		args = append(args, refspec("dolt"))
+		refspec("heads"), refspec("tags"), refspec("dolt"),
 	}
 	if _, err := m.authenticated(ctx, login, args...).run(); err != nil {
 		return true, unreachable(login.Token, err)
@@ -173,11 +166,10 @@ func (r *Repo) heldRefs(ctx context.Context) (map[string]refValue, error) {
 	return r.refs(ctx, relayPrefix+"heads", relayPrefix+"tags", relayPrefix+"dolt")
 }
 
-// dropStale deletes the refs the upstream no longer has, every Dolt one when none
-// is opted in, and every symbolic one, which the fetch would leave as it is. The
-// fetch's own pruning comes too late: in one transaction Git cannot delete foo and
-// create foo/bar.
-func (m mirror) dropStale(ctx context.Context, listed map[string]bool, dolt bool) error {
+// dropStale deletes the refs the upstream no longer has, and every symbolic one,
+// which the fetch would leave as it is. The fetch's own pruning comes too late: in
+// one transaction Git cannot delete foo and create foo/bar.
+func (m mirror) dropStale(ctx context.Context, listed map[string]bool) error {
 	held, err := m.heldRefs(ctx)
 	if err != nil {
 		return err
@@ -185,7 +177,7 @@ func (m mirror) dropStale(ctx context.Context, listed map[string]bool, dolt bool
 	var deletions strings.Builder
 	for ref, held := range held {
 		source := "refs/" + strings.TrimPrefix(ref, relayPrefix)
-		if held.symbolic || !listed[source] || !dolt && strings.HasPrefix(source, doltPatternPrefix) {
+		if held.symbolic || !listed[source] {
 			fmt.Fprintf(&deletions, "delete %s\n", ref)
 		}
 	}

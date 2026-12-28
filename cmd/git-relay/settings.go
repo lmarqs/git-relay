@@ -15,6 +15,7 @@ import (
 	"github.com/lmarqs/git-relay/internal/checks"
 	"github.com/lmarqs/git-relay/internal/gitrepo"
 	"github.com/lmarqs/git-relay/internal/publisher"
+	"github.com/lmarqs/git-relay/internal/relay"
 )
 
 const (
@@ -35,6 +36,7 @@ var (
 type settings struct {
 	root, policy, gitleaks, gitShell string
 	socket, state, appID, protocols  string
+	branchPrefix                     string // "" for none
 	// 0 leaves the limit to what is timed. A push holds its repository's lock: one
 	// that holds it longer than a request waits for it (150 s, internal/gitrepo/lock.go)
 	// makes that request fail.
@@ -44,12 +46,13 @@ type settings struct {
 
 func defaultSettings() settings {
 	return settings{
-		root:     "/srv/git",
-		policy:   "/etc/git-relay/policy",
-		gitleaks: "/usr/local/bin/gitleaks",
-		gitShell: "git-shell",
-		socket:   publisher.DefaultSocket,
-		state:    "/var/lib/git-relay",
+		root:         "/srv/git",
+		policy:       "/etc/git-relay/policy",
+		branchPrefix: relay.DefaultBranchPrefix,
+		gitleaks:     "/usr/local/bin/gitleaks",
+		gitShell:     "git-shell",
+		socket:       publisher.DefaultSocket,
+		state:        "/var/lib/git-relay",
 	}
 }
 
@@ -93,6 +96,8 @@ func (s *settings) set(key, value string) error {
 		return setPath(&s.root, value)
 	case "relay.policy":
 		return setPath(&s.policy, value)
+	case "relay.branchprefix":
+		return setBranchPrefix(&s.branchPrefix, value)
 	case "relay.gitleaks":
 		return setProgram(&s.gitleaks, value)
 	case "relay.gitshell":
@@ -165,6 +170,16 @@ func setCommand(to *string, value string) error {
 	}
 	if strings.TrimSpace(value) == "" {
 		return errors.New("is empty")
+	}
+	*to = value
+	return nil
+}
+
+// setBranchPrefix takes what makes a branch name when one is put after it, and
+// "" for no prefix.
+func setBranchPrefix(to *string, value string) error {
+	if value != "" && !relay.Publishable("refs/heads/"+value+"x") {
+		return fmt.Errorf("%q cannot begin a branch name", value)
 	}
 	*to = value
 	return nil

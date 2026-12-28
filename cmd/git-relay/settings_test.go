@@ -26,6 +26,7 @@ func TestLoadSettings(t *testing.T) {
 [relay]
 	root = /r/
 	policy = /p
+	branchPrefix = bots/
 	gitleaks = scanner
 	gitShell = /bin/shell
 	fetchTimeout = 90s
@@ -43,7 +44,7 @@ func TestLoadSettings(t *testing.T) {
 	command = /c/gitleaks
 `))
 	want := settings{
-		root: "/r", policy: "/p", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
+		root: "/r", policy: "/p", branchPrefix: "bots/", gitleaks: "scanner", gitShell: "/bin/shell", fetchTimeout: 90 * time.Second,
 		socket: "/s.sock", state: "/state", appID: "123", protocols: "https:file", pushTimeout: 2 * time.Minute,
 		checks: []checks.Check{
 			{Name: "licenses", Command: "/c/licenses --strict", Timeout: time.Minute},
@@ -64,9 +65,28 @@ func TestLoadSettingsKeepsTheDefaultsOfWhatIsNotSet(t *testing.T) {
 	}
 }
 
+func TestLoadSettingsBranchPrefix(t *testing.T) {
+	for content, want := range map[string]string{
+		"[relay]\n\troot = /r\n":           "agents/",
+		"[relay]\n\tbranchPrefix =\n":      "",
+		"[relay]\n\tbranchPrefix = bot-\n": "bot-",
+		"[relay]\n\tbranchPrefix = a/b/\n": "a/b/",
+		"[relay]\n\tbranchPrefix = \"\"\n": "",
+	} {
+		t.Setenv(configVariable, writeConfig(t, content))
+		if got, err := loadSettings(context.Background()); err != nil || got.branchPrefix != want {
+			t.Errorf("with %q: branchPrefix = %q, %v; want %q", content, got.branchPrefix, err, want)
+		}
+	}
+}
+
 func TestLoadSettingsRefuses(t *testing.T) {
 	for _, test := range []struct{ content, want string }{
 		{"[relay]\n\troots = /r\n", "relay.roots: unknown setting"},
+		{"[relay]\n\tbranchPrefix = a b/\n", `relay.branchprefix: "a b/" cannot begin a branch name`},
+		{"[relay]\n\tbranchPrefix = /\n", `relay.branchprefix: "/" cannot begin`},
+		{"[relay]\n\tbranchPrefix = a..\n", `relay.branchprefix: "a.." cannot begin`},
+		{"[relay]\n\tbranchPrefix = .a/\n", `relay.branchprefix: ".a/" cannot begin`},
 		{"[relay]\n\troot = r\n", `relay.root: "r" is not an absolute path`},
 		{"[relay]\n\troot\n", `relay.root: "" is not an absolute path`},
 		{"[relay]\n\tgitleaks = bin/gitleaks\n", `relay.gitleaks: "bin/gitleaks" is not an absolute path`},

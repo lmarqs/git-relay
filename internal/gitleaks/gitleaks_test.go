@@ -101,7 +101,7 @@ func read(t *testing.T, path string) string {
 	return string(content)
 }
 
-func scan(t *testing.T, bin, repo string, r relay.Range) relay.Findings {
+func scan(t *testing.T, bin, repo string, r relay.Range) Findings {
 	t.Helper()
 	findings, err := Scanner(bin, repo)(context.Background(), r)
 	if err != nil {
@@ -110,7 +110,7 @@ func scan(t *testing.T, bin, repo string, r relay.Range) relay.Findings {
 	return findings
 }
 
-var oneLeak = relay.Findings{Found: true, Fingerprints: []string{"abc123:s.txt:fake-rule:1"}}
+var oneLeak = Findings{Found: true, Fingerprints: []string{"abc123:s.txt:fake-rule:1"}}
 
 func TestScanFindsSecrets(t *testing.T) {
 	s := newFixture(t)
@@ -141,7 +141,7 @@ func TestScanCleanRange(t *testing.T) {
 
 	got := scan(t, bin, s.repo, relay.ToVet(upstream, relay.Update{Ref: "refs/dolt/data", New: update}))
 
-	if !reflect.DeepEqual(got, relay.Findings{}) {
+	if !reflect.DeepEqual(got, Findings{}) {
 		t.Errorf("findings = %+v, want none", got)
 	}
 	if args := read(t, log); !strings.Contains(args, "--glob=refs/relay/heads/* refs/relay/dolt/data .\n") {
@@ -268,7 +268,7 @@ func TestScanOtherExitsFail(t *testing.T) {
 		if err == nil || err.Error() != want {
 			t.Errorf("%s: error = %v, want %q", script, err, want)
 		}
-		if !reflect.DeepEqual(got, relay.Findings{}) {
+		if !reflect.DeepEqual(got, Findings{}) {
 			t.Errorf("%s: findings = %+v, want none", script, got)
 		}
 	}
