@@ -65,11 +65,15 @@ A file that is deleted has size 0. `input.files` also holds what merging the bra
 with an empty `commit`: a branch can edit a file at an old path that main has since moved into a protected directory.
 For a deletion, `commits`, `files` and every check are empty.
 
-A commit is new when it is on no branch of GitHub, or of the server for a repository without a GitHub address. One that
-an agent pushed to a branch is therefore not new when it is pushed again, to another branch or a tag. For a branch,
-`files` still holds what merging it into the main branch would change, unless the commit is on a branch outside [the
-prefix](../features/pushing.md#names-on-github); for a tag nothing does. Whoever lets agents push `main` or tags has to
-know this.
+A tag's own message and author are not among the facts, and no check is shown them: `commits` holds what the tag leads
+to, as `git log` of a check's revisions does. Whoever lets agents push tags has to know that this text reaches GitHub
+unseen.
+
+A commit is new when it is on no branch of GitHub, or of the server for a repository without a GitHub address. An update
+of a Dolt ref also leaves out what that same ref already held. A commit that an agent pushed to a branch is therefore
+not new when it is pushed again, to another branch or a tag. For a branch, `files` still holds what merging it into the
+main branch would change, unless the commit is on a branch outside [the prefix](../features/pushing.md#names-on-github);
+for a tag nothing does. Whoever lets agents push `main` or tags has to know this.
 
 Git can join two edits of one file without anybody's help. No commit shows that result as a change, so it is listed for
 its size, with the ID of its content as `path`. A policy that names the only paths a push may change has to let those
