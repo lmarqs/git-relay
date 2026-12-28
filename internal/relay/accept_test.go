@@ -209,7 +209,7 @@ func TestAcceptFacts(t *testing.T) {
 		"no prefix": {noPrefix, Update{"refs/heads/fix", "", "new"}, true,
 			facts{"branches", "branch", "fix", "fix", "create", true, toVet}},
 		"no upstream": {noUpstream, Update{"refs/heads/fix", "", "new"}, true,
-			facts{"branches", "branch", "fix", "fix", "create", false, []string{"new", "--not", "--glob=refs/*"}}},
+			facts{"branches", "branch", "fix", "fix", "create", false, []string{"new", "--not", "--glob=refs/heads/*"}}},
 		"a tag": {pushSnapshot(), Update{"refs/tags/v1", "", "new"}, true,
 			facts{"tags", "tag", "v1", "v1", "create", false, toVet}},
 		"a Dolt ref": {pushSnapshot(), doltUpdate, false,

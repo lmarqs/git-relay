@@ -31,22 +31,26 @@ func TestMergeOf(t *testing.T) {
 func TestToVet(t *testing.T) {
 	mirrored := Snapshot{Upstream: "https://github.com/o/r", Dolt: map[string]string{"data": "d"}}
 	noData := Snapshot{Upstream: "https://github.com/o/r"}
-	base := []string{"refs/relay/heads/*"}
+	base, local := []string{"refs/relay/heads/*"}, []string{"refs/heads/*"}
 	tests := []struct {
 		name string
 		s    Snapshot
 		ref  string
+		old  string
 		want []string
 	}{
-		{"branch", mirrored, "refs/heads/x", base},
-		{"branch named like a Dolt ref", mirrored, "refs/heads/refs/dolt/data", base},
-		{"Dolt ref the upstream has", mirrored, "refs/dolt/data", append(slices.Clone(base), "refs/relay/dolt/data")},
-		{"Dolt ref the upstream lacks", noData, "refs/dolt/data", base},
-		{"no upstream", Snapshot{}, "refs/heads/x", []string{"refs/*"}},
+		{"branch", mirrored, "refs/heads/x", "old", base},
+		{"branch named like a Dolt ref", mirrored, "refs/heads/refs/dolt/data", "old", base},
+		{"Dolt ref the upstream has", mirrored, "refs/dolt/data", "old", append(slices.Clone(base), "refs/relay/dolt/data")},
+		{"Dolt ref the upstream lacks", noData, "refs/dolt/data", "old", base},
+		{"no upstream", Snapshot{}, "refs/heads/x", "old", local},
+		{"no upstream, a tag", Snapshot{}, "refs/tags/v1", "old", local},
+		{"no upstream, a Dolt ref", Snapshot{}, "refs/dolt/data", "old", append(slices.Clone(local), "old")},
+		{"no upstream, a new Dolt ref", Snapshot{}, "refs/dolt/data", "", local},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ToVet(tt.s, Update{tt.ref, "old", "new"})
+			got := ToVet(tt.s, Update{tt.ref, tt.old, "new"})
 			want := Range{New: "new", Except: tt.want}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("ToVet(%q) = %+v, want %+v", tt.ref, got, want)

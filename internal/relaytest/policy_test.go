@@ -3,6 +3,7 @@ package relaytest_test
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -414,4 +415,25 @@ func TestEveryDoltRefIsCarried(t *testing.T) {
 	}
 	c.refused("push refused: refs/dolt/other/store: this policy does not let you delete Dolt refs",
 		"push", "origin", ":refs/dolt/other/store")
+}
+
+// A Dolt ref is vetted by the Dolt rules alone, so what it holds is new to a branch.
+func TestACommitOfADoltRefIsVettedForABranch(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	plain := s.newRepo("o/plain")
+	c := s.clone("worker-1")
+	if err := os.Mkdir(filepath.Join(c.dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.commit(".github/ci.yml", "run\n")
+	head := c.commit("manifest", "store\n")
+	c.git("push", "-q", "worker-1@relay:o/plain.git", "HEAD:refs/dolt/x")
+
+	c.refused("push refused: foo: changes .github/ci.yml, which is protected",
+		"push", "worker-1@relay:o/plain.git", "HEAD:refs/heads/foo")
+
+	if got := objectAt(t, plain, "refs/heads/foo"); got != "" {
+		t.Errorf("the relay has %q, of %q", got, head)
+	}
 }

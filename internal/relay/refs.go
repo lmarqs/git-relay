@@ -28,18 +28,24 @@ func namespaceOf(ref string) (namespace, bool) {
 	return namespace{}, false
 }
 
-// ToVet is the part of a push that the upstream lacks.
+// ToVet is the part of a push that the upstream lacks, or without one the
+// repository.
 func ToVet(s Snapshot, u Update) Range {
+	// Only branches count: Dolt refs are vetted by other rules, so what one holds
+	// is still new to a branch or a tag. For the same reason a Dolt ref's own
+	// content is exempt from its push alone.
+	name, dolt := strings.CutPrefix(u.Ref, doltPrefix)
 	if s.Upstream == "" {
-		return Range{New: u.New, Except: []string{"refs/*"}}
+		r := Range{New: u.New, Except: []string{branchPrefix + "*"}}
+		if dolt && u.Old != "" {
+			r.Except = append(r.Except, u.Old)
+		}
+		return r
 	}
 	r := Range{New: u.New, Except: []string{MirrorPrefix + "heads/*"}}
-	// Dolt blobs may be larger, so only the Dolt ref's own upstream content is exempt from its push,
-	// and only when it exists: Git fails on an exclusion that does not.
-	if name, dolt := strings.CutPrefix(u.Ref, doltPrefix); dolt {
-		if _, exists := s.Dolt[name]; exists {
-			r.Except = append(r.Except, MirrorPrefix+"dolt/"+name)
-		}
+	// Git fails on an exclusion that does not exist.
+	if _, exists := s.Dolt[name]; dolt && exists {
+		r.Except = append(r.Except, MirrorPrefix+"dolt/"+name)
 	}
 	return r
 }

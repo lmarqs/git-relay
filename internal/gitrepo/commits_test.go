@@ -437,14 +437,15 @@ func TestRanges(t *testing.T) {
 		}
 	})
 
-	t.Run("without an upstream every ref is excluded", func(t *testing.T) {
+	t.Run("without an upstream only branches are excluded", func(t *testing.T) {
 		t.Parallel()
-		for _, ref := range []string{"refs/heads/x", "refs/tags/v1", doltData} {
+		for ref, vetted := range map[string]bool{"refs/heads/x": false, "refs/tags/v1": true, doltData: true} {
 			v := newVetting(t)
 			v.ref(t, ref, v.commit(t, workflow))
 
-			if v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean)), ".github") != "" {
-				t.Errorf("the commit on %s is vetted", ref)
+			got := v.touches(t, toVet(relay.Snapshot{}, workerBranch, v.commit(t, clean)), ".github")
+			if (got != "") != vetted {
+				t.Errorf("after a commit on %s, vetted = %q, want %v", ref, got, vetted)
 			}
 		}
 	})
