@@ -478,6 +478,124 @@ func TestACommitOfADoltRefIsVettedForABranch(t *testing.T) {
 	}
 }
 
+// The same for an upstream, which takes the commit under the Dolt ref or the tag.
+func TestACommitPublishedOutsideABranchIsVettedForOne(t *testing.T) {
+	t.Parallel()
+	for name, ref := range map[string]string{"a Dolt ref": "refs/dolt/x", "a tag": "refs/tags/v1"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			// The example policy takes no tag to GitHub at all.
+			s.allowTags()
+			c := s.clone("worker-1")
+			if err := os.Mkdir(filepath.Join(c.dir, ".github"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			c.commit(".github/ci.yml", "run\n")
+			head := c.commit("manifest", "store\n")
+			c.git("push", "-q", "origin", "HEAD:"+ref)
+			if got := objectAt(t, s.upstream, ref); got != head {
+				t.Fatalf("the upstream has %q, want %q", got, head)
+			}
+			upstream := allRefs(t, s.upstream)
+
+			c.refused("push refused: foo: changes .github/ci.yml, which is protected",
+				"push", "origin", "HEAD:refs/heads/foo")
+
+			if got := allRefs(t, s.upstream); got != upstream {
+				t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+			}
+		})
+	}
+}
+
+func TestAShallowCloneHidesNoCommit(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	s.upstreamCommit("second")
+	c := &client{t: t, s: s, dir: t.TempDir(), home: t.TempDir(), actor: "worker-1"}
+	c.git("clone", "-q", "--depth", "1", "worker-1@relay:o/r.git", ".")
+	if got := c.git("rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("the clone is shallow: %s", got)
+	}
+	if err := os.Mkdir(filepath.Join(c.dir, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.commit(".github/ci.yml", "run\n")
+	c.git("rm", "-qr", ".github")
+	c.git("commit", "-q", "-m", "undo")
+	upstream := allRefs(t, s.upstream)
+
+	c.refused("push refused: x: changes .github/ci.yml, which is protected", "push", "origin", "HEAD:refs/heads/x")
+	// The client now says that its history begins after that commit.
+	tip := c.git("rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(c.dir, ".git", "shallow"), []byte(tip+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.refused("shallow update not allowed", "push", "origin", "HEAD:refs/heads/x")
+	if got := allRefs(t, s.upstream); got != upstream {
+		t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+	}
+}
+
+// Git itself rejects a shallow or hidden ref, and could leave the rest of the
+// push to the hook.
+func TestARefThatGitRejectsTakesTheOthersWithIt(t *testing.T) {
+	t.Parallel()
+	for name, refspec := range map[string]string{
+		"a shallow history": "foreign:refs/heads/foreign",
+		"the mirror's own":  "HEAD:refs/relay/heads/main",
+		"a note":            "HEAD:refs/notes/x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			other := relaytest.NewWork(t)
+			other.Commit(t, "one", map[string]string{"a": "1"})
+			other.Commit(t, "two", map[string]string{"a": "2"})
+			c := s.clone("worker-1")
+			c.commit("work", "work\n")
+			c.git("fetch", "-q", "--depth", "1", "file://"+other.Dir, "main:refs/heads/foreign")
+			upstream, relayed := allRefs(t, s.upstream), allRefs(t, s.repo)
+
+			c.refused("(pre-receive hook declined)", "push", "origin", "HEAD:refs/heads/good", refspec)
+
+			if got := allRefs(t, s.upstream); got != upstream {
+				t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+			}
+			if got := allRefs(t, s.repo); got != relayed {
+				t.Errorf("the relay holds\n%s\nwant\n%s", got, relayed)
+			}
+		})
+	}
+}
+
+// A rule about one repository holds however a client spells it.
+func TestThePolicyGetsTheNameTheDirectoriesSpell(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	c := s.clone("worker-1")
+	c.commit("work", "work\n")
+	upstream := allRefs(t, s.upstream)
+	paths := []string{"o/r", "o/r.git", "O/R", "O/R.git", "/O/r.git", s.root + "//O/r.git"}
+
+	for folder, subject := range map[string]string{"branches": "x", "repos": "o/r"} {
+		s.writePolicy(folder+"/closed.rego",
+			"package relay."+folder+"\n\ndeny contains \"closed\" if input.repo == \"o/r\"\n")
+		for _, path := range paths {
+			c.refused("push refused: "+subject+": closed", "push", "worker-1@relay:"+path, "HEAD:refs/heads/x")
+		}
+		s.removePolicy(folder + "/closed.rego")
+	}
+	for _, path := range []string{"o//r.git", s.root + "/o//r.git"} {
+		c.refused("no such repository", "push", "worker-1@relay:"+path, "HEAD:refs/heads/x")
+	}
+
+	if got := allRefs(t, s.upstream); got != upstream {
+		t.Errorf("the upstream holds\n%s\nwant\n%s", got, upstream)
+	}
+}
+
 // The name serve found stands for the repository in the hook too.
 func TestASymlinkedRepositoryKeepsItsName(t *testing.T) {
 	t.Parallel()
