@@ -1,370 +1,253 @@
 ---
-description: Upgrades a server from any version up to 0.9, and says how to go back to the version it had.
+description: Upgrades a server from 0.6 or newer without losing a ref, and says how to go back to the version it had.
 audience: Whoever runs a git-relay server older than 0.10. Knows Git, SSH and systemd, and has root on the server.
 ---
 # Upgrade
 
-Find your version below, and do the sections it names from top to bottom. The old program serves until
-[section 15](#15-replace-the-program) replaces it, and [Going back](#going-back) returns to it. Replacing the program
-alone makes the server refuse every push, and with some versions every fetch, or lets a key add repositories you did not
-mean to serve.
+Find your version below, and do the sections it names from top to bottom. Sections 1 to 7 change nothing that is in use.
+From [section 8](#8-keep-clients-out) to [section 13](#13-see-that-it-works-and-let-clients-in) nobody can fetch or
+push. [Going back](#going-back) returns to the old version.
+
+Do not replace the program alone. The new one refuses every push without the link that its unit makes, and with some
+versions every fetch. Its first refresh deletes every branch, tag and Dolt ref that the upstream does not have.
 
 | You run | Sections to do |
 | --- | --- |
-| 0.9 | 1, 2, 3, 7, 8, 15, 16, 17, 19 |
-| 0.8 | 1, 2, 3, 6, 7, 8, 11, 13, 14, 15, 16, 17, 19 |
-| 0.7 | 1, 2, 3, 6, 7, 8, 11 to 17, 19 |
-| 0.5 or 0.6 | 1, 2, 3, 5 to 10, 12, 14, 15, 16, 18, 19 |
-| 0.4 or older | 1 to 10, 12, 14, 15, 16, 18, 19 |
-
-The program of a release names its version, as in `lmarqs/git-relay v0.9.2`:
-
-```sh
-grep -aom1 'lmarqs/git-relay.v[0-9.]*' /usr/local/bin/git-relay
-```
-
-The new program needs Git 2.38 or later, which versions up to 0.5 did not, and a syslog daemon, which versions up to 0.6
-did not. Systemd's journal is one. Only there does the program say what is wrong when it tells a client to ask the
-server's owner.
+| 0.9 | 1, 2, 4, 6, 8, 9, 10, 11, 12, 13, 15 |
+| 0.7 or 0.8 | 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15 |
+| 0.6 | 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15 |
+| 0.5 or older | Only [From 0.5 or older](#from-05-or-older) |
 
 Unpack the new release into a directory that every user may enter, such as one below `/opt`: below `/root`, the commands
-that run as `git` fail. Run everything there, as root, in one bash shell. With another
-[`relay.root`](../interfaces/configuration.md), put it in place of `/srv/git`, and with another `relay.policy` in place
-of `/etc/git-relay/policy`.
+that run as `git` fail. Run everything there, as root, in one bash shell. Every block can be run again after it failed
+or was interrupted: correct the cause it names, and run the whole block once more.
 
-## 1. Keep a copy of what you run
+## 1. Save what is in use
 
-[Going back](#going-back) needs the old program, its unit and what they read. This copies those that your version has,
-without the App's key:
+git-relay reads the configuration file that `GIT_RELAY_CONFIG` names, or `/etc/git-relay/config`. See whether systemd or
+sshd sets that variable, and whether the unit has overrides:
+
+```sh
+systemctl show git-relay-publisher -p FragmentPath -p DropInPaths -p Environment -p EnvironmentFiles
+sshd -T -C user=git,host=client,addr=192.0.2.1 | grep -i '^setenv'
+grep -rs GIT_RELAY_CONFIG /etc/ssh /etc/environment "$(getent passwd git | cut -d: -f6)/.ssh"
+```
+
+The last two print nothing when nothing there sets it. If one of them names another file, put it in the first line
+below. When they name different files, have them name one before you go on. The block reads your settings into the
+shell. Run it again in every new shell:
+
+```sh
+export GIT_RELAY_CONFIG=/etc/git-relay/config
+setting() { git config --file "$GIT_RELAY_CONFIG" --get "$1" || echo "$2"; }
+root=$(setting relay.root /srv/git)
+policy=$(setting relay.policy /etc/git-relay/policy)
+program=/usr/local/bin/git-relay
+unit=/etc/systemd/system/git-relay-publisher.service
+version=$(grep -aom1 'lmarqs/git-relay.v[0-9.]*' "$program" | head -1 | grep -o '[0-9.]*$')
+case $version in 0.6*) status=status ;; *) status='repo status' ;; esac
+# The files that the command lines of your checks name, but for those of the system.
+checks() {
+  git config --file "$GIT_RELAY_CONFIG" --get-regexp '^check\..*\.command$' |
+    tr ' ' '\n' | grep '^/' | grep -v '^/usr/bin/'
+}
+echo "git-relay ${version:-of an unknown version} serves $root, with the checks:" $(checks)
+```
+
+Make a new directory for the copies. It will hold all of `relay.root`, with what symbolic links and
+`objects/info/alternates` there lead to. `du` shows how much room that takes at most, but for what `alternates` name. If
+`/srv` has too little, use a directory on another disk that `git` can enter:
+
+```sh
+du -shLl "$root/"; df -h /srv
+backup=$(mktemp -d /srv/git-relay-before.XXXXXX) && chgrp git "$backup" && chmod 750 "$backup" && echo "backup=$backup"
+```
+
+In a new shell, give `backup` the directory that this printed. Now save the program, its unit with the overrides, the
+configuration file, the policy and the files of the checks. The App's key stays where it is and is not copied:
 
 ```sh
 (
-  umask 077 && mkdir /root/git-relay-before || exit 1
-  for path in /usr/local/bin/git-relay /etc/systemd/system/git-relay-publisher.service \
-    /etc/git-relay/env /etc/git-relay/config /etc/git-relay/policy /etc/git-relay/checks; do
-    [ ! -e "$path" ] || cp -aL "$path" /root/git-relay-before/ || exit 1
+  set -eu
+  umask 077
+  [ ! -e "$backup/settings" ] || { echo 'saved already'; exit 0; }
+  rm -rf "$backup/settings.part"
+  mkdir "$backup/settings.part"
+  for path in "$program" "$unit" "$unit.d" "$GIT_RELAY_CONFIG" "$policy" $(checks); do
+    [ ! -e "$path" ] || cp -aL --parents "$path" "$backup/settings.part"
   done
-) && ls /root/git-relay-before
+  mv -T "$backup/settings.part" "$backup/settings"
+  echo saved
+)
 ```
 
-It lists `git-relay` and `git-relay-publisher.service`, `env` up to 0.2, `config` from 0.3 on, and `policy` from 0.7 on.
-
-## 2. Move repositories out from behind symbolic links
-
-The new program follows no symbolic link below `relay.root`. It serves a repository only when `OWNER` and
-`OWNER/REPO.git` there are both real directories. It refuses every fetch and push of any other with
-`cannot open the repository; ask the server's owner`, and `git-relay repo sync` without a name leaves it out.
-`relay.root` itself may still be a link. The old program serves a moved repository as well, so move them now, while
-nobody fetches or pushes.
-
-1. List the links. The `/` after the root matters when the root is a link itself:
-
-   ```sh
-   find /srv/git/ -mindepth 1 -maxdepth 2 -type l
-   ```
-
-   The server needs `git-shell-commands` and `git-serve` in it. If no other link is an `OWNER` or an `OWNER/REPO.git`,
-   go on with section 3.
-
-2. Save every name that the old program serves, those behind links included:
-
-   ```sh
-   (cd -P /srv/git && find -L . -mindepth 2 -maxdepth 2 -type d -printf '%P\n') |
-     LC_ALL=C grep -xiE '[a-z0-9][a-z0-9._-]*/[a-z0-9._-]+\.git' | grep -vi '\.\..*\.git$' |
-     sort > /root/served.txt
-   ```
-
-   One repository can have several names. The one that is a real directory stays or, when all are links, the first in
-   the file. To keep another, move its line to the top.
-
-3. Move what is behind the links into the root. `git` has to own it, and its group, which the publisher daemon is in,
-   has to be able to read it. The old place gets a link to the new one, so that other links there still lead to it:
-
-   ```sh
-   (
-     set -eu
-     cd -P /srv/git
-     names=$(cut -d/ -f1 /root/served.txt | awk '!seen[$0]++' && cat /root/served.txt)
-     # A relative link would lead elsewhere once its owner is moved.
-     for name in $names; do
-       [ ! -L "$name" ] || ln -sfn "$(readlink -e "$name")" "$name"
-     done
-     for name in $names; do
-       [ -L "$name" ] || continue
-       from=$(readlink -e "$name")
-       # A second name of what is in its place already.
-       if echo "$names" | grep -qxF "${from#"$PWD"/}"; then continue; fi
-       if [ ! -d "$from" ] || [ -e .moving ]; then
-         echo "stopped at $name: $from is no directory, or $PWD/.moving exists"
-         exit 1
-       fi
-       echo "moving $from to $name"
-       mv -T "$from" .moving
-       chown -hR git:git .moving
-       chmod -R u+rwX,g+rX .moving
-       rm "$name"
-       mv -T .moving "$name"
-       ln -s "$PWD/$name" "$from"
-     done
-   )
-   ```
-
-   If a command fails, correct the cause and do the rest of the loop by hand for the last name it printed, from that
-   command on. An `mv` to another disk that fails can leave half a copy: delete `.moving` when the old place still has
-   everything. Then run the whole block again. To keep the repositories on another disk, move the whole root there
-   instead, and make `relay.root` the link.
-
-4. Account for every name. Only a name that is alone on its line or `is now` another is right; do not go on while one is
-   `NOT SERVED`:
-
-   ```sh
-   (cd -P /srv/git && while read -r name; do
-     real=$(readlink -e "$name") real=${real#"$PWD"/}
-     if [ "$real" = "$name" ]; then echo "$name"
-     elif grep -qxF "$real" /root/served.txt; then echo "$name is now $real"
-     else echo "NOT SERVED: $name"; fi
-   done < /root/served.txt)
-   ```
-
-   Give clients the new name of each that `is now` another, and look for the old one in your
-   [policy](../interfaces/policy.md), if you have one.
-
-5. Repeat step 1 and delete with `rm` the links it lists, except the two of step 1 and any that are not git-relay's.
-   Then check each repository that you moved. This names what differs from GitHub, and fails when `git` cannot read the
-   repository. In 0.5 and 0.6 the command is `git-relay status`; up to 0.4, section 4 checks them instead:
-
-   ```sh
-   runuser -u git -- git-relay repo status OWNER/REPO
-   ```
-
-## 3. Replace symbolic links among the objects
-
-The new daemon refuses every push to GitHub from a repository that has a symbolic link among its packs and loose
-objects, or in place of a directory of these. Put what each link leads to in its place, while nobody fetches or pushes:
-
-```sh
-find /srv/git/ -mindepth 4 -maxdepth 5 -type l -regextype posix-extended \
-  -regex '.*\.git/objects/(pack|[0-9a-f]{2})(/[^/]*)?' |
-  while IFS= read -r link; do
-    echo "replacing $link"
-    cp -aL "$link" "$link.copy" && chown -R git:git "$link.copy" && chmod -R g+rX "$link.copy" &&
-      rm "$link" && mv -T "$link.copy" "$link" || break
-  done
-```
-
-It prints nothing when there are no such links. Run it until it does.
-
-## 4. Hand every repository over to git-relay
-
-Up to 0.4, a repository was served by git-relay only once `git-relay switch` had handed it over, and otherwise by the
-older server, written in Bash. The new program serves all of them, and its first refresh deletes every branch, tag and
-Dolt ref that GitHub does not have. `switch` keeps those first:
-
-```sh
-(shopt -s dotglob # for OWNER/.github and its like; no owner's name begins with a dot
-for dir in /srv/git/[!.]*/*.git; do
-  repo=${dir#/srv/git/} repo=${repo%.git}
-  runuser -u git -- git-relay switch "$repo" on || exit 1
-done)
-```
-
-For each repository it says `is switched to git-relay`, and which refs it kept, and where, below `refs/legacy/`. Clients
-are not shown those. Push to GitHub what you still need of them.
-
-The loop stops at a repository whose address git-relay has no login for: it can push to github.com only. Correct the
-address, or unset `remote.github.url` so that the repository stays on the server. Nothing in the new program starts the
-older server: after section 15, remove what it had running on a timer.
-
-## 5. Save the rules of the old program
-
-Up to 0.6, git-relay had its rules built in. It now has none and refuses everything without a policy. This writes down
-what the old program says of each repository, your record of the rules to write in section 10. Its `allow` lines name
-the Dolt refs you opted in, and its `protect` lines the paths a push may not change. The new program prints neither and
-has no `git-relay policy` command. The loop stops at the first repository that fails, and then writes no
-`git-relay-status.txt`:
-
-```sh
-(shopt -s dotglob
-for dir in /srv/git/[!.]*/*.git; do
-  repo=${dir#/srv/git/} repo=${repo%.git}
-  echo "== $repo"
-  runuser -u git -- git-relay status "$repo" || exit 1
-done) > git-relay-status.tmp && mv git-relay-status.tmp git-relay-status.txt
-```
-
-The old program showed a fetch only the Dolt refs you had opted in. The new one shows every ref below `refs/dolt/` to
-whoever may read the repository, and no policy hides one. Before you upgrade, look at what each repository has there on
-GitHub, with your own access to it:
-
-```sh
-git ls-remote https://github.com/OWNER/REPO 'refs/dolt/*'
-```
-
-## 6. Look at the address of each repository
-
-The new program refuses every request for a repository whose address does not say its host, owner and name. This lists
-the directories to look at, those whose address is not plainly `https://github.com/OWNER/REPO`. It never prints an
-address, which can hold a password. It lists some that are fine, and none without an address:
-
-```sh
-(shopt -s dotglob nullglob
-plain='^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9._-]*$'
-for dir in /srv/git/[!.]*/*.git; do
-  address=$(runuser -u git -- git -C "$dir" config --get remote.github.url) || [[ $? == 1 ]] || address=unreadable
-  [[ -z $address || $address =~ $plain ]] || echo "$dir"
-done)
-```
-
-`git -C DIRECTORY config remote.github.url`, as the `git` user, shows an address, with any password in it. It must have
-a host, an owner and a repository's name, as `https://HOST/OWNER/REPO` and `git@HOST:OWNER/REPO` do. A plain path, a
-part that is empty, `.` or `..`, and in an address with `://` a `?` or a `#` are refused. Correct such an address with
-the same command, giving it the new address as a last argument.
-
-## 7. Move what the repositories' own hooks do
+## 2. Look at the repositories' own hooks
 
 The new program runs no hook file that a repository holds. This lists those that old programs ran:
 
 ```sh
-find /srv/git/ -mindepth 4 -maxdepth 4 \( -path '*.git/relay-hooks/*' ! -name 'pre-receive*' \
+find "$root/" -mindepth 4 -maxdepth 4 \( -path '*.git/relay-hooks/*' ! -name 'pre-receive*' \
   -o -path '*.git/hooks/reference-transaction' -o -path '*.git/hooks/pre-auto-gc' \)
 ```
 
 - From 0.7 to 0.9, a push ran an `update`, `post-receive`, `post-update` or `reference-transaction` in `relay-hooks`.
 - Every version ran a `reference-transaction` or `pre-auto-gc` in `hooks`, or in the directory that `core.hooksPath` in
   the repository's `config` names, when it refreshed the repository.
-- Up to 0.6, a push ran every hook in the directory that `relay.hooks` names. A push still runs those that are in
+- In 0.6, a push ran every hook in the directory that `relay.hooks` names. A push still runs those that are in
   `/usr/local/lib/git-relay/hooks`.
 
 Give what such a hook did another place.
 
-## 8. Make the link to the hook
+## 3. Prepare the configuration file
 
-The new program refuses every push, with `the server's pre-receive hook is not git-relay's; ask the server's owner`,
-until `/usr/local/lib/git-relay/hooks/pre-receive` is a link to it. Only root can make it. Make it now, which changes
-nothing for the old program, and check that `git` can reach it. The last command prints nothing when it cannot:
-
-```sh
-install -d -m 755 /usr/local/lib/git-relay /usr/local/lib/git-relay/hooks &&
-  ln -sfT /usr/local/bin/git-relay /usr/local/lib/git-relay/hooks/pre-receive &&
-  runuser -u git -- test /usr/local/lib/git-relay/hooks/pre-receive -ef /usr/local/bin/git-relay && echo linked
-```
-
-## 9. Prepare the configuration file
-
-The new program refuses a configuration file that has a setting it does not know. Work on a copy, `config.new`:
-
-- **From 0.3 to 0.6**, copy the file. Delete `gitleaks` and `hooks` from the copy, and the whole `[bash]` section.
-  Without `hooks`, git-relay looks where section 8 put the link. A file must set something: keep `root` if nothing else
-  is left.
-
-  ```sh
-  cp -p /etc/git-relay/config /etc/git-relay/config.new
-  ```
-
-- **Up to 0.2**, settings came from the environment and from `/etc/git-relay/env`. Write `config.new` as
-  [the setup runbook](set-up-a-server.md#6-write-the-configuration-file) shows, owned by root and readable by both
-  users, with each setting that you had changed and absolute paths:
-
-  | Variable | Setting |
-  | --- | --- |
-  | `GIT_RELAY_APP_ID` | `publisher.credentials.github.appId` |
-  | `GIT_ROOT` | `relay.root` |
-  | `GIT_SHELL` | `relay.gitShell` |
-  | `GIT_RELAY_FETCH_TIMEOUT` | `relay.fetchTimeout` |
-  | `GIT_RELAY_SOCKET` | `publisher.socket` |
-  | `STATE_DIRECTORY`, set by `StateDirectory=` in the unit | `publisher.state` |
-  | `GIT_RELAY_PUSH_TIMEOUT` | `publisher.pushTimeout` |
-  | `GIT_RELAY_PROTOCOLS` | `publisher.protocols` |
-
-Then have the new program read the copy, in every command you run from this shell:
+This is for 0.6. The new program refuses a configuration file that has a setting it does not know. Make a copy without
+`gitleaks` and `hooks`: the new program finds its hook without the second. The copy always sets `relay.root`, because a
+file must set something:
 
 ```sh
-export GIT_RELAY_CONFIG=/etc/git-relay/config.new
+(
+  set -eu
+  new=$GIT_RELAY_CONFIG.new
+  [ ! -e "$new" ] || { echo "$new is there already; delete it to start again"; exit 0; }
+  cp -pL "$GIT_RELAY_CONFIG" "$new.part"
+  for key in relay.gitleaks relay.hooks; do
+    git config --file "$new.part" --unset-all "$key" || [ $? = 5 ]
+  done
+  git config --file "$new.part" relay.root "$root"
+  mv -T "$new.part" "$new"
+  cat "$new"
+)
 ```
 
-## 10. Write a policy in place of the old rules
-
-[Install a policy](install-a-policy.md). The old program does not read it. Nothing that `git-relay policy` set for a
-repository is read any more, so write the rules of `git-relay-status.txt` into your policy, in Rego. The example accepts
-every Dolt ref, not only the ones opted in.
-
-The new program does not scan for secrets by itself. To go on scanning, [add the check](add-a-check.md), listing it in
-`config.new`: the old program refuses a configuration file that lists one. A check also runs on pushes to a repository
-without a GitHub address, and one that fails or does not finish refuses them. Then test the policy with the new program:
+The new program does not scan for secrets by itself. To go on scanning, install [the example check](add-a-check.md) and
+list it in the copy. The check needs gitleaks and `jq` on the `PATH` of the `git` user's SSH sessions:
 
 ```sh
-./git-relay policy test
+install -D -m 755 examples/checks/gitleaks /etc/git-relay/checks/gitleaks &&
+  git config --file "$GIT_RELAY_CONFIG.new" check.gitleaks.command /etc/git-relay/checks/gitleaks
 ```
 
-## 11. Copy the policy
+A check also runs on pushes to a repository without an upstream, and one that fails or does not finish refuses them.
 
-The policy that you have goes on serving while you change a copy. Neither `policy.new` nor `policy.old` may exist yet:
-`cp` and `mv` would put one directory inside the other. `-L` copies what a symbolic link leads to, so that no edit of
-the copy reaches the policy in use:
+The new program writes to syslog what it does not tell clients, which 0.6 did not. Systemd's journal takes it.
+
+## 4. Start a copy of the policy
+
+Work on a copy, `policy.new`, until section 12 puts it in place as a whole. Up to 0.6, git-relay had its rules built in;
+the new one has none and refuses everything without a policy, so from 0.6 the copy starts from the example:
 
 ```sh
-cp -aL /etc/git-relay/policy /etc/git-relay/policy.new
+(
+  set -eu
+  [ ! -e "$policy.new" ] || { echo "$policy.new is there already; delete it to start again"; exit 0; }
+  case $version in 0.6*) from=examples/policy ;; *) from=$policy ;; esac
+  rm -rf "$policy.new.part"
+  cp -aL "$from" "$policy.new.part"
+  if [ "$from" != "$policy" ]; then chown -R root:root "$policy.new.part"; chmod -R go=rX "$policy.new.part"; fi
+  mv -T "$policy.new.part" "$policy.new"
+  echo "copied $from"
+)
 ```
 
-## 12. Say which repositories may be added
+**From 0.7 on**, go on with the next section of your version. **From 0.6**, make the copy say what the old program did:
 
-The new program [adds a repository on its first use](../features/fetching.md#a-repository-that-is-not-on-the-server),
-and [`input.on_server`](../interfaces/policy.md#the-facts) is how a policy says which. Without a rule on it, a key can
-add whatever your policy admits. The rule cannot go into the policy that 0.7 is using: 0.7 does not load one that reads
-the fact, and refuses everything.
+1. Write down what the old program says of each repository. Its `allow` lines name the Dolt refs you opted in, and its
+   `protect` lines the paths a push may not change. The new program prints neither, has no `git-relay policy` command
+   and reads nothing that it set. The loop stops at the first repository that fails:
 
-- **Up to 0.6**, the example that you installed in section 10 has the rule, in `repos/names.rego`, and
-  [Install a policy](install-a-policy.md) says how to fit it. A policy of your own needs one too.
-- **From 0.7**, add the rule to `repos/` in the copy of section 11, in a new file, `names.rego` below. If the folder has
-  a file of that name already, take another. To add the repositories of one owner, copy the example's, then put the
-  owner's name, in lower case, in place of `acme` in it:
+   ```sh
+   (
+     set -eu
+     shopt -s dotglob nullglob # for OWNER/.github and its like; no owner's name begins with a dot
+     for dir in "$root"/[!.]*/*.git; do
+       repo=${dir#"$root"/} repo=${repo%.git}
+       echo "== $repo"
+       runuser -u git -- git-relay status "$repo"
+     done > "$backup/rules.part"
+     mv -T "$backup/rules.part" "$backup/rules"
+     cat "$backup/rules"
+   )
+   ```
 
-  ```sh
-  cp examples/policy/repos/names.rego /etc/git-relay/policy.new/repos/names.rego
-  ```
+2. Write these rules into `policy.new`, in Rego. The protected paths of all repositories go into `lib/content.rego`.
+   What holds for one repository needs a rule of its own on [`input.repo`](../interfaces/policy.md#the-facts). The
+   example accepts every Dolt ref, not only the ones opted in.
+3. Say which repositories may be added. The new program
+   [adds one on its first use](../features/fetching.md#a-repository-that-is-not-on-the-server), which the old one never
+   did. The example allows that below `acme/`. Put your own owner's name in its place, in lower case:
 
-To go on [adding every repository by hand](add-a-repository.md), have that file hold this rule instead, and delete the
-example's `names_test.rego` beside it, if it is there:
+   ```sh
+   for file in names.rego names_test.rego; do
+     sed 's/acme/OWNER/g' "examples/policy/repos/$file" > "$policy.new/repos/$file"
+   done
+   ```
 
-```rego
-package relay.repos
+   To go on adding every repository by hand, write [the rule that refuses all](add-a-repository.md) to
+   `repos/names.rego` instead, and delete `repos/names_test.rego`.
+4. If you listed the check, uncomment the rules that refuse what it finds:
 
-deny contains "only repositories on the server may be used" if not input.on_server
-```
+   ```sh
+   sed -i '/^#$/,$ s/^# \{0,1\}//' "$policy.new/branches/secrets.rego" "$policy.new/dolt/secrets.rego"
+   ```
 
-Otherwise `git` must be able to write to `relay.root`:
+5. Test the copy with the new program and the new configuration file:
+
+   ```sh
+   GIT_RELAY_CONFIG=$GIT_RELAY_CONFIG.new ./git-relay policy test "$policy.new"
+   ```
+
+The old program showed a fetch only the Dolt refs you had opted in. The new one shows every ref below `refs/dolt/` to
+whoever may read the repository, and no policy hides one. Look at what each repository has there on GitHub, with your
+own access to it:
 
 ```sh
-runuser -u git -- test -w /srv/git && echo writable
+git ls-remote https://github.com/OWNER/REPO 'refs/dolt/*'
 ```
 
-## 13. Rewrite the copy of the policy
+## 5. Rewrite the copy of the policy
 
-The new program tells the policy [other facts](../interfaces/policy.md#the-facts). It does not load a policy that reads
-one of the old names, and then refuses every fetch and push. A few old expressions load and
+The new program tells the policy [other facts](../interfaces/policy.md#the-facts) than 0.7 and 0.8 did. It does not load
+a policy that reads one of the old names, and then refuses every fetch and push. A few old expressions load and
 [mean something else](#what-loads-and-means-something-else).
 
-1. Rewrite the rules and tests of the copy with [the table](#the-facts). If your policy is the example with few edits,
-   it can be less work to copy `examples/policy` again and repeat them.
+1. Rewrite the rules and tests of `policy.new` with [the table](#the-facts). If your policy is the example with few
+   edits, it can be less work to start from `examples/policy` and repeat them. Then section 6 has nothing left to do:
+
+   ```sh
+   rm -rf "${policy:?}.new" && cp -r examples/policy "$policy.new" && chmod -R go=rX "$policy.new"
+   ```
+
 2. Look for [what loads and means something else](#what-loads-and-means-something-else).
-3. From 0.7, add `"on_server": true` to the facts in the tests of `repos/`, or the rule of section 12 refuses them.
+3. From 0.7, say which repositories may be added. The new program
+   [adds one on its first use](../features/fetching.md#a-repository-that-is-not-on-the-server), and without a rule on
+   `input.on_server` a key can add whatever your policy admits. The example's rule allows that below `acme/`. Put your
+   own owner's name in its place, in lower case, or write [the rule that refuses all](add-a-repository.md) to the file
+   instead. If `repos/` has a `names.rego` of yours already, this leaves it: take another name.
+
+   ```sh
+   [ -e "$policy.new/repos/names.rego" ] ||
+     sed 's/acme/OWNER/g' examples/policy/repos/names.rego > "$policy.new/repos/names.rego"
+   ```
+
+   Also add `"on_server": true` to the facts in the tests of `repos/`, or the new rule refuses them.
 4. Give every rule a test with a push that it must refuse. A test that makes up an `input` with the old names does not
    fail to load, and one that expects no refusal passes. Then test the copy with the new program, which names the file
    and line of each old fact it finds. It can stop at the errors of one folder, so repeat until it passes:
 
    ```sh
-   ./git-relay policy test /etc/git-relay/policy.new
+   ./git-relay policy test "$policy.new"
    ```
 
 5. Have each [check](../interfaces/checks.md#what-it-prints) write full object IDs in `commit`, or leave it out. A
-   shortened one now refuses the push. The example gitleaks check writes full ones.
-6. From 0.7, if you use the example gitleaks check, install it again: the old one can leave files behind when it runs
-   out of time. Merge edits of your own into the new script first. The old program runs the new script too:
+   shortened one now refuses the push. The example gitleaks check writes full ones. Put a script that you change beside
+   the one in use, with `.new` after its name: section 12 puts it in place.
+6. From 0.7, if you use the example gitleaks check, put the new one beside it too: the old one can leave files behind
+   when it runs out of time. Merge edits of your own into it. With another path in `check.gitleaks.command`, use that
+   one here:
 
    ```sh
-   install -D -m 755 examples/checks/gitleaks /etc/git-relay/checks/gitleaks
+   install -m 755 examples/checks/gitleaks /etc/git-relay/checks/gitleaks.new
    ```
-
 
 ### The facts
 
@@ -387,13 +270,39 @@ In `branches/`, `tags/` and `dolt/`:
 | `some commit in input.commits` | The same, with `commit.new` as a further condition |
 | `commit.author`, as `Name <email>` | `commit.author.name` and `commit.author.email` |
 | `commit.parents`, a number | `count(commit.parents)` |
-| `file.size` | `file.after.size`. In a conflict over a file that the branch deleted, it was `file.before.size` |
+| `file.size` | `file.after.size`, and [a second rule](#a-limit-on-the-size-of-files) for a file that the branch deleted |
 | `file.commit` | `file.commit.id` |
 | `file.commit == ""` | `file.source == "merge_preview"` |
 | `file.path`, for a file that Git joined | `file.after.id`, with `file.source == "clean_merge"` and an empty `path` |
 | `input.checks.NAME` | `input.checks.NAME.findings` |
 | `found.rule` | `found.rule.id` |
 | `found.commit` | `found.commit.id` |
+
+### A limit on the size of files
+
+When the branch deleted a file that the default branch changed, `file.size` was the size of the file that is still in
+the default branch. `file.after.size` is 0 there, so a rule on it alone no longer refuses such a file. Write two rules,
+in every folder that had one on `file.size`. The condition of your own rules on who is held to them, here
+`lib.unrestricted`, goes into both:
+
+```rego
+deny contains sprintf("%s is over %s", [lib.file_name(file.path, file.after.id), max_file]) if {
+	not lib.unrestricted(input.actor.name, input.remote.host)
+	some file in input.files
+	file.after.size > units.parse_bytes(max_file)
+}
+
+deny contains sprintf("%s is over %s", [file.path, max_file]) if {
+	not lib.unrestricted(input.actor.name, input.remote.host)
+	some file in input.files
+	file.conflict
+	file.after.type == ""
+	file.before.size > units.parse_bytes(max_file)
+}
+```
+
+`lib.file_name` is in `examples/policy/lib/files.rego`: a file that Git joined has no path. A Dolt ref is never merged
+into the default branch, so `dolt/` needs only the first rule.
 
 ### What loads and means something else
 
@@ -413,140 +322,376 @@ OPA finds an old name that is gone, and `==` between an object and a text. It do
 A rule that such an expression makes always true refuses too much. One it makes never true, or puts behind `not`, lets
 pushes through.
 
-## 14. Read what is refused whatever the policy says
+## 6. Give Dolt refs the example's newer rules
+
+This is for a policy that began as the example of 0.7, 0.8 or 0.9. Under it, whoever may push a Dolt ref can publish
+there what your rules for branches refuse, such as a change to `.github`. The example now refuses there a change to a
+protected path, a merge of too many parents, and any file that Dolt does not write.
+
+1. Take over the files into `policy.new`:
+
+   ```sh
+   for file in lib/content dolt/file_type dolt/merges dolt/paths dolt/protected_files dolt/dolt_test \
+     branches/protected_files branches/merges; do
+     install -m 644 "examples/policy/$file.rego" "$policy.new/$file.rego" || break
+   done
+   ```
+
+2. `lib/content.rego` now holds the protected paths and the largest number of parents, for branches and Dolt refs alike.
+   The example's are `.github` and two. Write your own there: they are still in `branches/protected_files.rego` and
+   `branches/merges.rego` of the policy in use. Repeat other edits of yours that this shows as lost:
+
+   ```sh
+   diff -ru "$policy" "$policy.new"
+   ```
+
+3. Add a test for each protected path and limit of your own, then test the copy:
+
+   ```sh
+   ./git-relay policy test "$policy.new"
+   ```
+
+## 7. Read what is refused whatever the policy says
 
 Some pushes that the old program took are now
 [refused whatever the policy says](../features/pushing.md#refused-whatever-the-policy-says):
 
 - **Up to 0.8**, a tag that leads to its commit over more than 100 other tags.
-- **Up to 0.6**, all that the page lists, in a repository without a GitHub address too, where a `user-*` key could push
-  anything Git allows. Push in parts, and keep other refs elsewhere. A tag or Dolt ref there cannot be moved to
-  something that leads to no commit.
+- **In 0.6**, all that the page lists, in a repository without an upstream too, where a `user-*` key could push anything
+  Git allows. Push in parts, and keep other refs elsewhere. A tag or Dolt ref there cannot be moved to something that
+  leads to no commit.
 
-## 15. Replace the program
+## 8. Keep clients out
 
-If you prepared `config.new` or `policy.new`, put it in place first, and go on at once: the old program may refuse
-everything with it.
-
-- **Up to 0.6**:
-
-  ```sh
-  unset GIT_RELAY_CONFIG && mv /etc/git-relay/config.new /etc/git-relay/config
-  ```
-
-- **From 0.7 or 0.8**. The old program cannot load the new policy, so nothing is added that the rule of section 12 would
-  refuse:
-
-  ```sh
-  mv /etc/git-relay/policy /etc/git-relay/policy.old && mv /etc/git-relay/policy.new /etc/git-relay/policy
-  ```
-
-Then replace the program and the unit, and restart the publisher. The new program is renamed into place because the hook
-is a link to its path, and Git accepts a push without the policy when nothing is there. The new unit makes the link
-again whenever it is missing or wrong as the daemon starts. This overwrites edits to the unit's file: move them to
-`systemctl edit git-relay-publisher` first.
+Stop your own jobs that run git-relay or change something in `relay.root`. Then take away the link by which `sshd`
+starts git-relay, and see what `git` still runs:
 
 ```sh
-install -m 755 git-relay /usr/local/bin/git-relay.new &&
-  mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay &&
-  install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
-  systemctl daemon-reload &&
-  systemctl restart git-relay-publisher
+rm -f "$root/git-shell-commands/git-serve"; ps -u git -o pid,etime,args
 ```
 
-## 16. See that the server works
+A client is now told `fatal: unrecognized command 'git-serve'`. Repeat the block until the list holds nothing but lines
+of `sshd` and `systemd`: a push that had begun goes on until it ends. The publisher daemon keeps running.
 
-This refreshes every repository, and names each that fails:
+If you let clients in again before the upgrade is done, start over at section 1 with a new directory for the copies. The
+copy of section 9 is only good for as long as nobody pushes.
 
-```sh
-systemctl is-active git-relay-publisher && runuser -u git -- git-relay repo sync && echo refreshed
-```
+## 9. Copy the Git root
 
-Then fetch from a client, and push a new branch. [Troubleshoot refusals](troubleshoot-refusals.md) says what to do about
-one that is refused.
+The copy has every repository with its refs, objects, hooks and `config`. Section 10 takes repositories from it, and a
+ref that the first refresh deletes is only there afterwards. The block compares the copy with the original byte by byte,
+so it reads everything twice.
 
-## 17. Give Dolt refs the example's newer rules
-
-This is for a policy that began as the example of an older version. There, whoever may push a Dolt ref can publish on it
-what your rules for branches refuse, such as a change to `.github`. The example now refuses there a change to a
-protected path, a merge of too many parents, and any file that Dolt does not write. See how yours differs:
-
-```sh
-diff -ru /etc/git-relay/policy examples/policy
-```
-
-Take over the files that only the example has: `dolt/file_type.rego`, `dolt/merges.rego`, `dolt/paths.rego`,
-`dolt/protected_files.rego`, and `lib/content.rego`, which they read. Take `dolt/dolt_test.rego` too, which tests them.
-`lib/content.rego` now holds the protected paths and the number of parents for branches as well, so take over
-`branches/protected_files.rego` and `branches/merges.rego`, and write your own values into `lib/content.rego`. Then test
-with `git-relay policy test`. An edit applies from the next request.
-
-## 18. Rename the commands in your scripts
-
-In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
-`git-relay sync`. Change scripts that read the `allow` and `protect` lines of `git-relay status`:
-`git-relay repo status` has none.
-
-## 19. Delete what the old version left
-
-Do this once you are sure not to go back. None of it is read by the new program:
-
-- the copies: `/root/git-relay-before`, `/etc/git-relay/policy.old`, `/root/served.txt` and `git-relay-status.txt`;
-- up to 0.2, `/etc/git-relay/env`;
-- up to 0.5, `/usr/local/share/git-relay-hooks`;
-- up to 0.6, `/srv/git/.relay-settings.lock`, and `publish-policy` in each repository;
-- from 0.7 to 0.9, the directory `relay-hooks` in each repository, with all that section 7 listed there. A
-  `pre-receive.NUMBER` in it is what a push that was cut short left behind. Wait until the pushes that began before
-  section 15 have ended:
-
-  ```sh
-  find /srv/git/ -mindepth 3 -maxdepth 3 -path '*.git/relay-hooks' -exec rm -r {} +
-  ```
-
-## Going back
-
-You can return to the version you came from for as long as you have the copy of section 1. This puts back the program
-and its unit, then the configuration file and the policy. What replaced those two stays beside them as `config.newer`
-and `policy.newer`:
+Then it makes each repository in the copy whole. The new program follows no symbolic link below `relay.root`, and
+publishes nothing from a repository whose objects are links or are borrowed through `objects/info/alternates`. In the
+copy, what such links lead to stands in their place:
 
 ```sh
 (
-  set -e
-  cd /root/git-relay-before
-  install -m 755 git-relay /usr/local/bin/git-relay.new
-  mv -T /usr/local/bin/git-relay.new /usr/local/bin/git-relay
-  install -m 644 git-relay-publisher.service /etc/systemd/system/
-  for name in config policy; do
-    [ -e "$name" ] || continue
-    mv -T "/etc/git-relay/$name" "/etc/git-relay/$name.newer"
-    cp -a "$name" /etc/git-relay/
+  set -eu
+  root=$(readlink -e "$root") copy=$backup/git.part
+  as_git() { runuser -u git -- git -C "$copy/$name" "$@"; }
+  [ ! -e "$backup/git" ] || { echo 'copied already'; exit 0; }
+  [ ! -e "$root/git-shell-commands/git-serve" ] || { echo 'do section 8 first'; exit 1; }
+  rm -rf "$copy"
+  cp -a "$root" "$copy"
+  diff -r --no-dereference "$root" "$copy"
+  (cd "$root" && find -L . -mindepth 2 -maxdepth 2 -type d -printf '%P\n') |
+    LC_ALL=C grep -xiE '[a-z0-9][a-z0-9._-]*/[a-z0-9._-]+\.git' | grep -vi '\.\..*\.git$' | sort > "$backup/served"
+  declare -A first
+  while read -r name; do
+    from=$(readlink -e "$root/$name") keep=${first[$from]:=$name}
+    # A second name of a repository that is in the root itself.
+    if grep -qxF "${from#"$root"/}" "$backup/served"; then keep=${from#"$root"/}; fi
+    echo "$name $keep"
+    [ "$name" = "$keep" ] || continue
+    if [ "$from" != "$root/$name" ]; then
+      if [ -L "$copy/${name%/*}" ]; then rm "$copy/${name%/*}"; fi
+      mkdir -p "$copy/${name%/*}"
+      rm -rf "${copy:?}/$name"
+      cp -a "$from" "$copy/$name"
+      diff -r --no-dereference "$from" "$copy/$name" >&2
+    fi
+    if [ -n "$(find "$copy/$name/objects" -type l -print -quit)" ]; then
+      rm -rf "$copy/$name/objects"
+      cp -aL "$from/objects" "$copy/$name/objects"
+      diff -r "$from/objects" "$copy/$name/objects" >&2
+    fi
+    chown -hR git:git "$copy/$name"
+    chmod -R u+rwX,g+rX "$copy/$name"
+    if [ -s "$copy/$name/objects/info/alternates" ]; then
+      echo "$from/objects" > "$copy/$name/objects/info/alternates"
+      as_git repack -adkq
+      rm "$copy/$name/objects/info/alternates"
+    fi
+    said=$(as_git fsck --connectivity-only --no-dangling 2>&1) || { echo "$name: $said" >&2; exit 1; }
+  done < "$backup/served" > "$backup/names"
+  mv -T "$copy" "$backup/git"
+  echo copied
+)
+```
+
+If it names a repository with missing objects, that repository is damaged already. Repair it, or move it out of
+`relay.root`, and run the block again.
+
+## 10. Put whole repositories in place of links
+
+This puts the copy of a repository in the place of each that is behind a symbolic link, has links among its objects or
+borrows objects. It prints nothing but `done` when there are none. It needs room in `relay.root` for these repositories:
+
+```sh
+(
+  set -eu
+  cd -P "$root"
+  [ -e "$backup/git" ] || { echo 'do section 9 first'; exit 1; }
+  [ ! -e git-shell-commands/git-serve ] || { echo 'do section 8 first'; exit 1; }
+  rm -rf .replacing.*
+  while read -r name keep; do
+    owner=${name%/*}
+    if [ "$name" != "$keep" ]; then
+      if [ -L "$owner" ]; then rm "$owner"; fi
+      if [ -L "$name" ]; then rm "$name"; fi
+      echo "$name is now $keep"
+    elif [ -L "$owner" ] || [ -L "$name" ] || [ ! -d "$name" ] || [ -s "$name/objects/info/alternates" ] ||
+      [ -n "$(find "$name/objects" -type l -print -quit)" ]; then
+      new=$(mktemp -d .replacing.XXXXXX)
+      cp -a "$backup/git/$name" "$new/new"
+      if [ -L "$owner" ]; then rm "$owner"; fi
+      [ -d "$owner" ] || install -d -o git -g git -m 755 "$owner"
+      if [ -d "$name" ]; then mv -T "$name" "$new/old"; fi
+      mv -fT "$new/new" "$name"
+      rm -rf "$new"
+      echo "$name is whole"
+    fi
+  done < "$backup/names"
+  echo done
+)
+```
+
+Of several names for one repository, only one goes on: the one that is a directory in the root or, when all are links,
+the first in the alphabet. To keep another, put it at the end of each line of that repository in `$backup/names` before
+you run the block. Give clients the new name of each that `is now` another, and look for the old one in your policy.
+
+What the links led to stays where it was, and nothing uses it any more. `relay.root` itself may still be a link: to keep
+the repositories on another disk, move the whole root there.
+
+## 11. See what the first refresh deletes
+
+The first refresh by the new program makes each repository equal its upstream. It deletes every branch, tag and Dolt ref
+that the upstream does not have, and resets those that differ. So the address has to name the right upstream first.
+
+**The addresses.** This lists each repository whose address is not plainly `https://github.com/OWNER/REPO`. It never
+prints an address, which can hold a password, and does not list a repository without one:
+
+```sh
+(
+  cd -P "$root" && shopt -s dotglob nullglob
+  plain='^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_-][A-Za-z0-9._-]*$'
+  for dir in [!.]*/*.git; do
+    address=$(runuser -u git -- git -C "$dir" config --get remote.github.url) || [ $? = 1 ] || address=unreadable
+    [[ -z $address || $address =~ $plain ]] || echo "$dir"
+  done
+)
+```
+
+This shows one, with any password in it:
+
+```sh
+runuser -u git -- git -C "$root/OWNER/REPO.git" config --get-all remote.github.url
+```
+
+- **To publish**, it must be `https://github.com/OWNER/REPO`, without a user, password or port. The GitHub App gives a
+  login for no other form, so with `git@github.com:OWNER/REPO` every push is refused.
+- **To be served at all**, it must say a host, an owner and a repository's name, as `https://HOST/OWNER/REPO` and
+  `git@HOST:OWNER/REPO` do. A repository on another host than github.com can be fetched but not pushed. A plain path, a
+  part that is empty, `.` or `..`, and in an address with `://` a `?` or a `#` are refused.
+
+Before you change an address, look with your own access at the repository that the new one names. It must be the one
+that the old one meant, and not another of the same name: the refresh deletes whatever that one lacks. Then set it:
+
+```sh
+runuser -u git -- git -C "$root/OWNER/REPO.git" config remote.github.url https://github.com/OWNER/REPO
+```
+
+**The refs.** This asks each upstream, and lists the refs of the server that differ from it:
+
+```sh
+(
+  cd -P "$root" && shopt -s dotglob nullglob
+  for dir in [!.]*/*.git; do
+    repo=${dir%.git}
+    said=$(runuser -u git -- git-relay $status "$repo") || { echo "NOT COMPARED: $repo"; continue; }
+    grep '^differs ' <<< "$said" | while read -r _ ref; do
+      runuser -u git -- git -C "$dir" rev-parse -q --verify "$ref" > /dev/null || continue
+      count=$(runuser -u git -- git -C "$dir" rev-list --count "$ref" --not --glob='refs/relay/*')
+      echo "$repo $ref: $count commits only here"
+    done
+  done
+  echo done
+)
+```
+
+A ref with `0 commits only here` loses no commit, only its name or its old place. Do not go on while a repository is
+`NOT COMPARED`, or while the command warns that it compares with the last fetch: the upstream did not answer. When all
+refs of a repository are listed, its address may name the wrong repository.
+
+After the upgrade, the other commits are only in the copy. To keep a branch, write it to a file:
+
+```sh
+runuser -u git -- git -C "$backup/git/OWNER/REPO.git" bundle create - refs/heads/NAME > /root/NAME.bundle
+```
+
+Take the file to your own machine and, in a clone from GitHub, run
+`git fetch NAME.bundle refs/heads/NAME:refs/heads/NAME`. Then push the branch to GitHub.
+
+## 12. Replace the program
+
+This puts the program, the unit and what you prepared in place, and restarts the publisher daemon. It overwrites edits
+to the unit's file: move them to `systemctl edit git-relay-publisher` first. The program is renamed into place because
+the hook is a link to its path, and Git accepts a push without the policy when nothing is there:
+
+```sh
+(
+  set -eu
+  [ -e "$backup/settings" ] && [ -e "$backup/git" ] || { echo 'do sections 1 and 9 first'; exit 1; }
+  [ ! -e "$root/git-shell-commands/git-serve" ] || { echo 'do section 8 first'; exit 1; }
+  install -m 755 git-relay "$program.new"
+  mv -fT "$program.new" "$program"
+  install -m 644 systemd/git-relay-publisher.service "$unit"
+  for path in "$GIT_RELAY_CONFIG" "$policy" $(checks); do
+    rm -rf "$path.out"
+    [ -e "$path.new" ] || continue
+    if [ -d "$path" ]; then mv -T "$path" "$path.out"; fi
+    mv -fT "$path.new" "$path"
+    rm -rf "$path.out"
+    echo "replaced $path"
   done
   systemctl daemon-reload
   systemctl restart git-relay-publisher
 )
 ```
 
-The program goes first: the new one never meets the old policy without its rule on what may be added. Until the policy
-is back, the old one may refuse everything. Then check the server as in section 16; up to 0.6 the command is
-`git-relay sync`.
+The unit makes the link `/usr/local/lib/git-relay/hooks/pre-receive` as the daemon starts, whenever it is missing or
+wrong. Without it every push is refused, with
+`the server's pre-receive hook is not git-relay's; ask the server's owner`.
+
+## 13. See that it works, and let clients in
+
+Now the first refresh comes, of every repository. It names each that fails:
+
+```sh
+hook=/usr/local/lib/git-relay/hooks/pre-receive
+systemctl is-active git-relay-publisher && runuser -u git -- test "$hook" -ef "$program" &&
+  runuser -u git -- test -x "$hook" && runuser -u git -- git-relay policy test &&
+  runuser -u git -- git-relay repo sync && echo ready
+```
+
+To have repositories added on their first use, `git` must be able to write to `relay.root`:
+
+```sh
+runuser -u git -- test -w "$root" && echo writable
+```
+
+Without `ready`, correct what it names and run the block again. Only a repository whose upstream is gone for good may go
+on failing: its clients are refused, and the others are served. Then give `sshd` its link back, and start again the jobs
+that you stopped:
+
+```sh
+ln -sfT "$program" "$root/git-shell-commands/git-serve"
+```
+
+Then fetch from a client, and push a new branch. [Troubleshoot refusals](troubleshoot-refusals.md) says what to do about
+one that is refused.
+
+## 14. Rename the commands in your scripts
+
+In cron jobs, units and scripts, write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and
+`git-relay sync`. Change scripts that read the `allow` and `protect` lines of `git-relay status`:
+`git-relay repo status` has none.
+
+## 15. Delete what the old version left
+
+Do this once you are sure not to go back, and need no ref from the copy any more. The new program reads none of it:
+
+- the directory of the copies, which `echo "$backup"` shows;
+- what the links of section 10 led to;
+- from 0.6, `.relay-settings.lock` in `relay.root`, and `publish-policy` in each repository;
+- from 0.7 to 0.9, the directory `relay-hooks` in each repository, with all that section 2 listed there. A
+  `pre-receive.NUMBER` in it is what a push that was cut short left behind:
+
+  ```sh
+  find "${root:?}/" -mindepth 3 -maxdepth 3 -path '*.git/relay-hooks' -exec rm -r {} +
+  ```
+
+## Going back
+
+You can return to the version you came from for as long as you have the directory of the copies. The repositories stay
+as they are, with all that was pushed since.
+
+1. In a new shell, run the block of section 1 that reads your settings, and set `backup`.
+2. Do [section 8](#8-keep-clients-out).
+3. Put back the program, the unit with its overrides, the configuration file, the policy and the checks. What was there
+   goes to a new directory `newer.*` beside the copies, and what the old version did not have is taken away:
+
+   ```sh
+   (
+     set -eu
+     [ -e "$backup/settings" ] || { echo "$backup holds no settings"; exit 1; }
+     [ ! -e "$root/git-shell-commands/git-serve" ] || { echo 'do section 8 first'; exit 1; }
+     newer=$(mktemp -d "$backup/newer.XXXXXX")
+     put_back() {
+       if [ -e "$1" ]; then cp -a --parents "$1" "$newer"; fi
+       rm -rf "$1.back" "$1.out"
+       if [ ! -e "$backup/settings$1" ]; then rm -rf "$1"; return; fi
+       cp -a "$backup/settings$1" "$1.back"
+       if [ -d "$1" ]; then mv -T "$1" "$1.out"; fi
+       mv -fT "$1.back" "$1"
+       rm -rf "$1.out"
+     }
+     for path in "$program" "$unit" "$unit.d" "$GIT_RELAY_CONFIG" "$policy"; do put_back "$path"; done
+     for path in $(checks); do
+       [ ! -e "$backup/settings$path" ] || put_back "$path"
+     done
+     systemctl daemon-reload
+     systemctl restart git-relay-publisher
+   )
+   ```
+
+4. See that it works. In 0.6 the command is `git-relay sync`:
+
+   ```sh
+   systemctl is-active git-relay-publisher && runuser -u git -- git-relay repo sync && echo ready
+   ```
+
+5. Let clients in with the last block of [section 13](#13-see-that-it-works-and-let-clients-in).
 
 What still works with the old program:
 
-- Repositories that you moved in section 2 or whose objects you replaced in section 3. All old versions serve real
-  directories.
-- Addresses that you corrected, and the link to the hook. From 0.7 to 0.9 the program makes its own link in each
-  repository again.
-- Repositories that the new program added. Up to 0.4, first hand each over with `git-relay switch OWNER/REPO on`. Up to
-  0.6, opt in the Dolt refs of each with `git-relay policy OWNER/REPO --add REF`: the old program takes and shows no
-  other.
-- The rules that `git-relay policy` had set, unless you deleted `publish-policy`.
+- Repositories that section 10 made whole, and addresses that you corrected.
+- The link to the hook. From 0.7 to 0.9 the program makes its own link in each repository again.
+- Repositories that the new program added. In 0.6, opt in the Dolt refs of each with
+  `git-relay policy OWNER/REPO --add REF`: the old program takes and shows no other.
+- In 0.6, the rules that `git-relay policy` had set, unless you deleted `publish-policy`.
 
 What going back does not undo:
 
-- A push that the new program accepted is on GitHub, or on the server for a repository without an address.
-- A name that you removed in section 2 is not served. Make its link again if clients still use it.
-- Up to 0.6, the next refresh removes from the server the Dolt refs that are not opted in. GitHub keeps them.
-- A hook that you deleted from `relay-hooks` or `hooks` is gone.
+- A push that the new program accepted is in the upstream, or on the server for a repository without one.
+- A ref that the first refresh deleted is only in the copy. Take it from there as section 11 says: the old program
+  deletes it again when the upstream does not have it.
+- A name that section 10 took away is not served. Make its link again if clients still use it.
+- In 0.6, the next refresh removes from the server the Dolt refs that are not opted in. GitHub keeps them.
+- A hook that you deleted from `relay-hooks` or `hooks` is only in the copy.
 
-The old program again does what sections 2, 3 and 7 are there to end. It follows symbolic links below `relay.root`,
-publishes objects through them, and runs hooks that a repository holds.
+The old program again follows symbolic links below `relay.root`, publishes objects through them, and runs hooks that a
+repository holds.
+
+## From 0.5 or older
+
+[Set up a new server](set-up-a-server.md) and bring each repository over: it is added from GitHub on its first use, or
+[by hand](add-a-repository.md). Keep the old server, and let nobody fetch or push there any more: each request deletes
+what the upstream does not have. To keep refs that are only there, write them all to a file, as root on the old server.
+Take what you need from it with `git fetch`:
+
+```sh
+runuser -u git -- git -C /srv/git/OWNER/REPO.git bundle create - --all > /root/REPO.bundle
+```

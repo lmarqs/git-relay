@@ -41,7 +41,7 @@ without it, and links to the pages that explain.
 - [Add a repository](runbooks/add-a-repository.md): says which are added on first use, or creates one by hand.
 - [Add a check](runbooks/add-a-check.md): scans pushes for secrets with gitleaks, or runs a program of your own.
 - [Troubleshoot refusals](runbooks/troubleshoot-refusals.md): from the message of a refused fetch or push to its cause.
-- [Upgrade](runbooks/upgrade.md): from any version up to 0.9, and back.
+- [Upgrade](runbooks/upgrade.md): from 0.6 to 0.9 to the current version, and back.
 
 ## Standards
 

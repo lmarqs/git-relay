@@ -223,7 +223,9 @@ tools. The tests also take `bash` and `git` with `git-shell` from the system.
 `mise run check` runs the cook check, gofmt, go vet, go test and the tests of the example policy. No check here runs
 git-relay as its two users.
 
-To build for a Linux server from another machine, name its system and processor:
+`mise run pack` writes archives like those of a release to `dist/`, for Linux on both processors.
+[Set up a server](runbooks/set-up-a-server.md) and [Upgrade](runbooks/upgrade.md) begin with one. To build only the
+program for a Linux server from another machine, name its system and processor:
 
 ```sh
 mise run build --os linux --arch amd64

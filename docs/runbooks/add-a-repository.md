@@ -46,4 +46,5 @@ set the address of a repository with work in it, push that work to GitHub, Dolt 
 github.com only, and only where the GitHub App is installed. The address must say its host, owner and name, or every
 request for the repository is refused.
 
-`git-relay repo sync OWNER/REPO` refreshes it at once and prints nothing when all is well.
+`git-relay repo sync OWNER/REPO` refreshes it at once. When all is well, it prints nothing but
+[a warning for a branch that the server cannot show](../interfaces/command-line.md).
