@@ -22,9 +22,8 @@ Run the tests outside a command sandbox: `internal/publisher` and `internal/rela
 
 ## Terms
 
-- Upstream: the GitHub repository that a relay repository mirrors. A relay repository can have none.
-- Actor: who pushes, from `GIT_ACTOR` in the key's `authorized_keys` line. The owner's policy gives the name its
-  meaning; the example policy treats `worker-*` as an untrusted agent and `user-*` as a person.
+The [glossary](docs/glossary.md) defines the terms, such as upstream and actor, and the synonyms to avoid. Use its terms
+in code, pages and messages.
 
 ## Boundaries
 
