@@ -5,8 +5,8 @@ keywords: [fetch refused, push refused, ask the server's owner, syslog, cannot r
 ---
 # Troubleshoot refusals
 
-Find the message that the client saw among the headings below. Clients are told little of a fault on the server, and
-nothing of its paths, so first learn [where the cause is written](#where-to-look).
+Find the message that the client saw among the headings below. One that ends in `ask the server's owner` tells the
+client neither the cause nor a path, so first learn [where the cause is written](#where-to-look).
 
 A refusal by a rule of your policy carries the reason that you wrote there, and is not on this page. What a client does
 about a refusal that passes by itself is in [Git over SSH](../interfaces/git.md#messages).
@@ -76,7 +76,8 @@ them. The changes below that link here begin with these steps:
    git-relay never serves. Keep it until you know that the new one has everything:
 
    ```sh
-   mv -T /srv/git/OWNER/REPO.git /srv/git/OWNER/REPO.kept
+   kept=/srv/git/OWNER/REPO.kept-$(date +%Y%m%d-%H%M%S)
+   mv -T /srv/git/OWNER/REPO.git "$kept" && echo "renamed to $kept"
    ```
 
 4. Start again what you stopped:
@@ -204,20 +205,32 @@ runuser -u git -- git -C /srv/git/OWNER/REPO.git config --get-all remote.github.
 
 It lacks a part, as `https://github.com/REPO` does, or is a path or holds a query. Leave it as it is: a refresh from
 another address [replaces what is there](../features/fetching.md#the-first-fetch-replaces-what-is-there). Establish
-which repository it should name, [stop the writers and rename this one](#before-you-change-a-repository-by-hand), and
-[create it anew](add-a-repository.md) as `git`, with the right address, before you start them again. After a
-`repo sync`, see what the old one holds that the new one lacks, or has otherwise:
+which repository it should name, and [stop the writers](#before-you-change-a-repository-by-hand). Then rename this
+repository and create a new one, with the right address in the last command:
 
 ```sh
-refs() { runuser -u git -- git -C "/srv/git/OWNER/$1" for-each-ref refs/heads refs/tags refs/dolt; }
-diff <(refs REPO.kept) <(refs REPO.git) | grep '^<'
+repo=/srv/git/OWNER/REPO.git kept=/srv/git/OWNER/REPO.kept-$(date +%Y%m%d-%H%M%S)
+mv -T "$repo" "$kept" && echo "renamed to $kept" &&
+  runuser -u git -- mkdir "$repo" && runuser -u git -- git init --bare "$repo" &&
+  runuser -u git -- git -C "$repo" config remote.github.url https://github.com/OWNER/REPO && echo "created $repo"
 ```
 
-Put what you want to keep of it, such as a branch `fix`, into a file. In a clone, `git fetch REPO.bundle fix:fix` brings
-it back, to be pushed like any other work:
+Start the writers again only after `created`. If it stops before that, correct the cause, and run the command that
+failed and those after it. After a `repo sync`, see which refs of the old repository the new one lacks or has otherwise,
+with the name that was printed as KEPT:
 
 ```sh
-runuser -u git -- git -C /srv/git/OWNER/REPO.kept bundle create - refs/heads/fix > REPO.bundle
+old=$(runuser -u git -- git -C KEPT for-each-ref) &&
+  new=$(runuser -u git -- git -C /srv/git/OWNER/REPO.git for-each-ref) &&
+  diff <(echo "$old") <(echo "$new") | grep '^<'
+```
+
+Do not delete the old repository before this prints nothing, not even an error, or you have saved all that it prints.
+To save a branch `fix`, put it into a file. In a clone, `git fetch REPO.bundle fix:fix` brings it back, to be pushed
+like any other work:
+
+```sh
+runuser -u git -- git -C KEPT bundle create - refs/heads/fix > REPO.bundle
 ```
 
 ### `cannot open the repository; ask the server's owner`
@@ -242,8 +255,8 @@ git-relay cannot change its own copy, even of a repository without an upstream. 
   [Stop the writers](#before-you-change-a-repository-by-hand). If the file that syslog names is still there, remove that
   one.
 - `not a git repository`: the directory is empty or damaged.
-  [Stop the writers and rename it](#before-you-change-a-repository-by-hand). Then restore a backup, or
-  [add the repository](add-a-repository.md) again, which brings back only what GitHub has.
+  [Stop the writers and rename it](#before-you-change-a-repository-by-hand). Only after the new name was printed,
+  restore a backup, or [add the repository](add-a-repository.md) again, which brings back only what GitHub has.
 - `No space left on device`: make room, without deleting anything in a repository.
 
 ### `cannot read remote.github.url; ask the server's owner`
