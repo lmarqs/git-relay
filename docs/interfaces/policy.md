@@ -50,7 +50,7 @@ This is what some rules read:
 | Whose key it is | `input.actor.name`, the [key's name](git.md#keys) |
 | The repository, as the client names it | `input.repo.owner.name` and `input.repo.name` |
 | Whether the push goes on to another host | `input.remote.host`, empty when it does not |
-| The name on GitHub, such as `agents/fix` | `input.target.name` |
+| The name on the [upstream](../glossary.md), such as `agents/fix` | `input.target.name` |
 | Whether it is the default branch | `input.target.name == input.default_branch.name` |
 | What new commits hold | `some commit in input.commits`, then `commit.new` |
 | The size of a file | `some file in input.files`, then `file.after.size` |
@@ -70,8 +70,8 @@ every request for the repository is refused before the policy is asked, and the 
 
 ### The default branch
 
-`input.default_branch.name` is empty when GitHub does not tell its default branch: a repository there without any
-branch does not, nor one whose HEAD names a branch that is gone. git-relay does not guess, and does not refuse the push.
+`input.default_branch.name` is empty when the upstream does not tell its default branch: one without any branch
+does not, nor one whose HEAD names a branch that is gone. git-relay does not guess, and does not refuse the push.
 A rule that compares `target` with the name does not fire then, and `files` does not hold what merging the branch would
 change. If your rules rely on either, refuse that push too:
 
@@ -79,19 +79,19 @@ change. If your rules rely on either, refuse that push too:
 deny contains "the default branch is not known" if input.default_branch.name == ""
 ```
 
-With this rule, the first push to an empty repository on GitHub is refused as well.
+With this rule, the first push to an empty upstream is refused as well.
 
 ### New commits
 
-`input.commits` lists what the push brings to the ref, which can be commits that GitHub has on another branch. Only
-those with `new` true are on no branch there, or of the server for a repository without a GitHub address. `input.files`
+`input.commits` lists what the push brings to the ref, which can be commits that the upstream has on another branch.
+Only those with `new` true are on no branch there or, without an upstream, on no branch of the repository. `input.files`
 and the checks look at the new ones alone.
 
 A commit that an agent pushed to a branch is therefore not new when it is pushed again, to another branch or a tag. It
 is in `commits`, but its files and findings are not shown a second time. For a branch, `files` still holds what merging
 it into the default branch would change, unless the commit is on a branch outside
-[the prefix](../features/pushing.md#names-on-github); for a tag nothing does. Whoever lets agents push the default branch
-or tags has to know this.
+[the prefix](../features/pushing.md#names-on-github); for a tag nothing does. Whoever lets agents push the default
+branch or tags has to know this.
 
 No check is shown the text of a tag object. A rule can read it in `input.annotations`.
 
@@ -113,9 +113,9 @@ Tests are in files named `*_test.rego`, in the package `relay.<folder>_test`. Th
 
 Loading fails, naming the file and line, on what OPA finds wrong, a misspelled fact among it. OPA does not look
 everywhere, not inside `every` for one, nor at `!=` between an object and a text, which is always true. It does not
-compare the `input` that a test makes up with the definition either. Whether the rules say what their owner means is for the owner's tests to show: a
-misspelled value, such as `"rewrit"`, loads. A policy depends on its facts alone, so Rego's functions for the network,
-the clock and random numbers are left out.
+compare the `input` that a test makes up with the definition either. Whether the rules say what their owner means is for
+the owner's tests to show: a misspelled value, such as `"rewrit"`, loads. A policy depends on its facts alone, so Rego's
+functions for the network, the clock and random numbers are left out.
 
 An edit applies from the next request.
 
