@@ -360,9 +360,8 @@ that the upstream does not have, and resets those that differ. This lists the re
 )
 ```
 
-A branch with `0 commits only here` loses only its name or old place, but a tag can lose a message or a file. 0.6 also
-lists Dolt refs not opted in; those that the upstream has stay. If all refs of a repository are listed, its address may
-be wrong.
+A branch with `0 commits only here` loses only its name or old place; a tag can lose a message or a file. 0.6 also lists
+Dolt refs not opted in; those that the upstream has stay. If a repository has all refs listed, its address may be wrong.
 
 Do not go on without `done`, or while a repository is `NOT COMPARED` or compared with the last fetch: its upstream did
 not answer. If that is gone for good, take the repository out of service, and run the block again. It is kept under a
