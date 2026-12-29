@@ -5,8 +5,7 @@ audience: Whoever runs a git-relay server older than 0.10. Knows Git, SSH and sy
 # Upgrade
 
 This page upgrades a server that is set up as the pages of its version said. [Section 1](#1-see-whether-this-page-fits)
-finds out. For every other server, and for 0.5 and older, set up a new one and
-[bring each repository over](#a-server-that-this-page-does-not-fit).
+finds out. For any other, and for 0.5 and older, [set up a new server](#a-server-that-this-page-does-not-fit).
 
 Do not replace the program alone. The new one refuses every push without the link that its unit makes, and with some
 versions every fetch. Its first refresh deletes every branch, tag and Dolt ref that the upstream does not have.
@@ -273,8 +272,7 @@ protected path, a merge of too many parents, and any file that Dolt does not wri
    ```
 
 2. `lib/content.rego` now holds the protected paths and the largest number of parents, for branches and Dolt refs alike.
-   The example's are `.github` and two. Write yours there, and repeat other edits that
-   `diff -ru "$policy" "$policy.new"` shows as lost.
+   Write yours over `.github` and two, and repeat other edits that `diff -ru "$policy" "$policy.new"` shows as lost.
 3. Add a test for each protected path and limit of your own. Then test the copy, and once more without the new rules:
 
    ```sh
@@ -448,18 +446,21 @@ Once you are sure not to go back and need no ref from it any more, you may delet
 You can go back for as long as you have the copies. Pushes since then are not undone. The refresh of step 4 deletes what
 the upstream no longer has, as each refresh does, so step 3 copies the Git root first.
 
-1. In a new shell, run the first block of section 1, and set `backup`.
+1. In a new shell, run the first block of section 1, and set `backup`. See with `du -shL "$root/"; df -h "$backup"`
+   whether the Git root fits there once more. If not, set `other=/mnt/DISK`, a directory with room that `git` can enter.
 2. Stop your own jobs, and keep clients out as in [section 6](#6-keep-clients-out-and-copy-everything), up to `ps`.
-3. Copy the Git root to `$backup/now`, which needs the room once more, and put back the old files. What was there stays
-   in a new directory beside each, as `newer`. A repeat keeps `now`: if clients came in since, rename it.
+3. Copy the Git root to `$backup/now`, and put back the old files. What was there stays in a new directory beside each,
+   as `newer`. A repeat keeps `now`: if clients came in since, rename it. If room runs out, nothing is put back: delete
+   the unfinished copy, `$backup/now.` with six characters, set `other`, and repeat. `now` then links to the copy there.
 
    ```sh
    (
      set -eu; closed
      ls -d "$backup/copy/files" # fails with a wrong backup
      if ! [ -e "$backup/now" ]; then
-       part=$(mktemp -d "$backup/now.XXXXXX"); duplicate "$root/" "$part/git"
-       chgrp git "$part"; chmod 750 "$part"; mv -T "$part" "$backup/now"
+       part=$(mktemp -d "${other:-$backup}/now.XXXXXX"); duplicate "$root/" "$part/git"
+       chgrp git "$part"; chmod 750 "$part"
+       if [ -n "${other-}" ]; then ln -s "$part" "$backup/now"; else mv -T "$part" "$backup/now"; fi
      fi
      for path in "$program" "$unit" "$config" "$check" "$policy"; do
        if ! [ -e "$backup/copy/files$path" ]; then continue; fi
@@ -472,8 +473,7 @@ the upstream no longer has, as each refresh does, so step 3 copies the Git root 
    )
    ```
 
-4. `runuser -u git -- git-relay repo sync && echo ready` prints `ready` (0.6: `git-relay sync`). For an upstream that is
-   gone, do as section 7 says.
+4. `runuser -u git -- git-relay repo sync && echo ready` prints `ready` (0.6: `git-relay sync`). If not, see section 7.
 5. Let clients in with the `ln` command of [section 9](#9-see-that-it-works-and-let-clients-in).
 6. Put back the old files of your jobs, as with `cp -p "$backup/jobs/etc/cron.d/FILE" /etc/cron.d`. Run
    `systemctl daemon-reload` and start them.
