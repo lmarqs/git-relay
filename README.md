@@ -9,9 +9,9 @@ GitHub first. A repository can also live on git-relay alone, with no copy on Git
 Who may push what is for you to say, in [Rego files](docs/interfaces/policy.md). git-relay ships an
 [example](examples/policy) and no default: without a policy, it refuses every fetch and push.
 
-Only a separate daemon holds the key of the GitHub App. Whoever controls the `git` user still controls what git-relay
-pushes, so [install the App](docs/decisions/only-the-publisher-daemon-holds-the-app-key.md) only on the repositories the
-server serves.
+Only a separate daemon holds the key of the GitHub App. Whoever controls the `git` user
+[still controls what git-relay pushes](docs/decisions/only-the-publisher-daemon-holds-the-app-key.md), to every
+repository that [the App is installed on](docs/runbooks/set-up-a-server.md#5-give-the-server-a-github-app).
 
 ## Run a server
 

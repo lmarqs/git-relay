@@ -17,11 +17,11 @@ versions every fetch. Its first refresh deletes every branch, tag and Dolt ref t
 | 0.7 or 0.8 | 1, 3 to 9 |
 | 0.6 | 1, 2, 3, 6 to 9 |
 
-Sections 1 to 5 change nothing that is in use. From section 6 to section 9 nobody can fetch or push.
-[Going back](#going-back) returns to the old version. Unpack the new release into a directory that every user may enter,
-such as one below `/opt`: below `/root`, the commands that run as `git` fail. Run everything there, as root, in one bash
-shell. After a block failed or was interrupted, correct the cause it names, and run the whole block again. It can leave
-an unfinished copy, with a dot and six characters behind the name, which you may delete.
+Sections 1 to 5 change nothing that is in use, but the inventory of 0.6 fetches from each upstream, as any request does.
+From section 6 to section 9 nobody can fetch or push. [Going back](#going-back) returns to the old version. Unpack the
+new release where every user may enter, such as below `/opt`: below `/root`, the commands that run as `git` fail. Run
+everything there, as root, in one bash shell. After a block failed or was interrupted, correct the cause it names, and
+run all of it again. An unfinished copy, with a dot and six characters behind the name, may be deleted.
 
 ## 1. See whether this page fits
 
@@ -46,7 +46,7 @@ The page fits when all of this is true:
 - The only check is the release's gitleaks example, in its usual place, or there is none.
 - There is no hook of your own: none beside git-relay's link, none in a repository, and none in its `config`.
 - Each repository is a directory in `/srv/git`, or a link to one apart from it that no other name there leads to.
-- No repository borrows objects through `objects/info/alternates`, or has a symbolic link in it but those to git-relay.
+- No repository borrows objects, has settings in more than its `config`, or has links in it but those to git-relay.
 - Each repository's address is plainly `https://HOST/OWNER/REPO`, without a user, password or port, or it has none.
 
 This tests it, once, before you do anything else. It changes nothing, and never prints an address:
@@ -93,7 +93,9 @@ said=$(
     if [ -L "${dir%/*}" ]; then no "${dir%/*} is a link"; fi
     if [ -L "$dir" ] && overlap "$real" "$base"; then no "$dir is a link that overlaps with $root"; fi
     none "$dir has links in it" "$(find "$dir/" -type l ! -name '*.sample' ! -lname "$program")"
-    if [ -s "$dir/objects/info/alternates" ]; then no "$dir borrows objects"; fi
+    if [ -s "$dir/objects/info/alternates" ] || [ -e "$dir/commondir" ]; then no "$dir borrows objects"; fi
+    if as_git config --local --get-regexp '^(include(if)?\.|extensions\.worktreeconfig)' > /dev/null
+    then no "$dir includes other settings"; fi
     none "$dir has hooks of its own" "$(as_git config --get-regexp '^(core\.hookspath|hook\.)'
       find "$dir/" -mindepth 2 -maxdepth 2 -path '*hooks/*' ! -name '*.sample' ! -type l)"
     found=$(as_git config --get-all remote.github.url)
@@ -181,8 +183,7 @@ The new program tells the policy [other facts](../interfaces/policy.md#the-facts
 a policy that reads one of the old names, and then refuses every fetch and push.
 
 1. Rewrite the rules and tests of `policy.new` with [the table](#the-facts). Take over `files.rego`, `people.rego` and
-   their tests from `examples/policy/lib`, which section 5 needs. With few edits of your own, rather put
-   `examples/policy` in the place of `policy.new` and repeat them there.
+   their tests from `examples/policy/lib`. Or copy all of `examples/policy` there, and repeat your edits.
 2. Look for [what loads and means something else](#what-loads-and-means-something-else).
 3. From 0.7, say which repositories may be added, as step 3 of [section 3](#3-start-a-copy-of-the-policy) does: take
    over the example's `repos/names.rego` and `repos/names_test.rego`, under other names if you have such files. Add
@@ -289,7 +290,7 @@ backup=$(mktemp -d "$beside/git-relay-before.XXXXXX") && chgrp git "$backup" && 
 
 In a new shell, set `backup` to the directory that this printed. Next, stop your own jobs that run git-relay or change
 something in `relay.root`, such as cron lines and timers. From 0.6 you will have to edit them, so save each file first,
-as with `mkdir -p "$backup/jobs" && cp -a --parents /etc/cron.d/FILE "$backup/jobs"`.
+as with `mkdir -p "$backup/jobs" && (cd / && cp -a --parents etc/cron.d/FILE "$backup/jobs")`.
 
 Take away the link by which `sshd` starts git-relay, and see what `git` still runs:
 
@@ -307,7 +308,7 @@ root needs room. The new program follows no link there: whoever could plant one 
 
 ```sh
 (
-  set -eu
+  set -eu; cd / # an older cp fails with --parents and an absolute path
   closed
   copy=${backup:?}/copy
   duplicate() { cp -a "$1" "$2"; diff -r --no-dereference "$1" "$2"; }
@@ -316,7 +317,7 @@ root needs room. The new program follows no link there: whoever could plant one 
     part=$(mktemp -d "$copy.XXXXXX")
     mkdir -m 700 "$part/files"
     for path in "$program" "$unit" "$config" "$policy" "$check"; do
-      if [ -e "$path" ]; then cp -a --parents "$path" "$part/files"; fi
+      if [ -e "$path" ]; then cp -a --parents "${path#/}" "$part/files"; fi
     done
     duplicate "$root/" "$part/git"
     for dir in $(repos "$root"); do
@@ -326,7 +327,7 @@ root needs room. The new program follows no link there: whoever could plant one 
     mv -T "$part" "$copy"
   fi
   for dir in $(repos "$copy/git"); do
-    if [ -d "$root/$dir" ] && ! [ -L "$root/$dir" ]; then continue; fi
+    if ! [ -L "$root/$dir" ] && [ -e "$root/$dir" -o -e "$root/${dir%.git}.kept-${backup##*.}" ]; then continue; fi
     part=$(mktemp -d "$root/$dir.XXXXXX")
     duplicate "$copy/git/$dir" "$part/new"
     if [ -L "$root/$dir" ]; then mv -T "$root/$dir" "$part/link"; fi
@@ -359,15 +360,16 @@ that the upstream does not have, and resets those that differ. This lists the re
 )
 ```
 
-A branch with `0 commits only here` loses no commit, only its name or its old place; a tag can still lose a message or a
-file. In 0.6, a Dolt ref that you had not opted in is listed even when the upstream has it too, and then it stays. If
-all refs of a repository are listed, its address may be wrong.
+A branch with `0 commits only here` loses only its name or old place, but a tag can lose a message or a file. 0.6 also
+lists Dolt refs not opted in; those that the upstream has stay. If all refs of a repository are listed, its address may
+be wrong.
 
 Do not go on without `done`, or while a repository is `NOT COMPARED` or compared with the last fetch: its upstream did
-not answer. If that is gone for good, take its address away and run the block again. The repository stays without one:
+not answer. If that is gone for good, take the repository out of service, and run the block again. It is kept under a
+name that git-relay does not serve. To serve it later without an upstream is a decision about your policy:
 
 ```sh
-runuser -u git -- git -C "$root/OWNER/REPO.git" config --rename-section remote.github remote.gone
+repo=$root/OWNER/REPO && ls -d "$backup/copy" && mv -T "$repo.git" "$repo.kept-${backup##*.}"
 ```
 
 After the upgrade, a deleted ref is only in the copy. To keep one, write it to a file by its whole name:
@@ -376,7 +378,7 @@ After the upgrade, a deleted ref is only in the copy. To keep one, write it to a
 runuser -u git -- git -C "$backup/copy/git/OWNER/REPO.git" bundle create - refs/heads/NAME > /root/kept.bundle
 ```
 
-In a clone from GitHub, fetch it into a new name, and push that to a name that is free there:
+Fetch it into a new name in a clone, or in a new repository (`git init`) when GitHub's is gone. Push it to a free name:
 
 - a branch: `git fetch kept.bundle refs/heads/NAME:refs/heads/recovered/NAME`
 - a tag: `git fetch kept.bundle refs/tags/NAME:refs/tags/recovered/NAME`
@@ -468,8 +470,7 @@ You can go back for as long as you have the copies. The repositories stay as the
 4. `runuser -u git -- git-relay repo sync && echo ready` prints `ready` (0.6: `git-relay sync`). For an upstream that is
    gone, do as section 7 says.
 5. Let clients in with the `ln` command of [section 9](#9-see-that-it-works-and-let-clients-in).
-6. Put back the old file of each job that you changed, as with `cp -p "$backup/jobs/etc/cron.d/FILE" /etc/cron.d/FILE`.
-   Only then start the jobs.
+6. Put back the old files of your jobs, as with `cp -p "$backup/jobs/etc/cron.d/FILE" /etc/cron.d`. Then start the jobs.
 
 The old program serves the moved repositories too. 0.6 ignores the policy and the check, which stay. This is not undone:
 

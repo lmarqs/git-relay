@@ -224,6 +224,8 @@ With an App, there is nothing to do for a repository that the App is installed o
 first fetch adds it. Otherwise [add one by hand](add-a-repository.md). Without an App, leave out its address, so that
 pushes stay on the server.
 
+One on GitHub must have a default branch already: in an empty one, the test branch of step 11 would become it.
+
 ## 11. Fetch and push
 
 On your own machine:

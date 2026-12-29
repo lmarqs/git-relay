@@ -61,7 +61,8 @@ can read the daemon's memory, where the key is, depends on the kernel's ptrace s
 
 ## Consequences
 
-- Install the App on no more than the repositories the server serves: its installations are the limit of all the above.
+- [Where the App is installed](../runbooks/set-up-a-server.md#5-give-the-server-a-github-app) is the limit of all the
+  above.
 - The daemon runs Git over objects `git` wrote, so it defends itself: it shows Git only their packs and loose objects,
   and builds the repository it pushes from in a directory closed to `git`.
 - systemd opens the key file and the daemon reads it from standard input, so the daemon's user needs no access to it.
