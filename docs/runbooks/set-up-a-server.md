@@ -186,8 +186,8 @@ systemctl is-active git-relay-publisher && runuser -u git -- test "$hook" -ef /u
   runuser -u git -- test -x "$hook" && echo linked
 ```
 
-It prints `active` and `linked`. Otherwise `journalctl -u git-relay-publisher` says why. The daemon first uses the key
-when a client names a repository on GitHub, so a wrong App ID or key shows only in step 11.
+It prints `active` and `linked`. Otherwise `journalctl -u git-relay-publisher` says why. A wrong App ID or key shows
+only at the first `repo sync` or fetch of a repository on GitHub, which can be in step 10.
 
 Only root may write to the directory of that link and to those above it: whoever else could would replace the link, and
 have pushes accepted without the policy. This lists those that others own or can write to, and must print nothing:

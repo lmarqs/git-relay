@@ -11,8 +11,8 @@ you set it. To start from the example, run this as root in an unpacked release, 
 then edit the copy:
 
 ```sh
-mkdir -p /etc/git-relay/policy
-cp -r examples/policy/. /etc/git-relay/policy
+install -d -m 755 /etc/git-relay /etc/git-relay/policy
+(umask 022 && cp -r --no-preserve=mode examples/policy/. /etc/git-relay/policy)
 ./git-relay policy test /etc/git-relay/policy
 ```
 

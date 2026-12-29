@@ -17,11 +17,11 @@ versions every fetch. Its first refresh deletes every branch, tag and Dolt ref t
 | 0.7 or 0.8 | 1, 3 to 9 |
 | 0.6 | 1, 2, 3, 6 to 9 |
 
-Sections 1 to 5 change nothing that is in use, but the inventory of 0.6 fetches from each upstream, as any request does.
-From section 6 to section 9 nobody can fetch or push. [Going back](#going-back) returns to the old version.
-[Unpack the new release](set-up-a-server.md#1-unpack-the-program) in a new directory. Run everything there, as root, in
-one bash shell. After a block failed or was interrupted, correct the cause it names, and run all of it again. An
-unfinished copy, with a dot and six characters behind the name, may be deleted.
+Sections 1 to 5 change nothing that is in use, but the inventory of 0.6 fetches from each upstream and refreshes what is
+cached of it, as any request does. From section 6 to section 9 nobody can fetch or push. [Going back](#going-back)
+returns to the old version. [Unpack the new release](set-up-a-server.md#1-unpack-the-program) in a new directory. Run
+everything there, as root, in one bash shell. After a block failed or was interrupted, correct the cause it names, and
+run all of it again. An unfinished copy, with a dot and six characters behind the name, may be deleted.
 
 ## 1. See whether this page fits
 
@@ -434,16 +434,17 @@ ln -sfT "$program" "$root/git-shell-commands/git-serve"
 ```
 
 Fetch from a client, and push a new branch. [Troubleshoot refusals](troubleshoot-refusals.md) says what to do about one
-that is refused. Start your own jobs last, and run `systemctl daemon-reload` first if you changed a unit file. From 0.6,
-change them: write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and `git-relay sync`, and
-drop what reads `allow` and `protect` lines.
+that is refused. Start your own jobs last, after `systemctl daemon-reload` if a unit file changed. From 0.6, change
+`git-relay status` to `git-relay repo status` and `sync` to `repo sync`, and drop what reads `allow` or `protect`.
 
 Once you are sure not to go back and need no ref from it any more, you may delete the directory of the copies, which
 `echo "$backup"` shows. What the old version left in the repositories does nothing.
 
 ## Going back
 
-You can go back for as long as you have the copies. The repositories stay as they are, with all that was pushed since.
+You can go back for as long as you have the copies. Pushes since then are not undone, but each refresh, that of step 4
+included, still deletes what the upstream no longer has. To keep the state of now, copy the Git root before step 4,
+while clients are kept out, as with `cp -a "$root/" "$backup/now"`.
 
 1. In a new shell, run the first block of section 1, and set `backup`.
 2. Stop your own jobs, and keep clients out as in [section 6](#6-keep-clients-out-and-copy-everything), up to `ps`.
@@ -472,7 +473,6 @@ You can go back for as long as you have the copies. The repositories stay as the
 
 The old program serves the moved repositories too. 0.6 ignores the policy and the check, which stay. This is not undone:
 
-- A push that the new program accepted is in the upstream, or on the server for a repository without one.
 - A ref that the first refresh deleted is only in the copy. Take it from there as section 7 says.
 - In 0.6, the next refresh removes from the server the Dolt refs that are not opted in. GitHub keeps them. For a
   repository that the new program added, opt them in with `git-relay policy OWNER/REPO --add REF`.
