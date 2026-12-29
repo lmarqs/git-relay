@@ -5,7 +5,8 @@ audience: Whoever sets up a git-relay server. Knows Git, SSH and systemd, and ha
 # Set up a server
 
 Follow the steps in order: after the last one, a push to the server is on GitHub, or on the server alone if you go
-without a GitHub App. Check first that the server has [what git-relay needs](../architecture.md#what-a-server-needs).
+without a GitHub App. The machine serves git-relay and nothing else. Check first that it has
+[what git-relay needs](../architecture.md#what-a-server-needs).
 
 Run the commands as root on the server, in one shell, unless a step says otherwise. `relay.example` stands for the
 server's name, `OWNER/REPO` for a repository. Repositories go to `/srv/git`; for another place, put it in every command
@@ -71,33 +72,32 @@ Match User git
 
 The forced command is what has your policy asked. `GIT_ACTOR` is how each key's line says who uses it.
 
-For `git`, `sshd` must accept no variable from clients but those of the locale, `LANG` and `LC_*`. git-relay hands the
-environment of a request on to Git. With another variable a client could choose its name, git-relay's settings or what
-Git runs. This lists every line that lets variables in, with the `Match` blocks they are in:
+Nothing else may hold for `git`. `sshd` takes the first value it finds, so another `Match` block or `ForceCommand` can
+let a client in past git-relay, if only from some addresses. git-relay also hands the environment of a request on to
+Git, so with an `AcceptEnv` of more than the locale a client could choose its name, git-relay's settings or what Git
+runs. This lists every such line:
 
 ```sh
-grep -rniE '^[[:space:]]*(acceptenv|match|include)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+grep -rniE '^[[:space:]]*(include|match|forcecommand|acceptenv|setenv|permituserenvironment)' \
+  /etc/ssh/sshd_config /etc/ssh/sshd_config.d
 ```
 
-Look in the files of any other `Include` as well. The line that a distribution ships can let in more, such as
-`COLORTERM`. Change each `AcceptEnv` that stands outside a `Match` block, or in one that can hold for `git`, to
-`AcceptEnv LANG LC_*`. If other users need more, say so at the end of `/etc/ssh/sshd_config`:
+Leave only the lines above, the `Include` of that directory, and `AcceptEnv LANG LC_*`:
 
-```
-Match User *,!git
-    AcceptEnv LANG LC_* COLORTERM NO_COLOR
-```
+- Remove every other `Match` block, with all that is in it, and every other `ForceCommand`, `SetEnv` and
+  `PermitUserEnvironment`.
+- Shorten each `AcceptEnv` to `LANG LC_*`. The one that a distribution ships can let in more, such as `COLORTERM`.
+- Remove any other `Include`, or treat its files alike.
 
-See what `sshd` makes of it all for `git`:
+See what `sshd` makes of it for `git`:
 
 ```sh
 sshd -t && sshd -T -C user=git,host=client,addr=192.0.2.1 |
-  grep -iE '^(permituserenvironment|forcecommand|acceptenv) '
+  grep -iE '^(permituserenvironment|forcecommand|acceptenv|setenv) '
 ```
 
 It prints `permituserenvironment GIT_ACTOR`, `forcecommand git-serve`, and `acceptenv` with nothing but `LANG` and
-`LC_*`. If the first two say something else, an earlier line sets them: change that one. The command tries one
-connection only, so a `Match` block for certain addresses shows in the list above and not here. Then load it:
+`LC_*`. It tries one connection only, so it does not replace the list. Then load it:
 
 ```sh
 systemctl reload ssh   # sshd on some distributions
@@ -106,10 +106,12 @@ systemctl reload ssh   # sshd on some distributions
 ## 5. Give the server a GitHub App
 
 Without an App, git-relay serves repositories that stay on the server, and fetches public ones from GitHub, but pushes
-nothing there. For that, create an empty key, unless there is one, and go on with step 6:
+nothing there. For that, create an empty key, and go on with step 6. This refuses to replace a key:
 
 ```sh
-install -d -m 755 /etc/git-relay && [ -e /etc/git-relay/key.pem ] || install -m 600 /dev/null /etc/git-relay/key.pem
+if [ -s /etc/git-relay/key.pem ]; then echo 'REFUSED: there is a key already'; else
+  install -d -m 755 /etc/git-relay && install -m 600 /dev/null /etc/git-relay/key.pem
+fi
 ```
 
 With an App:
@@ -123,12 +125,12 @@ With an App:
    [Whoever takes over the `git` user](../decisions/only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against)
    can push to every repository the App is installed on.
 5. Copy the key to the server, readable by root only, with the downloaded file's name for `KEY.pem`. This replaces an
-   empty key, and leaves another one alone. Keep the downloaded file until step 11 has shown that the key works:
+   empty key, and refuses to replace another. Keep the downloaded file until step 11 has shown that the key works:
 
    ```sh
-   install -d -m 755 /etc/git-relay
-   if [ -s /etc/git-relay/key.pem ]; then echo 'there is a key already'; else
-     install -m 600 KEY.pem /etc/git-relay/key.pem.new && mv -fT /etc/git-relay/key.pem.new /etc/git-relay/key.pem
+   if [ -s /etc/git-relay/key.pem ]; then echo 'REFUSED: there is a key already'; else
+     install -d -m 755 /etc/git-relay && install -m 600 KEY.pem /etc/git-relay/key.pem.new &&
+       mv -fT /etc/git-relay/key.pem.new /etc/git-relay/key.pem
    fi
    ```
 
@@ -173,9 +175,9 @@ install -m 644 systemd/git-relay-publisher.service /etc/systemd/system/ &&
 ```
 
 The unit opens the App's key for the daemon, which may not read the file itself. It lets the daemon write only in
-`/var/lib/git-relay` and `/run/git-relay`, which it creates, and in a `/tmp` of its own. It also makes the link
-`/usr/local/lib/git-relay/hooks/pre-receive`, without which every push is refused. See that the daemon runs, and that
-the link leads to the program and `git` can run it:
+`/var/lib/git-relay` and `/run/git-relay`, which it creates, and in a `/tmp` and `/var/tmp` of its own. It also makes
+the link `/usr/local/lib/git-relay/hooks/pre-receive`, without which every push is refused. See that the daemon runs,
+and that the link leads to the program and `git` can run it:
 
 ```sh
 hook=/usr/local/lib/git-relay/hooks/pre-receive
@@ -186,8 +188,15 @@ systemctl is-active git-relay-publisher && runuser -u git -- test "$hook" -ef /u
 It prints `active` and `linked`. Otherwise `journalctl -u git-relay-publisher` says why. The daemon first uses the key
 when a client names a repository on GitHub, so a wrong App ID or key shows only in step 11.
 
-Only root may write in `/usr/local/lib/git-relay/hooks`: whoever could replace the link could have pushes accepted
-without the policy.
+Only root may write to the directory of that link and to those above it: whoever else could would replace the link, and
+have pushes accepted without the policy. This lists those that others own or can write to, and must print nothing:
+
+```sh
+find / /usr /usr/local /usr/local/bin /usr/local/bin/git-relay /usr/local/lib /usr/local/lib/git-relay \
+  /usr/local/lib/git-relay/hooks -maxdepth 0 \( ! -user root -o -perm /022 \)
+```
+
+Repair one with `chown root` and `chmod go-w`.
 
 ## 9. Add a first key
 
@@ -220,14 +229,20 @@ On your own machine:
 
 ```sh
 branch=try-git-relay-$(date +%Y%m%d-%H%M%S)
-git clone git@relay.example:OWNER/REPO.git "$branch" && cd "$branch" &&
-  if git ls-remote --exit-code origin "refs/heads/$branch"; then echo 'the branch is there already'; else
-    git switch -c "$branch" && git commit --allow-empty -m 'Try git-relay' && git push origin "$branch"
-  fi
+if git clone git@relay.example:OWNER/REPO.git "$branch" && cd "$branch" && git switch -c "$branch" &&
+  git commit --allow-empty -m 'Try git-relay'; then
+  git ls-remote --exit-code origin "refs/heads/$branch"
+  case $? in
+    2) git push --force-with-lease="refs/heads/$branch:" origin "$branch" ;; # 2: there is no such branch
+    0) echo 'the branch is there already: begin again' ;;
+    *) echo 'the server did not answer: begin again' ;;
+  esac
+fi
 ```
 
-The push ends with the name of the branch, twice. For a repository on GitHub, the branch is there now, below
-[`agents/`](../features/pushing.md#names-on-github). For another, `git ls-remote origin` lists it.
+The push creates the branch, and fails if somebody else has just done so. The push ends with the name of the branch,
+twice. For a repository on GitHub, the branch is there now, below [`agents/`](../features/pushing.md#names-on-github).
+For another, `git ls-remote origin` lists it.
 
 Delete the branch again. Each of these commands does so only while it holds your test commit. For a repository on
 GitHub, use your own access to it:
