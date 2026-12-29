@@ -18,10 +18,10 @@ versions every fetch. Its first refresh deletes every branch, tag and Dolt ref t
 | 0.6 | 1, 2, 3, 6 to 9 |
 
 Sections 1 to 5 change nothing that is in use, but the inventory of 0.6 fetches from each upstream, as any request does.
-From section 6 to section 9 nobody can fetch or push. [Going back](#going-back) returns to the old version. Unpack the
-new release where every user may enter, such as below `/opt`: below `/root`, the commands that run as `git` fail. Run
-everything there, as root, in one bash shell. After a block failed or was interrupted, correct the cause it names, and
-run all of it again. An unfinished copy, with a dot and six characters behind the name, may be deleted.
+From section 6 to section 9 nobody can fetch or push. [Going back](#going-back) returns to the old version.
+[Unpack the new release](set-up-a-server.md#1-unpack-the-program) in a new directory. Run everything there, as root, in
+one bash shell. After a block failed or was interrupted, correct the cause it names, and run all of it again. An
+unfinished copy, with a dot and six characters behind the name, may be deleted.
 
 ## 1. See whether this page fits
 
@@ -46,8 +46,8 @@ The page fits when all of this is true:
 - The only check is the release's gitleaks example, in its usual place, or there is none.
 - There is no hook of your own: none beside git-relay's link, none in a repository, and none in its `config`.
 - Each repository is a directory in `/srv/git`, or a link to one apart from it that no other name there leads to.
-- No repository borrows objects, has settings in more than its `config`, or has links in it but those to git-relay.
-- Each repository's address is plainly `https://HOST/OWNER/REPO`, without a user, password or port, or it has none.
+- No repository borrows objects, gets settings by an include, or has links in it but those to git-relay.
+- Each repository has its address in its own `config`, as `https://HOST/OWNER/REPO` without user or port, or has none.
 
 This tests it, once, before you do anything else. It changes nothing, and never prints an address:
 
@@ -94,12 +94,13 @@ said=$(
     if [ -L "$dir" ] && overlap "$real" "$base"; then no "$dir is a link that overlaps with $root"; fi
     none "$dir has links in it" "$(find "$dir/" -type l ! -name '*.sample' ! -lname "$program")"
     if [ -s "$dir/objects/info/alternates" ] || [ -e "$dir/commondir" ]; then no "$dir borrows objects"; fi
-    if as_git config --local --get-regexp '^(include(if)?\.|extensions\.worktreeconfig)' > /dev/null
-    then no "$dir includes other settings"; fi
+    if as_git config --get-regexp '^(include|extensions\.worktreeconfig)' > /dev/null; then no "$dir has includes"; fi
     none "$dir has hooks of its own" "$(as_git config --get-regexp '^(core\.hookspath|hook\.)'
       find "$dir/" -mindepth 2 -maxdepth 2 -path '*hooks/*' ! -name '*.sample' ! -type l)"
     found=$(as_git config --get-all remote.github.url)
     if [ -n "$found" ] && ! [[ $found =~ $plain ]]; then no "$dir has another address"; fi
+    if [ "$found" != "$(as_git config --local --no-includes --get-all remote.github.url)" ]
+    then no "$dir has its address from elsewhere"; fi
   done
 )
 echo "${said:-git-relay $version in $root: this page fits}"
@@ -125,14 +126,13 @@ This is for 0.6. The new program refuses a configuration file that has a setting
 ```
 
 The new program does not scan for secrets by itself. To go on scanning, lay [the example check](add-a-check.md) ready
-and list it in the copy. It needs gitleaks and `jq` on the `PATH` of the `git` user's SSH sessions:
+and list it in the copy. It needs gitleaks and `jq` on the `PATH` of the `git` user's SSH sessions. It also runs on
+pushes to a repository without an upstream, and refuses them when it fails or does not finish:
 
 ```sh
 install -D -m 755 examples/checks/gitleaks "$check.new" &&
   git config --file "$config.new" check.gitleaks.command "$check"
 ```
-
-A check also runs on pushes to a repository without an upstream, and one that fails or does not finish refuses them.
 
 ## 3. Start a copy of the policy
 
@@ -379,9 +379,9 @@ runuser -u git -- git -C "$backup/copy/git/OWNER/REPO.git" bundle create - refs/
 
 Fetch it into a new name in a clone, or in a new repository (`git init`) when GitHub's is gone. Push it to a free name:
 
-- a branch: `git fetch kept.bundle refs/heads/NAME:refs/heads/recovered/NAME`
-- a tag: `git fetch kept.bundle refs/tags/NAME:refs/tags/recovered/NAME`
-- a Dolt ref: `git fetch kept.bundle refs/dolt/NAME:refs/dolt/recovered/NAME`
+- a branch: `git fetch --no-tags kept.bundle refs/heads/NAME:refs/heads/recovered/NAME`
+- a tag: `git fetch --no-tags kept.bundle refs/tags/NAME:refs/tags/recovered/NAME`
+- a Dolt ref: `git fetch --no-tags kept.bundle refs/dolt/NAME:refs/dolt/recovered/NAME`
 
 ## 8. Replace the program
 
@@ -390,8 +390,7 @@ directory above that link can get around the policy, so the block gives them to 
 
 ```sh
 (
-  set -eu
-  closed
+  set -eu; closed
   ls -d "$backup/copy/files" # fails before section 6 is done
   install -d -o root -m 755 $above
   install -m 755 git-relay "$program.new"
@@ -427,17 +426,17 @@ Now the first refresh comes, of every repository. It names each that fails:
 )
 ```
 
-Without `ready`, correct what it names and run the block again. For an upstream that is gone for good, do as
-[section 7](#7-see-what-the-first-refresh-deletes) says. To have repositories added on their first use, `git` must also
-be able to write to `/srv/git`. Then give `sshd` its link back:
+Without `ready`, correct what it names and run the block again. For an upstream that is gone, see
+[section 7](#7-see-what-the-first-refresh-deletes). To add repositories, `git` must own `/srv/git`. Put the link back:
 
 ```sh
 ln -sfT "$program" "$root/git-shell-commands/git-serve"
 ```
 
 Fetch from a client, and push a new branch. [Troubleshoot refusals](troubleshoot-refusals.md) says what to do about one
-that is refused. Start your own jobs last. From 0.6, change them before: write `git-relay repo status` and
-`git-relay repo sync` for `git-relay status` and `git-relay sync`, and drop what reads `allow` and `protect` lines.
+that is refused. Start your own jobs last, and run `systemctl daemon-reload` first if you changed a unit file. From 0.6,
+change them: write `git-relay repo status` and `git-relay repo sync` for `git-relay status` and `git-relay sync`, and
+drop what reads `allow` and `protect` lines.
 
 Once you are sure not to go back and need no ref from it any more, you may delete the directory of the copies, which
 `echo "$backup"` shows. What the old version left in the repositories does nothing.
@@ -452,8 +451,7 @@ You can go back for as long as you have the copies. The repositories stay as the
 
    ```sh
    (
-     set -eu
-     closed
+     set -eu; closed
      ls -d "$backup/copy/files" # fails with a wrong backup
      for path in "$program" "$unit" "$config" "$check" "$policy"; do
        if ! [ -e "$backup/copy/files$path" ]; then continue; fi
@@ -469,7 +467,8 @@ You can go back for as long as you have the copies. The repositories stay as the
 4. `runuser -u git -- git-relay repo sync && echo ready` prints `ready` (0.6: `git-relay sync`). For an upstream that is
    gone, do as section 7 says.
 5. Let clients in with the `ln` command of [section 9](#9-see-that-it-works-and-let-clients-in).
-6. Put back the old files of your jobs, as with `cp -p "$backup/jobs/etc/cron.d/FILE" /etc/cron.d`. Then start the jobs.
+6. Put back the old files of your jobs, as with `cp -p "$backup/jobs/etc/cron.d/FILE" /etc/cron.d`. Run
+   `systemctl daemon-reload` and start them.
 
 The old program serves the moved repositories too. 0.6 ignores the policy and the check, which stay. This is not undone:
 
@@ -482,11 +481,12 @@ The old program serves the moved repositories too. 0.6 ignores the policy and th
 
 [Set up a new server](set-up-a-server.md) and bring each repository over: it is added from GitHub on its first use, or
 [by hand](add-a-repository.md). Keep the old server, and let nobody fetch or push there any more: each request deletes
-what the upstream does not have. Of a repository with refs that are only there, write all refs to a file, as root:
+what the upstream does not have. If a repository has refs only there, write all to a file, as root, and note `HEAD`:
 
 ```sh
 runuser -u git -- git -C /srv/git/OWNER/REPO.git bundle create - --all > /root/REPO.bundle
+runuser -u git -- git -C /srv/git/OWNER/REPO.git symbolic-ref HEAD
 ```
 
-`git fetch` takes from it what you need. For a repository without an upstream, that is all: make it by hand on the new
-server and, as `git` there, run `git -C OWNER/REPO.git fetch FILE '+refs/*:refs/*'`.
+`git fetch` takes from it what you need. For a repository without an upstream, that is all: before clients come, make it
+[by hand](add-a-repository.md) with that `HEAD` and, as `git`, run `git -C OWNER/REPO.git fetch FILE '+refs/*:refs/*'`.

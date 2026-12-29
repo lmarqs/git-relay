@@ -40,7 +40,11 @@ group `git`, so the `umask` must let the group read, or pushes to GitHub fail:
 umask 022
 git init --bare OWNER/REPO.git
 git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   # leave out for one that stays local
+git -C OWNER/REPO.git symbolic-ref HEAD refs/heads/main   # only for one that stays local: its default branch
 ```
+
+Without an address, the default branch is the one that `HEAD` names, whether it exists yet or not. Your policy may
+protect it, as the example does. Name it before anybody pushes, because Git starts with a name of its own choice.
 
 With an address, the repository mirrors GitHub, and
 [the first refresh replaces what is there](../features/fetching.md#the-first-fetch-replaces-what-is-there). Before you

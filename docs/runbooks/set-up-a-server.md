@@ -14,13 +14,13 @@ it there: the page for [upgrades](upgrade.md) fits no server with another path.
 
 ## 1. Unpack the program
 
-Make a directory that every user may enter, such as `/opt/git-relay`: below `/root`, the commands that later steps run
-as `git` fail. Download the archive for your processor, `amd64` or `arm64`, and `checksums.txt` into it from a
-[release](https://github.com/lmarqs/git-relay/releases). There, run:
+Make a directory that every user may enter, as with `install -d -m 755 /opt/git-relay`: below `/root`, the commands that
+later steps run as `git` fail. Download the archive for your processor, `amd64` or `arm64`, and `checksums.txt` into it
+from a [release](https://github.com/lmarqs/git-relay/releases). There, run:
 
 ```sh
 sha256sum --check --ignore-missing checksums.txt &&
-  mkdir git-relay && tar -xzf git-relay_*_linux_*.tar.gz -C git-relay && cd git-relay
+  (umask 022 && mkdir git-relay && tar -xzf git-relay_*_linux_*.tar.gz -C git-relay) && cd git-relay
 ```
 
 It prints the archive's name and `OK`. Stay in this directory for the other steps. You can also
