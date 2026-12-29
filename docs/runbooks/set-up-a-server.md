@@ -9,8 +9,8 @@ without a GitHub App. The machine serves git-relay and nothing else. Check first
 [what git-relay needs](../architecture.md#what-a-server-needs).
 
 Run the commands as root on the server, in one shell, unless a step says otherwise. `relay.example` stands for the
-server's name, `OWNER/REPO` for a repository. Repositories go to `/srv/git`; for another place, put it in every command
-and in the [configuration file](#6-write-the-configuration-file).
+server's name, `OWNER/REPO` for a repository. Repositories go to `/srv/git`. To have them on another disk, mount
+it there: the page for [upgrades](upgrade.md) fits no server with another path.
 
 ## 1. Unpack the program
 
@@ -38,7 +38,8 @@ useradd --system --user-group --home-dir /srv/git --no-create-home \
   install -d -o git -g git -m 750 /srv/git
 ```
 
-`id git-relay` now shows `git` as its group. Put nobody else in that group: whoever is in it can have the daemon
+`id git-relay` now shows `git` as its group, through which the daemon reads the repositories. Put nobody else in that
+group: whoever is in it can have the daemon
 [push anything the App reaches](../decisions/only-the-publisher-daemon-holds-the-app-key.md#what-it-does-not-protect-against),
 without asking your policy.
 

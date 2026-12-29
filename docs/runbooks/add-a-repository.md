@@ -33,9 +33,11 @@ A first download that takes longer than 30 s is refused each time. Raise
 
 Create a repository by hand when it stays on the server only, when the policy does not let it be added, or when it is
 public and the App is not installed on it: it can then be fetched but not pushed. Run these commands in the Git root,
-[`relay.root`](../interfaces/configuration.md), as the `git` user:
+[`relay.root`](../interfaces/configuration.md), as the `git` user. The publisher daemon reads the repository through the
+group `git`, so the `umask` must let the group read, or pushes to GitHub fail:
 
 ```sh
+umask 022
 git init --bare OWNER/REPO.git
 git -C OWNER/REPO.git config remote.github.url https://github.com/OWNER/REPO   # leave out for one that stays local
 ```

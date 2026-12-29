@@ -13,11 +13,8 @@ git-relay is young and used by one server. It serves every repository under its 
 [adds one from GitHub](features/fetching.md#a-repository-that-is-not-on-the-server) when a client first names it and
 the policy allows it.
 
-Below, a repository's [upstream](glossary.md) is the repository its `remote.github.url` names. A repository may have
-none; it then publishes nothing.
-
-Dolt, a versioned database, can sync through a Git repository, keeping its data under `refs/dolt/`. `bd`, the Beads
-issue tracker, syncs this way. git-relay carries these refs beside branches and tags.
+A repository without an [upstream](glossary.md) publishes nothing. git-relay carries [Dolt refs](glossary.md) beside
+branches and tags.
 
 [The owner's policy](decisions/the-owners-policy-decides.md) says who may fetch and push, and what a push may hold.
 git-relay has no rule of its own on it, and refuses everything on a server without a policy.
@@ -207,8 +204,8 @@ git-relay, see that you can give it:
 - Root on that server. git-relay takes two users of its own and a daemon, and changes the settings of `sshd`.
 - A way out to `github.com` and `api.github.com` over HTTPS. While it is cut, nobody can fetch or push a repository that
   mirrors GitHub.
-- A GitHub App with **Contents: Read and write** and no other permission but Metadata: Read, installed on no more than
-  the repositories served. git-relay has a login for no other host. Without an App, it publishes nothing.
+- A [GitHub App](runbooks/set-up-a-server.md#5-give-the-server-a-github-app) of your own. git-relay has a login for no
+  other host than github.com. Without an App, it publishes nothing.
 - Disk space for all branches, tags and Dolt refs of each repository.
 - A [policy](interfaces/policy.md), which you write or adapt from the example, and the programs that your
   [checks](runbooks/add-a-check.md) run.
