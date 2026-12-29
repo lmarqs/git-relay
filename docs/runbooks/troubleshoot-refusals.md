@@ -73,7 +73,7 @@ them. The changes below that link here begin with these steps:
    ```
 
 3. Make the change. A repository that has to be replaced is not deleted but renamed, to a name without `.git`, which
-   git-relay never serves. Keep it until you know that the new one has everything:
+   git-relay never serves, and kept:
 
    ```sh
    kept=/srv/git/OWNER/REPO.kept-$(date +%Y%m%d-%H%M%S)
@@ -225,8 +225,8 @@ old=$(runuser -u git -- git -C KEPT for-each-ref) &&
   diff <(echo "$old") <(echo "$new") | grep '^<'
 ```
 
-Do not delete the old repository before this prints nothing, not even an error, or you have saved all that it prints.
-To save a branch `fix`, put it into a file. In a clone, `git fetch REPO.bundle fix:fix` brings it back, to be pushed
+This lists refs only. The old repository can also hold commits that no ref names any more, and settings, so keep it. To
+take over a branch `fix`, put it into a file. In a clone, `git fetch REPO.bundle fix:fix` brings it back, to be pushed
 like any other work:
 
 ```sh
@@ -257,7 +257,7 @@ git-relay cannot change its own copy, even of a repository without an upstream. 
 - `not a git repository`: the directory is empty or damaged.
   [Stop the writers and rename it](#before-you-change-a-repository-by-hand). Only after the new name was printed,
   restore a backup, or [add the repository](add-a-repository.md) again, which brings back only what GitHub has.
-- `No space left on device`: make room, without deleting anything in a repository.
+- `No space left on device`: make room, without deleting a repository, a renamed one included, or anything in it.
 
 ### `cannot read remote.github.url; ask the server's owner`
 
@@ -322,7 +322,7 @@ The push came past `git-serve`, over a path on the server or through an `sshd` w
 without asking the policy. Or `git-sync.lock` in the repository was deleted or replaced while the push ran: find what
 does that.
 
-## `git-relay: /etc/git-relay/config: ...`
+## `git-relay: /etc/git-relay/config: ...`, `git-relay: open /etc/git-relay/config: ...`
 
 This line does not begin with `fetch refused` or `push refused`, and every request gets it. The configuration file is
 missing, `git` cannot read it, or it holds the setting that the line names.

@@ -4,9 +4,9 @@ audience: Whoever wonders why a push was refused or accepted, or changes how pus
 ---
 # Pushing
 
-Coding agents need to push without holding a GitHub credential, and what they push has to be looked at first. git-relay
-takes a push, asks the owner's policy, sends it to the repository's [upstream](../glossary.md), the one on GitHub, and
-only then accepts it. A push that succeeds is on the upstream.
+Coding agents need to push without holding a GitHub credential, and what they push has to be looked at first. For a
+repository with an [upstream](../glossary.md), the one on GitHub, git-relay takes a push, asks the owner's policy, sends
+the push there, and only then accepts it. A push that succeeds is on the upstream.
 
 1. The policy's `repos/` folder says whether this key may push to this repository. One that is not on the server yet
    [is added](fetching.md#a-repository-that-is-not-on-the-server).
@@ -14,8 +14,8 @@ only then accepts it. A push that succeeds is on the upstream.
 3. It works out the facts of each pushed ref, and runs the configured checks on the new commits. A check that
    fails refuses the push, because nobody then knows what the commits hold.
    [The checks page](../interfaces/checks.md#what-it-prints) says what counts as failing.
-4. It asks the policy's folder for each ref. Any reason to refuse refuses the whole push, and the pusher sees all of
-   them.
+4. It asks the policy's folder for each ref. Any reason to refuse refuses the whole push, and the pusher sees
+   [up to 20 of them](../interfaces/git.md#messages).
 5. It sends all refs to the upstream together: all of them change there, or none. GitHub's own rules, such as branch
    protection, still apply.
 
