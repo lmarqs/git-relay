@@ -17,11 +17,11 @@ versions every fetch. Its first refresh deletes every branch, tag and Dolt ref t
 | 0.7 or 0.8 | 1, 3 to 9 |
 | 0.6 | 1, 2, 3, 6 to 9 |
 
-Sections 1 to 5 change nothing that is in use, but the inventory of 0.6 fetches from each upstream and refreshes what is
-cached of it, as any request does. From section 6 to section 9 nobody can fetch or push. [Going back](#going-back)
-returns to the old version. [Unpack the new release](set-up-a-server.md#1-unpack-the-program) in a new directory. Run
-everything there, as root, in one bash shell. After a block failed or was interrupted, correct the cause it names, and
-run all of it again. An unfinished copy, with a dot and six characters behind the name, may be deleted.
+Sections 1 to 5 change nothing that is in use. From section 6 to section 9 nobody can fetch or push.
+[Going back](#going-back) returns to the old version. [Unpack the new release](set-up-a-server.md#1-unpack-the-program)
+in a new directory. Run everything there, as root, in one bash shell. After a block failed or was interrupted, correct
+the cause it names, and run all of it again. Blocks leave directories with a dot and six characters behind the name.
+None has to be deleted, and keep one that holds `old`, `newer` or `link`: it may be the only copy.
 
 ## 1. See whether this page fits
 
@@ -36,6 +36,7 @@ case $version in 0.6) status=status ;; *) status='repo status' ;; esac
 # The repositories below a directory. dotglob is for OWNER/.github and its like; no owner's name begins with a dot.
 repos() (cd "$1" && shopt -s dotglob nullglob && echo [!.]*/*.git)
 closed() { if [ -e "$root/git-shell-commands/git-serve" ]; then echo 'clients are not kept out'; return 1; fi; }
+duplicate() { cp -a "$1" "$2"; diff -r --no-dereference "$1" "$2"; }
 ```
 
 The page fits when all of this is true:
@@ -54,11 +55,11 @@ This tests it, once, before you do anything else. It changes nothing, and never 
 ```sh
 said=$(
   exec 2>&1 # so that a command that fails here counts as a NO
-  home=$(getent passwd git | cut -d: -f6) plain='^https://[a-z0-9.-]+(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2}$'
+  home=$(getent passwd git | cut -d: -f6)
+  plain='^https://[a-z0-9.-]+(/[A-Za-z0-9._-]+){2}$' nameless='/\.{1,2}/|/\.{0,2}(\.git)?$'
   no() { echo "NO: $*"; }; none() { if [ -n "$2" ]; then no "$1:" $2; fi; } # none WHAT FOUND
   overlap() { [[ ${1%/}/ = "${2%/}"/* || ${2%/}/ = "${1%/}"/* ]]; }
-  cd "$root" || exit 1
-  base=$(readlink -e "$root")
+  cd "$root" || exit 1; base=$(readlink -e "$root")
   if ! [ -f "$config" ]; then no "there is no $config"; fi
   case $version in 0.6 | 0.7 | 0.8 | 0.9) ;; *) no "the program's version is ${version:-unknown}" ;; esac
   if [ "$(readlink -m "$home/git-shell-commands")" != "$base/git-shell-commands" ]; then no "git has another home"; fi
@@ -98,7 +99,7 @@ said=$(
     none "$dir has hooks of its own" "$(as_git config --get-regexp '^(core\.hookspath|hook\.)'
       find "$dir/" -mindepth 2 -maxdepth 2 -path '*hooks/*' ! -name '*.sample' ! -type l)"
     found=$(as_git config --get-all remote.github.url)
-    if [ -n "$found" ] && ! [[ $found =~ $plain ]]; then no "$dir has another address"; fi
+    if [ -n "$found" ] && [[ ! $found =~ $plain || $found =~ $nameless ]]; then no "$dir has another address"; fi
     if [ "$found" != "$(as_git config --local --no-includes --get-all remote.github.url)" ]
     then no "$dir has its address from elsewhere"; fi
   done
@@ -115,8 +116,7 @@ This is for 0.6. The new program refuses a configuration file that has a setting
 
 ```sh
 (
-  set -e
-  cp -p "$config" "$config.new"
+  set -e; cp -p "$config" "$config.new"
   git config --file "$config.new" relay.root "$root"
   for key in relay.gitleaks relay.hooks; do
     git config --file "$config.new" --unset-all "$key" || [ $? = 5 ] # 5: it was not set
@@ -148,12 +148,19 @@ fi
 
 **From 0.7 on**, go on with the next section of your version. **From 0.6**, make the copy say what the old program did:
 
-1. Print what the old program says of each repository, and keep it: its `allow` lines name the Dolt refs you opted in,
-   its `protect` lines the paths a push may not change. The new program reads neither. Go on only after `done`:
+1. Print the rules that the old program keeps in a file of each repository, which the new one does not read, and save
+   them. `publishref` names Dolt refs you opted in, `protectedpath` a path that a push may not change, and
+   `unprotectedpath` lifts that from `.github`. This contacts no upstream. Go on only after `done`:
 
    ```sh
-   (set -e; for dir in $(repos "$root"); do echo "== $dir"; runuser -u git -- git-relay status "${dir%.git}"; done
-     echo done)
+   (
+     set -e; cd "$root"
+     for dir in $(repos .); do
+       echo "== $dir: .github is protected, unless a line lifts that"; rules=$dir/publish-policy
+       if [ -e "$rules" ]; then runuser -u git -- git config --file "$rules" --no-includes --list; fi
+     done
+     echo done
+   )
    ```
 
 2. Write these rules into `policy.new`, in Rego. The protected paths of all repositories go into `lib/content.rego`.
@@ -309,9 +316,7 @@ root needs room. The new program follows no link there: whoever could plant one 
 ```sh
 (
   set -eu; cd / # an older cp fails with --parents and an absolute path
-  closed
-  copy=${backup:?}/copy
-  duplicate() { cp -a "$1" "$2"; diff -r --no-dereference "$1" "$2"; }
+  closed; copy=${backup:?}/copy
   case $(readlink -e "$backup")/ in / | "$(readlink -e "$root")"/* | /etc/git-relay/*) echo 'bad backup'; exit 1 ;; esac
   if ! [ -e "$copy" ]; then
     part=$(mktemp -d "$copy.XXXXXX")
@@ -323,8 +328,7 @@ root needs room. The new program follows no link there: whoever could plant one 
     for dir in $(repos "$root"); do
       if [ -L "$root/$dir" ]; then rm -f "$part/git/$dir"; duplicate "$root/$dir/" "$part/git/$dir"; fi
     done
-    chgrp git "$part"; chmod 750 "$part"
-    mv -T "$part" "$copy"
+    chgrp git "$part"; chmod 750 "$part"; mv -T "$part" "$copy"
   fi
   for dir in $(repos "$copy/git"); do
     if ! [ -L "$root/$dir" ] && [ -e "$root/$dir" -o -e "$root/${dir%.git}.kept-${backup##*.}" ]; then continue; fi
@@ -345,8 +349,7 @@ that the upstream does not have, and resets those that differ. This lists the re
 
 ```sh
 (
-  set -eu
-  cd "$root"
+  set -eu; cd "$root"
   for dir in $(repos .); do
     if ! said=$(runuser -u git -- git-relay $status "${dir%.git}"); then echo "NOT COMPARED: $dir"; continue; fi
     here=$(runuser -u git -- git -C "$dir" for-each-ref --format=' %(refname) ')
@@ -371,7 +374,8 @@ name that git-relay does not serve. To serve it later without an upstream is a d
 repo=$root/OWNER/REPO && ls -d "$backup/copy" && mv -T "$repo.git" "$repo.kept-${backup##*.}"
 ```
 
-After the upgrade, a deleted ref is only in the copy. To keep one, write it to a file by its whole name:
+After the upgrade, a deleted ref is only in the copy. To keep one, write it to a file by its whole name. For one that
+[going back](#going-back) deleted, put `now` in place of `copy`:
 
 ```sh
 runuser -u git -- git -C "$backup/copy/git/OWNER/REPO.git" bundle create - refs/heads/NAME > /root/kept.bundle
@@ -418,8 +422,7 @@ Now the first refresh comes, of every repository. It names each that fails:
   if [ -n "$others" ]; then echo 'not for root alone:' $others; exit 1; fi
   if [ "$(ls -A "$hooks")" != pre-receive ]; then echo "more than the link is in $hooks, or less"; exit 1; fi
   systemctl is-active git-relay-publisher
-  runuser -u git -- test "$hooks/pre-receive" -ef "$program"
-  runuser -u git -- test -x "$hooks/pre-receive"
+  runuser -u git -- test "$hooks/pre-receive" -ef "$program"; runuser -u git -- test -x "$hooks/pre-receive"
   runuser -u git -- git-relay policy test
   runuser -u git -- git-relay repo sync
   echo ready
@@ -442,18 +445,22 @@ Once you are sure not to go back and need no ref from it any more, you may delet
 
 ## Going back
 
-You can go back for as long as you have the copies. Pushes since then are not undone, but each refresh, that of step 4
-included, still deletes what the upstream no longer has. To keep the state of now, copy the Git root before step 4,
-while clients are kept out, as with `cp -a "$root/" "$backup/now"`.
+You can go back for as long as you have the copies. Pushes since then are not undone. The refresh of step 4 deletes what
+the upstream no longer has, as each refresh does, so step 3 copies the Git root first.
 
 1. In a new shell, run the first block of section 1, and set `backup`.
 2. Stop your own jobs, and keep clients out as in [section 6](#6-keep-clients-out-and-copy-everything), up to `ps`.
-3. Put back the old files. What was there stays in a new directory beside each, as `newer`:
+3. Copy the Git root to `$backup/now`, which needs the room once more, and put back the old files. What was there stays
+   in a new directory beside each, as `newer`. A repeat keeps `now`: if clients came in since, rename it.
 
    ```sh
    (
      set -eu; closed
      ls -d "$backup/copy/files" # fails with a wrong backup
+     if ! [ -e "$backup/now" ]; then
+       part=$(mktemp -d "$backup/now.XXXXXX"); duplicate "$root/" "$part/git"
+       chgrp git "$part"; chmod 750 "$part"; mv -T "$part" "$backup/now"
+     fi
      for path in "$program" "$unit" "$config" "$check" "$policy"; do
        if ! [ -e "$backup/copy/files$path" ]; then continue; fi
        part=$(mktemp -d "$path.XXXXXX")
@@ -473,7 +480,8 @@ while clients are kept out, as with `cp -a "$root/" "$backup/now"`.
 
 The old program serves the moved repositories too. 0.6 ignores the policy and the check, which stay. This is not undone:
 
-- A ref that the first refresh deleted is only in the copy. Take it from there as section 7 says.
+- A ref that a refresh deleted is only in a copy: `$backup/copy` is from before the upgrade, `$backup/now` from before
+  step 4. Take it from there as section 7 says. One that came and went between the two is in neither.
 - In 0.6, the next refresh removes from the server the Dolt refs that are not opted in. GitHub keeps them. For a
   repository that the new program added, opt them in with `git-relay policy OWNER/REPO --add REF`.
 

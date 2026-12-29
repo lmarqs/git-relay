@@ -55,7 +55,7 @@ Why git-relay is built as it is, where another way was possible and changing cou
 
 - [git-relay runs system Git](decisions/git-relay-runs-system-git.md): why it implements no part of Git itself.
 - [Writes go through to GitHub, with no offline fallback](decisions/writes-go-through-to-github-with-no-offline-fallback.md):
-  why a push waits for GitHub, and nothing is served while GitHub is down.
+  why a push waits for GitHub, and a repository with an upstream is not served while that is down.
 - [Only the publisher daemon holds the App key](decisions/only-the-publisher-daemon-holds-the-app-key.md): why the key
   has a daemon and a user of its own, and what that does not protect against.
 - [The owner's policy decides](decisions/the-owners-policy-decides.md): why git-relay has no rules of its own on who may
